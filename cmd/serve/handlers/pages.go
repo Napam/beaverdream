@@ -246,7 +246,8 @@ func (h *Handlers) Version(w http.ResponseWriter, r *http.Request) {
 func swapKind(previous, current sqlc.SiteVersion) string {
 	if previous.Html != current.Html ||
 		previous.StateSchema != current.StateSchema ||
-		normalizeSchema(previous.JournalSchema) != normalizeSchema(current.JournalSchema) {
+		webmaster.NormalizeSchema(previous.JournalSchema) !=
+			webmaster.NormalizeSchema(current.JournalSchema) {
 		return "reload"
 	}
 	if breaksOutOfStyle(previous.Css) || breaksOutOfStyle(current.Css) {

@@ -112,13 +112,13 @@ the pause.
 - `db/`: one folder per database. `world/` holds the world migrations, the
   sqlc queries and config, and the generated Go; `registry/` holds the registry
   migrations.
-- `web/`: the admin templ pages in `pages/`, the js and ts runtime, tailwind
-  input, and `static/` for built assets. `web/lib` is leftover scaffold that no
-  page loads.
+- `web/`: the admin templ pages in `pages/`, the tailwind input, the vendored
+  scripts in `vendor/`, and `static/` for built assets. `build.ts` bundles any
+  `.ts` file in a `web/` subdirectory into `static/page-files/`; none exists yet.
 - `docs/`: this documentation.
 - `scripts/`: `dev-run.sh` rebuilds and restarts the dev server.
 - `bin/`: built binaries such as `app` and `dev-app`. Git ignores them.
 - `.hooks/`: the git hooks.
-- `files_embed.go` and `files_noembed.go`: `go:embed` for `web/static` and
-  `db/world/migrations`. The `noembed` build tag, which `dev-run.sh` uses, reads
-  those files from disk instead.
+- `files_embed.go` and `files_noembed.go`: `go:embed` for `web/static` and the
+  `db/world` and `db/registry` migrations. The `noembed` build tag, which
+  `dev-run.sh` uses, reads those files from disk instead.

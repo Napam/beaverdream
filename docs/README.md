@@ -14,3 +14,11 @@ Start with the [README](../README.md). These pages go deeper.
 - [Docker](docker.md): build and run the production image.
 - [Development](development.md): the `task` commands, tests, the git hook and the
   code layout.
+
+## Analysis
+
+Dated reports on the live deployment, kept as a record. They describe the
+system on their date, not now.
+
+- [Where the model fails at building worlds](analysis/2026-11-19-worlds.md),
+  2026-11-19.

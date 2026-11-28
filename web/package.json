@@ -4,7 +4,6 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "lit": "^3.3.3",
     "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
@@ -14,13 +13,10 @@
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-better-tailwindcss": "^4.11.0",
-    "eslint-plugin-lit": "^2.3.1",
-    "eslint-plugin-wc": "^3.1.0",
     "globals": "^17.14.0",
     "prettier": "^3.10.1",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.5",
-    "ts-lit-plugin": "^2.0.2",
     "typescript": "^6.0.3",
     "typescript-7": "npm:typescript@^7.0.2",
     "typescript-eslint": "^8.72.2"

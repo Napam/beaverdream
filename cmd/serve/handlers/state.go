@@ -317,3 +317,33 @@ func writeStateError(w http.ResponseWriter, status int, message string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
+
+const (
+	stateCooldown = 250 * time.Millisecond
+	// stateSlotsSweep is how many cooldown entries are kept before the
+	// expired ones are swept.
+	stateSlotsSweep = 1024
+)
+
+// allowStateWrite throttles one browser's writes to one key, so a looping
+// script is stopped before it touches the database.
+func (h *Handlers) allowStateWrite(visitor, key string) bool {
+	now := time.Now()
+	slot := visitor + "\x00" + key
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	if last, ok := h.lastStateAt[slot]; ok && now.Sub(last) < h.stateCooldown {
+		return false
+	}
+	// An entry past its cooldown decides nothing, so a long-running world
+	// sweeps them out instead of keeping every browser it ever saw.
+	if len(h.lastStateAt) >= stateSlotsSweep {
+		for old, at := range h.lastStateAt {
+			if now.Sub(at) >= h.stateCooldown {
+				delete(h.lastStateAt, old)
+			}
+		}
+	}
+	h.lastStateAt[slot] = now
+	return true
+}

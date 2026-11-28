@@ -451,3 +451,39 @@ func (h *Handlers) syncBusy(
 	view.busy = busy
 	return sse.PatchElements(webmaster.BusyIndicator(busy))
 }
+
+// setVersion records the current version. A new one is published, so open
+// pages restyle or reload. Its schema may declare other keys, so the state
+// signals are pushed again too: a stylesheet-only change does not reload.
+func (h *Handlers) setVersion(version int64) {
+	h.liveMu.Lock()
+	changed := h.version != version
+	h.version = version
+	h.liveMu.Unlock()
+	if changed {
+		h.hub.publish(topicSite | topicState)
+	}
+}
+
+// resetLive points the live view at the seed. The queue is left alone: a post
+// that landed during the reset is still owed a turn, and stopWork already
+// dropped everything older.
+func (h *Handlers) resetLive(version int64) {
+	h.liveMu.Lock()
+	h.version = version
+	h.running = nil
+	h.lastError = ""
+	h.liveMu.Unlock()
+	h.hub.publish(topicAll)
+}
+
+func (h *Handlers) liveSnapshot() (int64, int, *runState, string) {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	var running *runState
+	if h.running != nil {
+		copied := *h.running
+		running = &copied
+	}
+	return h.version, len(h.pending) + len(h.waiting), running, h.lastError
+}

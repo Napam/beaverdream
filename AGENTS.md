@@ -71,18 +71,27 @@ prefer simple, readable code over production hardening.
   on every open, lazy load and idle unload, deletion, and the crash cleanup for
   `creating` and `deleting` rows.
 - `lib/webmaster` owns the model contract: `site.go` (types, base CSS, rendering),
-  `room.go` (the turn type, the room log and
-  the change summary), `tools.go` (tool execution and validation),
-  `changeset.go` (the loop, prompts, tool schemas), `stream.go` (one streamed
-  round and its drafts). `lib/webmaster/skills` holds the skills and their
-  registry; `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or
-  bun.
+  `live_script.go` (the browser stream script), `room.go` (the turn type, the
+  room log and the change summary), `play_report.go` (the play report lines),
+  `tools.go` (tool dispatch), `edit.go` (the page edit engine and size checks),
+  `state_schema.go` (visitor counters, recipes and their prices),
+  `journal_schema.go` and `journal_runtime.go` (the journal schema and its
+  browser runtime), `changeset.go` (the loop), `prompt.go` (the system prompt),
+  `user_prompt.go` (the user prompt and its sections), `tool_schema.go` (the
+  tool schemas), `stream.go` (one streamed round and its drafts).
+  `lib/webmaster/skills` holds the skills and their registry;
+  `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun.
 - `cmd/serve/handlers` owns HTTP: `live.go` (the stream and its projection),
   `hub.go` (topics and subscribers), `pages.go` (play, post, version),
   `versions.go` (version writes, carry forward), `admin.go` (auth, pages,
   restore), `admin_live.go` (the admin streams), `state.go` (shared
-  state), `journal.go` (feeds), `handlers.go` (changeset wrapper, room log,
-  cap, config).
+  state), `journal.go` (feeds), `handlers.go` (the `Handlers` type, config,
+  world wiring), `turn.go` (the changeset run path), `run_state.go` (the
+  running turn's state and its drafts), `queue.go` (queued posts, the worker
+  and stop/resume), `compact.go` (room compaction and summaries), `posts.go`
+  (author names and post rows), `budget.go` (daily token charges), `earn.go`
+  and `holdings.go` (visitor counters and trades), `play_economy.go` (the
+  economy lines of the play report).
 - GET requests never call the model. Only a post or an admin instruction
   changes the site.
 
@@ -627,9 +636,10 @@ admin page is templ with tailwind classes; `web/pages/admin_view.go` turns
 stored turns into what it shows. The user message in `turns.messages`
 carries `sections`, byte offsets that tile the prompt, written by the same
 builder that writes the prompt, so the inspector shows each part exactly as
-the model read it. Charts are plain CSS bars. `web/lib` and
-`static/bundle.js` are leftover scaffold; no page loads them, so do not add
-play behavior there. `web/pages/*.templ` is the place for code-owned UI.
+the model read it. Charts are plain CSS bars. No TypeScript page script exists
+yet; `web/build.ts` bundles any `.ts` file in a `web/` subdirectory into
+`static/page-files/` once one is added. `web/pages/*.templ` is the place for
+code-owned UI.
 
 ## Local model setup
 

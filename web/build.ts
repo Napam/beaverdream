@@ -8,60 +8,14 @@ const isProdBuild = process.env.ENV === 'prod'
 const outdir = process.env.OUTDIR ?? 'static'
 
 /**
- * All lib/ components → single bundle.js, loaded sync in <head>.
- */
-async function bundleLib() {
-  const glob = new Glob('lib/**/*.ts')
-  const libFiles = Array.from(glob.scanSync('.')).filter((f) => !f.endsWith('.d.ts'))
-  const outfile = `${outdir}/bundle.js`
-
-  const start = Date.now()
-
-  // Placed in tmp/ which is excluded from wgo watch (-xdir=tmp) and gitignored.
-  // Kept after the build for sanity checking.
-  fs.mkdirSync('tmp', { recursive: true })
-  const tmpEntry = 'tmp/bundle-entry.ts'
-  fs.writeFileSync(tmpEntry, libFiles.map((f) => `import "../${f}"`).join('\n'))
-
-  const buildResult = await Bun.build({
-    entrypoints: [tmpEntry],
-    outdir,
-    naming: 'bundle.[ext]',
-    minify: isProdBuild,
-    sourcemap: isProdBuild ? 'none' : 'linked',
-    target: 'browser',
-    format: 'iife',
-    throw: false,
-  })
-
-  if (!buildResult.success) {
-    console.error('Bundle lib failed:')
-    for (const log of buildResult.logs) {
-      console.error(log)
-    }
-    process.exit(1)
-  }
-
-  return {
-    out: outfile,
-    included: libFiles,
-    spent: Date.now() - start,
-    minify: isProdBuild,
-    treeShaking: true,
-  }
-}
-
-/**
  * Top-level directories that never contain page-specific code.
  */
-const nonPageDirs = new Set(['assets', 'lib', 'node_modules', 'static', 'tmp'])
+const nonPageDirs = new Set(['assets', 'node_modules', 'static', 'tmp'])
 
 /**
  * One bundle per page dir into page-files/ (pages/root.ts → page-files/pages/root.js).
- * Avoid importing from lib/: small utilities are fine, but each import
- * duplicates code into the page bundle (iife, no code splitting). Don't
- * import web components from lib/: bundle.js already registered them, so
- * re-running customElements.define throws.
+ * Each page bundle is an independent iife with no code splitting, so shared
+ * code would be copied into every page that imports it.
  */
 async function bundlePageFiles() {
   const glob = new Glob('*/**/*.ts')
@@ -245,20 +199,11 @@ function bundleAttrs(res: { minify: boolean; treeShaking: boolean }): string {
 const start = Date.now()
 
 console.log(`${cyan('build')} Starting JS build${isProdBuild ? green(' [production]') : ''}`)
-const libBundleRes = await bundleLib()
 const pageBundleRes = await bundlePageFiles()
 const exposeRes = exposeFiles()
 const vendoredLinked = exposeVendored()
 
 // ── Summary ──
-
-const libSize = fileSize(libBundleRes.out)
-console.log(
-  `${cyan('build')} ${yellow(libBundleRes.out)} ${green(libSize)} ${bundleAttrs(libBundleRes)} ${dim(`${libBundleRes.spent}ms`)}`
-)
-for (const src of libBundleRes.included) {
-  console.log(`${dim('│')} ${src}`)
-}
 
 if (pageBundleRes) {
   const pageDir = dirSize(pageBundleRes.out)

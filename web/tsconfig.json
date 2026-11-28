@@ -9,8 +9,7 @@
     "useDefineForClassFields": false,
     "lib": ["dom", "dom.iterable", "esnext"],
     "strict": true,
-    "skipLibCheck": true,
-    "plugins": [{ "name": "ts-lit-plugin", "strict": true }]
+    "skipLibCheck": true
   },
   "exclude": ["tmp", "static", "node_modules", "assets"]
 }

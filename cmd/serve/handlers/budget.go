@@ -1,9 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/Napam/beaverdream/db/world/generated/sqlc"
+	"github.com/Napam/beaverdream/lib/webmaster"
 )
 
 // Budget reports today's token use for the play session's identity and the
@@ -30,4 +35,93 @@ func (h *Handlers) Budget(w http.ResponseWriter, r *http.Request) {
 		Used  int64 `json:"used"`
 		Limit int64 `json:"limit"`
 	}{Used: used, Limit: limit})
+}
+
+// recordUsage charges a finished post turn to the distinct identities that
+// wrote the batch. It runs after the version and turn are committed. Admin
+// instruction turns write nothing, and the registry skips admin shares. A
+// failed turn that still stored its row is charged too, so a model that keeps
+// failing cannot spend free tokens.
+func (h *Handlers) recordUsage(
+	ctx context.Context,
+	origin string,
+	triggers []sqlc.Post,
+	turnID int64,
+	res webmaster.Result,
+) {
+	world := h.worldInfo()
+	if h.reg == nil || origin == "admin" || world.ID == "" {
+		return
+	}
+	ids := postAuthorIDs(triggers)
+	if len(ids) == 0 {
+		return
+	}
+	var tokens int64
+	for _, round := range res.Rounds {
+		tokens += round.PromptTokens + round.CompletionTokens
+	}
+	if tokens <= 0 {
+		return
+	}
+	chargeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := h.reg.RecordBatchUsage(chargeCtx, world.ID, tokens, ids, turnID); err != nil {
+		h.logger.Error("Failed to charge turn usage",
+			slog.Int64("turn_id", turnID),
+			slog.Int64("tokens", tokens),
+			slog.Any("error", err),
+		)
+	}
+}
+
+// promptCharge is what the provider reported for a finished turn's first round:
+// the prompt tokens it charged and the runes that prompt held. Both are zero
+// when nothing was reported, and then the rune estimate decides.
+type promptCharge struct {
+	tokens int64
+	runes  int64
+}
+
+// promptChargeFromMessages reads the first assistant round that reported prompt
+// tokens out of a stored turn conversation. That round's prompt is the turn's
+// prompt, so it measures what the next turn sends; later rounds add their own
+// tool results and would overshoot. A turn stored as "[]", a crash, a round
+// with no stats or a mock that reports nothing leaves the charge zero, so
+// compaction falls back to the rune estimate.
+func promptChargeFromMessages(messagesJSON string) promptCharge {
+	if messagesJSON == "" {
+		return promptCharge{}
+	}
+	var messages []webmaster.Message
+	if err := json.Unmarshal([]byte(messagesJSON), &messages); err != nil {
+		return promptCharge{}
+	}
+	for _, message := range messages {
+		if message.Role != "assistant" || message.Stats == nil ||
+			message.Stats.PromptTokens <= 0 {
+			continue
+		}
+		charge := promptCharge{tokens: message.Stats.PromptTokens}
+		if message.Stats.Trace != nil {
+			charge.runes = int64(message.Stats.Trace.PromptRunes)
+		}
+		return charge
+	}
+	return promptCharge{}
+}
+
+// tokensFor turns a rune count into tokens with the charge's measured ratio
+// when the provider reported one, and the old four-runes-per-token estimate
+// otherwise. The unit it used rides along for the compaction log.
+func (c promptCharge) tokensFor(runes int64) (int64, string) {
+	if c.tokens > 0 && c.runes > 0 {
+		return (runes*c.tokens + c.runes - 1) / c.runes, "reported prompt tokens"
+	}
+	return runes / 4, "rune estimate"
+}
+
+// utcDayStart is the timestamp the "today" changeset count starts from.
+func utcDayStart() string {
+	return time.Now().UTC().Format("2006-01-02T00:00:00.000Z")
 }

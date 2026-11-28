@@ -1,12 +1,6 @@
 import js from '@eslint/js'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
-// Use the named `configs` export rather than `<default>.configs`. The default
-// is typed as the loose `ESLint.Plugin` interface, where `configs` is optional
-// and unioned with the legacy `.eslintrc` shape, which tsc rejects. The named
-// export gives a strictly typed `flat/recommended: Linter.FlatConfig`.
-import { configs as litConfigs } from 'eslint-plugin-lit'
-import { configs as wcConfigs } from 'eslint-plugin-wc'
 import betterTailwindcss from 'eslint-plugin-better-tailwindcss'
 import { getDefaultSelectors } from 'eslint-plugin-better-tailwindcss/api/defaults'
 import prettier from 'eslint-config-prettier'
@@ -21,7 +15,7 @@ export default defineConfig([
 
   {
     files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
-    extends: [js.configs.recommended, litConfigs['flat/recommended'], wcConfigs['flat/recommended']],
+    extends: [js.configs.recommended],
     languageOptions: { globals: globals.browser },
   },
 
@@ -58,9 +52,8 @@ export default defineConfig([
         // Tailwind v4: resolve valid classes (incl. custom @theme colors) from
         // the CSS entry point. Relative to the eslint cwd (web/).
         entryPoint: 'tailwind.css',
-        // The plugin can't see class="..." inside lit html`` templates, so class
-        // strings must flow through a detected source: twJoin/twMerge calls
-        // (covered by the defaults) or variables matched here. A custom
+        // Class strings must flow through a detected source: twJoin/twMerge
+        // calls (covered by the defaults) or variables matched here. A custom
         // `selectors` list REPLACES the defaults, hence the spread. The extra
         // selector lints string values (incl. object values, e.g. a
         // `purposeClasses` map) of any variable ending in ...Class/...Classes.

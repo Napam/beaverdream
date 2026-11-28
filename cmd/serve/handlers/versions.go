@@ -263,8 +263,8 @@ func (h *Handlers) carryVersionAfter(
 		created, err := insertVersion(ctx, q, sqlc.CreateSiteVersionParams{
 			Css:           source.Css,
 			Html:          source.Html,
-			StateSchema:   normalizeSchema(source.StateSchema),
-			JournalSchema: normalizeSchema(source.JournalSchema),
+			StateSchema:   webmaster.NormalizeSchema(source.StateSchema),
+			JournalSchema: webmaster.NormalizeSchema(source.JournalSchema),
 			TurnID:        sql.NullInt64{Int64: turn.ID, Valid: true},
 			Reason:        body,
 		})
@@ -278,4 +278,79 @@ func (h *Handlers) carryVersionAfter(
 	// alerts against the page it replaced are closed.
 	h.recordWorldHealth(ctx, "", len(source.Css)+len(source.Html), true)
 	return version, nil
+}
+
+func siteFromRow(row sqlc.SiteVersion) webmaster.Site {
+	return webmaster.Site{
+		Version:       row.ID,
+		CSS:           row.Css,
+		HTML:          row.Html,
+		StateSchema:   row.StateSchema,
+		JournalSchema: row.JournalSchema,
+	}
+}
+
+func sameSiteContent(a, b sqlc.SiteVersion) bool {
+	return a.Css == b.Css &&
+		a.Html == b.Html &&
+		webmaster.NormalizeSchema(a.StateSchema) == webmaster.NormalizeSchema(b.StateSchema) &&
+		webmaster.NormalizeSchema(a.JournalSchema) == webmaster.NormalizeSchema(b.JournalSchema)
+}
+
+func (h *Handlers) currentVersion(ctx context.Context) (int64, error) {
+	version, _, _, _ := h.liveSnapshot()
+	if version > 0 {
+		return version, nil
+	}
+	site, err := h.queries.CurrentSite(ctx)
+	if err != nil {
+		return 0, err
+	}
+	h.setVersion(site.ID)
+	return site.ID, nil
+}
+
+// heal copies the seed version forward. It is a restore, not a model call.
+// Only the admin panel asks for it; a world left alone keeps its page.
+func (h *Handlers) heal(ctx context.Context) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stateMu.Lock()
+	defer h.stateMu.Unlock()
+
+	current, err := h.queries.CurrentSite(ctx)
+	if err != nil {
+		return false, fmt.Errorf("current site: %w", err)
+	}
+	seed, err := h.queries.SeedSiteVersion(ctx)
+	if err != nil {
+		return false, fmt.Errorf("seed site: %w", err)
+	}
+	if sameSiteContent(current, seed) {
+		return false, nil
+	}
+
+	healed, err := h.carryVersionAfter(
+		ctx,
+		seed,
+		webmaster.TurnHeal,
+		"server",
+		"the site went quiet; the plain page is back. you remember.",
+		func(q *sqlc.Queries) error {
+			if err := q.DeleteSharedState(ctx); err != nil {
+				return fmt.Errorf("clear shared state: %w", err)
+			}
+			if err := q.DeleteJournal(ctx); err != nil {
+				return fmt.Errorf("clear journal: %w", err)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return false, err
+	}
+	h.setVersion(healed.ID)
+	h.hub.publish(topicState | topicJournal)
+	h.logger.Info("Site returned to the seed", slog.Int64("version_id", healed.ID))
+	return true, nil
 }

@@ -1,223 +1,8 @@
 package webmaster
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"regexp"
-	"sort"
 	"strconv"
-	"strings"
 )
-
-const (
-	// A feed is read once per page load and pushed on its own, so a key with
-	// a fixed cadence (motion, cops) belongs apart from a rare one (seats,
-	// chat). The cap is high enough that a big game can keep them separate.
-	maxJournalKeys    = 32
-	maxJournalName    = 32
-	maxJournalRows    = 1000
-	defaultJournalMax = 300
-	// A row is pushed to every open page and kept up to the key's max, so
-	// this stays a size bound, not a budget: room for a chat line or a game
-	// row with many fields, not for a document.
-	maxJournalPayload = 2048
-
-	// maxSaveLen is the longest JSON text bd.save keeps for one name. The
-	// browser gives an origin a few megabytes, shared by every name.
-	maxSaveLen = 8192
-
-	// JournalBurst and JournalRate are one visitor's write allowance for one
-	// key: a burst of tokens, then a refill at JournalRate per second. The
-	// prompt quotes both, so they live here with the rest of the contract.
-	JournalBurst = 30
-	JournalRate  = 20
-)
-
-// JournalKey is one model-declared append-only log. Max bounds how many rows
-// are kept; Rules is the model's own counter, bumped when it changes the
-// reducer so old rows do not replay through new code. Latest keeps only each
-// visitor's newest row, for a presence feed that says where everyone is now.
-type JournalKey struct {
-	Max    int  `json:"max,omitempty"`
-	Rules  int  `json:"rules,omitempty"`
-	Latest bool `json:"latest,omitempty"`
-}
-
-// JournalState is one key as the prompt sees it right now: the newest match,
-// its rules number, how many rows are stored, and the newest rows of the match
-// being played.
-type JournalState struct {
-	Match int
-	Rules int
-	Max   int
-	Rows  int
-	Last  []JournalTailRow
-}
-
-// JournalTailRow is one recent row as the prompt shows it, in the shape the
-// reducer gets, minus the stamps that are the same for every row of a match.
-type JournalTailRow struct {
-	ID      int64           `json:"id"`
-	Visitor string          `json:"visitor"`
-	Match   int             `json:"match"`
-	Payload json.RawMessage `json:"payload"`
-}
-
-type journalKeyInput struct {
-	Name   string `json:"name"`
-	Max    int    `json:"max"`
-	Rules  int    `json:"rules"`
-	Latest *bool  `json:"latest"`
-}
-
-// ParseJournalSchema reads the stored schema. A broken schema declares no
-// keys, so nothing is writable. Keys are normalized on the way out, so a
-// hand-edited zero cannot reach the trim or the rules stamp.
-func ParseJournalSchema(raw string) map[string]JournalKey {
-	schema := make(map[string]JournalKey)
-	if strings.TrimSpace(raw) == "" {
-		return schema
-	}
-	_ = json.Unmarshal([]byte(raw), &schema)
-	for name, key := range schema {
-		schema[name] = normalizeJournalKey(key)
-	}
-	return schema
-}
-
-// normalizeJournalKey fills the defaults the writer and the reader share: a
-// key with no max or rules gets the default, and the row cap applies. Latest
-// has no default to fill, so it is carried through as declared.
-func normalizeJournalKey(key JournalKey) JournalKey {
-	if key.Max <= 0 {
-		key.Max = defaultJournalMax
-	}
-	if key.Max > maxJournalRows {
-		key.Max = maxJournalRows
-	}
-	if key.Rules <= 0 {
-		key.Rules = 1
-	}
-	return key
-}
-
-// cleanJournalSchema validates the model's journal keys and stores them as a
-// compact JSON object.
-func cleanJournalSchema(keys []journalKeyInput) (string, error) {
-	if len(keys) > maxJournalKeys {
-		return "", fmt.Errorf("at most %d journal keys", maxJournalKeys)
-	}
-
-	schema := make(map[string]JournalKey, len(keys))
-	for _, input := range keys {
-		name := strings.TrimSpace(input.Name)
-		if !validStateName(name) || len([]rune(name)) < 3 ||
-			len([]rune(name)) > maxJournalName {
-			return "", fmt.Errorf(
-				"bad journal key %q: 3 or more of lowercase letters, digits, _ or -",
-				name,
-			)
-		}
-		if _, exists := schema[name]; exists {
-			return "", fmt.Errorf("duplicate journal key %q", name)
-		}
-
-		key := JournalKey{Max: input.Max, Rules: input.Rules}
-		if input.Latest != nil {
-			key.Latest = *input.Latest
-		}
-		schema[name] = normalizeJournalKey(key)
-	}
-
-	data, err := json.Marshal(schema)
-	if err != nil {
-		return "", fmt.Errorf("encode journal schema: %w", err)
-	}
-	return string(data), nil
-}
-
-// journalRules picks the stored rules number for one key in a schema write.
-// declared is the key in the current schema, if it is there, and used is the
-// highest rules number already stamped on stored rows of that key. A rules
-// number that rows already carry belongs to the reducer that wrote them, so a
-// bump, a new key or a key declared again after it was dropped skips past
-// used. Keeping the declared number is the one way to keep the old rows.
-// raised reports that the number moved past what was asked.
-func journalRules(
-	requested int,
-	declared JournalKey,
-	isDeclared bool,
-	used int,
-) (rules int, raised bool, err error) {
-	if isDeclared {
-		switch {
-		case requested <= 0 || requested == declared.Rules:
-			return declared.Rules, false, nil
-		case requested < declared.Rules:
-			return 0, false, fmt.Errorf(
-				"cannot go down from %d; old rows would replay through new code",
-				declared.Rules,
-			)
-		}
-	}
-	if used > 0 && requested <= used {
-		return used + 1, requested > 0, nil
-	}
-	return requested, false, nil
-}
-
-// journalCall matches the runtime call that opens one feed. The guard asks for
-// the call, not the bare key: a key like chat appears in ordinary prose long
-// after the script that used it is gone.
-func journalCall(key string) *regexp.Regexp {
-	return regexp.MustCompile(`bd\.journal\(\s*["']` + regexp.QuoteMeta(key) + `["']\s*\)`)
-}
-
-// journalText is the markup the model wrote, where its scripts live.
-func journalText(site Site) string {
-	return site.HTML
-}
-
-// MissingJournalKeys names declared keys the page no longer opens with
-// bd.journal("key"). A key no script opens cannot be used, and its rows
-// become unreachable.
-func MissingJournalKeys(site Site) []string {
-	schema := ParseJournalSchema(site.JournalSchema)
-	if len(schema) == 0 {
-		return nil
-	}
-	text := journalText(site)
-	missing := make([]string, 0, len(schema))
-	for key := range schema {
-		if !journalCall(key).MatchString(text) {
-			missing = append(missing, key)
-		}
-	}
-	sort.Strings(missing)
-	return missing
-}
-
-// CleanJournalPayload keeps a journal write small and valid. The server never
-// reads the payload, so this only bounds size and requires a JSON object:
-// a scalar or null would make a page's reducer throw for everyone.
-func CleanJournalPayload(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
-		return "{}", nil
-	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, raw); err != nil {
-		return "", fmt.Errorf("payload is not valid JSON")
-	}
-	data := buf.Bytes()
-	if len(data) == 0 || data[0] != '{' {
-		return "", fmt.Errorf("payload must be a JSON object")
-	}
-	if len(data) > maxJournalPayload {
-		return "", fmt.Errorf("payload is longer than %d bytes", maxJournalPayload)
-	}
-	return string(data), nil
-}
 
 // JournalMatchClosed is the refusal for an append to a match that is no longer
 // open. The runtime knows this exact text: it means another visitor started
@@ -684,7 +469,7 @@ var JournalRuntime = `<script>
     return rs[rs.length - 1]
   }
 
-  // The recipe's price curve, the same as RecipePrice in tools.go.
+  // The recipe's price curve, the same as RecipePrice in state_schema.go.
   function recipePrice(base, growth, held) {
     if (base <= 0) return 0
     if (!(growth > 1) || held <= 0) return Math.min(base, maxHolding)
@@ -755,7 +540,7 @@ var JournalRuntime = `<script>
       return Math.max(0, Math.min(maxHolding, base))
     },
     // price is what n trades of the recipe cost from live holdings, as
-    // { key: amount }: the same sum as RecipeTotal in tools.go for each cost.
+    // { key: amount }: the same sum as RecipeTotal in state_schema.go for each cost.
     // A growing price reads the held count of the recipe's one gain key. Past
     // maxTrade the server refuses the trade anyway, so the sum stops there.
     price: function (name, n) {

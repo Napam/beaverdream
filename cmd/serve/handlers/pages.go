@@ -68,12 +68,13 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 	// $mine and $tops are on the page from the start, so markup bound to
 	// them renders before the stream connects.
 	schema := parseStateSchema(site.StateSchema)
-	if mine, err := visitorHoldings(r.Context(), h.queries, schema, visitor); err != nil {
+	now := h.now().UTC()
+	if held, err := visitorHoldings(r.Context(), h.queries, schema, visitor, now); err != nil {
 		h.logRead("Could not load visitor holdings", err)
 	} else {
-		docSite.Mine = mine
+		docSite.Mine, docSite.Rates, docSite.MineAt = held.mine, held.rates, now.UnixMilli()
 	}
-	if tops, err := h.topHoldings(r.Context(), schema); err != nil {
+	if tops, err := h.topHoldings(r.Context(), schema, now); err != nil {
 		h.logRead("Could not load the top holders", err)
 	} else if data, err := json.Marshal(tops); err == nil {
 		docSite.Tops = data

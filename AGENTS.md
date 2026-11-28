@@ -17,7 +17,10 @@ prefer simple, readable code over production hardening.
   adds rows and upgrades it. The world set is `000001_init.sql` (the whole
   first schema) and `000002_turn_triggers.sql` (the posts each changeset
   answered, backfilled from the old id-range rule, with retries
-  copying the turn they retried). The registry has
+  copying the turn they retried), `000003_version_stats.sql` (what visitors
+  did on each version, for the play report) and `000004_holding_settled.sql`
+  (`state_holdings.settled_at`, backfilled to the migration time so nobody is
+  paid for the past). The registry has
   `000001_auth.sql` (identities, logins, sessions, roles), `000002_data.sql`
   (invites, worlds, handoffs, usage), `000003_password_resets.sql` and
   `000004_settings.sql` (the world creation policy). `task db.migrate.down`
@@ -148,6 +151,13 @@ prefer simple, readable code over production hardening.
   played gets a play report after the hints, last in the prompt: loads,
   visitors, journal and state counts, and script errors, for the version the
   page is running. It never moves the cached prefix through the new post.
+  Each earn counter gets one economy line: holders, the top and median rate
+  per second, and for each recipe that costs it (four at most) the time to
+  afford it at those rates, how many were bought, and flags: nobody has bought
+  it, the median holder cannot reach it within the income window, and the page
+  adds more than 6 a minute on the key, which means it ticks a timer on top of
+  the passive income and earns twice. The report is capped at ten lines and
+  the economy lines are the last the cap drops.
   The system prompt is one static string and includes `BaseCSS` and a sample
   post rendered by `RenderPosts`.
 - Out-of-band changes are turns, not silent edits. Heal, undo and restore
@@ -299,6 +309,34 @@ prefer simple, readable code over production hardening.
   status; Datastar only patches a 200, so success is 204 to Datastar and JSON
   to a fetch. Cheating is accepted: the server keeps counts valid, not
   honest, and the prompt says so, because the page decides what earns.
+  Holdings and one op go up to 1e12 (`MaxVisitorHolding`, `MaxVisitorAmount`,
+  `MaxVisitorPerHour`). An omitted `per_hour` means no hour cap.
+- A visitor counter takes `earn`: producer counters to whole units per second
+  for each unit held (up to 8 producers, rate 1 to 1e9), and `earn_hours`, the
+  window of income an absent visitor is credited (default 8, at most 24).
+  Income is integrated from the declared rates and `state_holdings.settled_at`,
+  and capped by the key's `max`. Every visitor op settles first, inside its
+  transaction, so buying a producer pays the old rate up to that moment and the
+  new rate only after it. A key with no row gets a zero-amount row at the
+  first op, so a producer bought in that op earns from its purchase. Settled
+  income is logged as a `state_ops` row with op `earn`, which `per_hour`
+  ignores, so passive income never counts against the hour cap. Reads (`$mine`,
+  `$tops`, the admin data page) compute the effective amount from the same
+  formula and never write. Earn top lists are cached for one second.
+  A recipe takes `growth` (1.0 to 2.0): the price of each unit is
+  `ceil(base * growth^held)`, clamped to the holding limit, where `held` is
+  the visitor's holding of the recipe's one gain key (`RecipePrice`,
+  `RecipeTotal`). A recipe with `growth` must gain exactly 1 of that key, so
+  unit i of a trade costs the price at `held + i`. That key cannot have `earn`:
+  the page's live count moves with income between pushes while the server prices
+  from the settled holding, so the schema is rejected. `POST
+  /worlds/{slug}/state/{recipe}?n=1..100` runs the trade n times, all or
+  nothing. The schema is rejected when a recipe's base cost is
+  above a key's `max`, or above its `per_hour` when that key has no `earn`,
+  because nobody could ever afford it. Each page also gets `$mineAt` (server
+  unix ms when `$mine` was computed) and `$rates` (units per second of each
+  earn key), pushed with `$mine`, so the page can show a count that moves
+  between pushes.
 - Holdings belong to the key's name, not to a schema. They survive every
   rewrite, heal and restore; a schema that omits a key hides it, and declaring
   the name again as a visitor counter brings it back. The current schema
@@ -313,9 +351,17 @@ prefer simple, readable code over production hardening.
   schema dropped, since Datastar merges patches, and a new version pushes
   the state signals too. The top lists are cached per holdings write, so a
   burst of ops runs the query once, not once per stream. `bd.state` in the
-  code-owned runtime runs one call at a time, resolves `{ok, mine}` or
-  `{ok: false, reason}`, aborts a call after 10 s as `slow`, and never sends
-  a refusal to the error beacon.
+  code-owned runtime keeps a FIFO queue with one request in flight, spaced
+  260 ms apart per key, just above the server's 250 ms cooldown, so a burst of
+  clicks does not turn into `slow` refusals. Waiting `add`s to one key merge
+  into one request (nothing that touches the key may stand between them), and
+  `add(n)` with n below 1 resolves ok with no request. Each call resolves
+  `{ok, mine}` or `{ok: false, reason}`, aborts after 10 s as `slow`, and
+  never sends a refusal to the error beacon. `bd.state.live(key)` is the last
+  pushed count plus the income since `$mineAt`, on the server's clock;
+  `price(recipe, n)` is the cost of n trades from live holdings, the same sum
+  as `RecipeTotal`, and `trade(recipe, n)` sends `?n=`. The config carries the
+  `recipes` so the runtime can price them.
 - The journal is the model's one flexible store and the server never reads a
   payload. Rows are append-only, grouped by a model-declared key, and carry the
   browser's opaque visitor id plus the match and rules numbers. A `latest` key
@@ -499,7 +545,8 @@ prefer simple, readable code over production hardening.
   load points back at the first result. A skill load is not an edit and does
   not end the turn, so the system prompt has the model send its loads in one
   response of their own, then edit. The skills are `controls`, `feel`, `audio`,
-  `space`, `entities`, `paths`, `random`, `canvas` and `characters`; each teaches
+  `space`, `entities`, `paths`, `random`, `canvas`, `characters` and `economy`
+  (ten in all); each teaches
   general technique, never one world's game. Each holds one script block
   that its `*_test.go` runs; change both together.
 - A model error must leave the current version alone. `Changed` is forced false
@@ -548,9 +595,10 @@ prefer simple, readable code over production hardening.
   opens. An idle world has no subscribers, no queued posts and no running turn.
   Closing it drains the worker and its streams before the database closes.
   `WORLD_IDLE_TIMEOUT` controls the unload.
-- Open the registry with `_txlock=immediate`, or start each write transaction
-  with a write, because a deferred read-then-write can fail
-  `SQLITE_BUSY_SNAPSHOT` without waiting. Times are text in the existing format
+- Open the registry and every world file with `_txlock=immediate`, or start
+  each write transaction with a write, because a deferred read-then-write can
+  fail `SQLITE_BUSY_SNAPSHOT` without waiting; on a world that showed up as
+  failed state ops and a 429 wall on an idle page. Times are text in the existing format
   (`strftime('%Y-%m-%dT%H:%M:%fZ')`). Ids are 128-bit random hex generated in
   Go; the registry has no autoincrement ids. World `turns.id` keeps its
   sequence because it is the conversation order.

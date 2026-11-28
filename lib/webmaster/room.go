@@ -3,6 +3,7 @@ package webmaster
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,7 +51,50 @@ type PlayReport struct {
 	Age      time.Duration
 	Visitors int64
 	Counters []PlayCounter
+	// Economy has one entry per visitor counter with earn, computed from the
+	// schema and the holdings when the report is built.
+	Economy []PlayEconomy
 }
+
+// PlayEconomy is how one earn counter is doing: who holds it and what they
+// make, what its recipes cost in time, and whether the page earns twice.
+type PlayEconomy struct {
+	Key        string
+	Holders    int
+	TopRate    int64 // units per second of the fastest holder
+	MedianRate int64
+	// AddsPerMin is the page's own adds on this key per minute of the
+	// version's age. Past EconomyAddsPerMinFlag the page ticks a timer too.
+	AddsPerMin float64
+	DoubleEarn bool
+	Recipes    []PlayRecipe
+}
+
+// PlayRecipe is one recipe that costs an earn counter.
+type PlayRecipe struct {
+	Key   string
+	Price int64
+	// TopSecs and MedianSecs are seconds to earn Price at that holder's rate,
+	// or SecsNever when the rate is 0.
+	TopSecs    int64
+	MedianSecs int64
+	Bought     int64
+	// NeverBought: nobody bought it on this version although holders exist.
+	NeverBought bool
+	// OutOfWindow: the median holder cannot earn the price within the
+	// counter's income window.
+	OutOfWindow bool
+}
+
+// SecsNever is the time to afford at a rate of 0.
+const SecsNever int64 = -1
+
+// EconomyAddsPerMinFlag is the adds per minute on an earn key above which the
+// report flags a page that also adds on a timer.
+const EconomyAddsPerMinFlag = 6.0
+
+// playLineCap is the most lines the play report writes.
+const playLineCap = 10
 
 // RenderLog writes the room as plain text. Nothing here is markup: the page
 // stays in the CURRENT sections, and full tool calls stay in the admin view.
@@ -216,7 +260,69 @@ func RenderPlay(play *PlayReport) string {
 	if line := playAlertLine(play.Counters); line != "" {
 		lines = append(lines, line)
 	}
+
+	// The economy lines are the last to go: the cap drops the lines before
+	// them first, and never the header.
+	var economy []string
+	for _, item := range play.Economy {
+		economy = append(economy, economyLine(item))
+	}
+	economy = economy[:min(len(economy), playLineCap-1)]
+	for len(lines)+len(economy) > playLineCap && len(lines) > 1 {
+		lines = lines[:len(lines)-1]
+	}
+	lines = append(lines, economy...)
 	return strings.Join(lines, "\n")
+}
+
+// economyLine is one earn counter: holders and rates, then each recipe that
+// costs it with its time to afford, then the flags.
+func economyLine(e PlayEconomy) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %s, %s/s top, %s/s median",
+		e.Key, countWord(int64(e.Holders), "holder"), commas(e.TopRate), commas(e.MedianRate))
+	recipes := e.Recipes
+	if len(recipes) > 4 {
+		recipes = recipes[:4]
+	}
+	for _, r := range recipes {
+		fmt.Fprintf(&b, "; %s %s = %s top, %s median, %d bought",
+			r.Key, commas(r.Price), humanSecs(r.TopSecs), humanSecs(r.MedianSecs), r.Bought)
+		if r.NeverBought {
+			b.WriteString(" (nobody has bought it)")
+		}
+		if r.OutOfWindow {
+			b.WriteString(" (median holder cannot reach it within the income window)")
+		}
+	}
+	if e.DoubleEarn {
+		fmt.Fprintf(&b, "; page adds %.0f/min on it besides the passive income", e.AddsPerMin)
+	}
+	return b.String()
+}
+
+// humanSecs writes a duration as 40s, 49m, 23h or 5d; SecsNever is "never".
+func humanSecs(secs int64) string {
+	switch {
+	case secs < 0:
+		return "never"
+	case secs < 60:
+		return fmt.Sprintf("%ds", secs)
+	case secs < 3600:
+		return fmt.Sprintf("%dm", secs/60)
+	case secs < 48*3600:
+		return fmt.Sprintf("%dh", secs/3600)
+	}
+	return fmt.Sprintf("%dd", secs/86400)
+}
+
+// commas writes 1000000 as 1,000,000.
+func commas(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // The counter kinds the prompt reads. The handlers write these words into

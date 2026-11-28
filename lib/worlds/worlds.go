@@ -368,6 +368,7 @@ func worldDSN(path string, create bool) string {
 	}
 	return (&url.URL{Scheme: "file", Path: path}).String() +
 		"?mode=" + mode +
+		"&_txlock=immediate" +
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=foreign_keys(1)" +
 		"&_pragma=journal_mode(WAL)" +

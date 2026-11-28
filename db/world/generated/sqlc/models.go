@@ -51,10 +51,11 @@ type SiteVersion struct {
 }
 
 type StateHolding struct {
-	Visitor string
-	Key     string
-	Amount  int64
-	Name    string
+	Visitor   string
+	Key       string
+	Amount    int64
+	Name      string
+	SettledAt string
 }
 
 type StateOp struct {

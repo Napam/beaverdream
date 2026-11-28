@@ -145,12 +145,11 @@ func (h *Handlers) currentVersionID(ctx context.Context) int64 {
 
 // versionPlay is what happened to one version, for the next prompt. A version
 // with no counters gets nil, so the prompt says nothing at all.
-func versionPlay(
+func (h *Handlers) versionPlay(
 	ctx context.Context,
-	logger *slog.Logger,
-	q *sqlc.Queries,
 	version sqlc.SiteVersion,
 ) *webmaster.PlayReport {
+	logger, q := h.logger, h.queries
 	rows, err := q.ListVersionStats(ctx, version.ID)
 	if err != nil {
 		logger.Debug("Could not read a version's play report",
@@ -171,27 +170,50 @@ func versionPlay(
 	}
 	play := &webmaster.PlayReport{
 		Version:  version.ID,
-		Age:      versionAge(version.CreatedAt),
+		Age:      versionAge(h.now(), version.CreatedAt),
 		Visitors: visitors,
 	}
+	adds := make(map[string]int64)
 	for _, row := range rows {
 		play.Counters = append(play.Counters, webmaster.PlayCounter{
 			Kind: row.Kind,
 			Key:  row.Key,
 			N:    row.N,
 		})
+		if row.Kind == "state" {
+			adds[row.Key] = row.N
+		}
+	}
+	schema := parseStateSchema(version.StateSchema)
+	if hasEarn(schema) && visitors > 0 {
+		byVisitor, err := h.loadAllHoldings(ctx)
+		if err != nil {
+			logger.Debug("Could not read holdings for the play report", slog.Any("error", err))
+		} else {
+			play.Economy = playEconomy(schema, byVisitor, adds, play.Age, visitors)
+		}
 	}
 	return play
 }
 
-// versionAge is how long ago a version was written. An unparsable timestamp
-// reads as just now, which is the least misleading thing to tell the model.
-func versionAge(createdAt string) time.Duration {
+func hasEarn(schema map[string]webmaster.StateKey) bool {
+	for _, def := range schema {
+		if len(def.Earn) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// versionAge is how long before now a version was written. An unparsable
+// timestamp reads as just now, which is the least misleading thing to tell
+// the model.
+func versionAge(now time.Time, createdAt string) time.Duration {
 	at, err := time.Parse(sqliteTime, createdAt)
 	if err != nil {
 		return 0
 	}
-	age := time.Since(at)
+	age := now.Sub(at)
 	if age < 0 {
 		return 0
 	}

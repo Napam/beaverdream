@@ -569,10 +569,18 @@ var JournalRuntime = `<script>
   })
 
   // bd.state is the visitor-state half: counts this visitor owns. Calls run
-  // one at a time, so a trade and a spend never race on the numbers the page
-  // shows; the server is atomic either way. Every call resolves, with
-  // { ok: true, mine } or { ok: false, reason }. A refusal is a game outcome,
-  // not a bug in the page, so none of them reaches the error beacon.
+  // one at a time in the order they were made, so a trade and a spend never
+  // race on the numbers the page shows; the server is atomic either way. Every
+  // call resolves, with { ok: true, mine } or { ok: false, reason }. A
+  // refusal is a game outcome, not a bug in the page, so none of them reaches
+  // the error beacon.
+  //
+  // Adds that wait to be sent merge: add(key, n) calls for one key that no
+  // other op on that key separates become one request with the summed amount,
+  // and every caller gets that one result. Spend and trade are never merged.
+  // Two requests to one key start at least stateGap apart, just above the
+  // server's 250 ms cooldown, so a page can call add on every click. The gap
+  // is per key; a call for another key waits only for the calls ahead of it.
   //
   // The answer's mine goes to the caller only. $mine and bd.state.mine come
   // from the stream, which always pushes the newest count: an answer can land
@@ -580,49 +588,198 @@ var JournalRuntime = `<script>
   //
   // A call that hangs is aborted and resolves slow, so it cannot hold the
   // queue for the life of the tab.
-  var queue = Promise.resolve()
   var stateTimeout = 10000
-  function stateCall(path) {
-    function run() {
-      var abort = typeof AbortController === 'function' ? new AbortController() : null
-      var timer = abort ? setTimeout(function () { abort.abort() }, stateTimeout) : null
-      return fetch(path, {
-        method: 'POST',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        signal: abort ? abort.signal : undefined
-      }).then(function (r) {
-        return r.json().catch(function () { return {} }).then(function (d) {
-          if (r.ok && d && d.ok) return { ok: true, mine: d.mine || {} }
-          return { ok: false, reason: (d && d.reason) || 'bad' }
-        })
-      }).then(null, function () {
-        return { ok: false, reason: 'slow' }
-      }).then(function (result) {
-        if (timer) clearTimeout(timer)
-        return result
+  var stateGap = 260
+  // MaxVisitorAmount and MaxVisitorHolding in constants.go.
+  var maxAmount = 1000000000000
+  var maxHolding = 1000000000000
+  // maxTradeCount in the handlers: the most one trade request carries.
+  var maxTrade = 100
+  var recipes = conf.recipes || {}
+  var waiting = []
+  var busy = false
+  var sentAt = Object.create(null)
+  var gapTimer = null
+
+  function stateRun(op) {
+    var abort = typeof AbortController === 'function' ? new AbortController() : null
+    var timer = abort ? setTimeout(function () { abort.abort() }, stateTimeout) : null
+    var path = '/state/' + encodeURIComponent(op.key) + op.query()
+    sentAt[op.key] = Date.now()
+    return fetch(url(path), {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal: abort ? abort.signal : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {} }).then(function (d) {
+        if (r.ok && d && d.ok) return { ok: true, mine: d.mine || {} }
+        return { ok: false, reason: (d && d.reason) || 'bad' }
       })
+    }).then(null, function () {
+      return { ok: false, reason: 'slow' }
+    }).then(function (result) {
+      if (timer) clearTimeout(timer)
+      return result
+    })
+  }
+
+  // pump sends the oldest waiting op once nothing is out and its key's gap
+  // has passed; otherwise it sleeps until the gap is over. The wait is capped
+  // at the gap, so a device clock that jumped back cannot park the queue.
+  function pump() {
+    if (gapTimer) clearTimeout(gapTimer)
+    gapTimer = null
+    if (busy || !waiting.length) return
+    var op = waiting[0]
+    var last = sentAt[op.key]
+    var wait = last === undefined ? 0 : Math.min(stateGap, last + stateGap - Date.now())
+    if (wait > 0) {
+      gapTimer = setTimeout(pump, wait)
+      return
     }
-    var p = queue.then(run, run)
-    queue = p
+    waiting.shift()
+    busy = true
+    stateRun(op).then(function (result) {
+      busy = false
+      for (var i = 0; i < op.waiters.length; i++) op.waiters[i](result)
+      pump()
+    })
+  }
+
+  function enqueue(op) {
+    op.waiters = []
+    waiting.push(op)
+    var p = new Promise(function (resolve) { op.waiters.push(resolve) })
+    pump()
     return p
   }
+
   function amount(n) {
     return n === undefined ? 1 : Math.floor(Number(n))
   }
+
+  // The names an op touches, for deciding what an add may merge across.
+  function tradeNames(name) {
+    var r = recipes[name] || {}
+    return [name].concat(Object.keys(r.cost || {}), Object.keys(r.gain || {}))
+  }
+  function touches(op, key) {
+    return op.names.indexOf(key) !== -1
+  }
+
+  // mergeTarget is the newest waiting add to key that no op touching key
+  // stands behind.
+  function mergeTarget(key) {
+    for (var i = waiting.length - 1; i >= 0; i--) {
+      var op = waiting[i]
+      if (op.kind === 'add' && op.key === key) return op
+      if (touches(op, key)) return null
+    }
+    return null
+  }
+
+  function sum(rs) {
+    for (var i = 0; i < rs.length; i++) if (!rs[i].ok) return rs[i]
+    return rs[rs.length - 1]
+  }
+
+  // The recipe's price curve, the same as RecipePrice in tools.go.
+  function recipePrice(base, growth, held) {
+    if (base <= 0) return 0
+    if (!(growth > 1) || held <= 0) return Math.min(base, maxHolding)
+    var price = Math.ceil(base * Math.pow(growth, held))
+    if (isNaN(price) || price >= maxHolding) return maxHolding
+    return price
+  }
+
+  // The server's clock minus this device's, taken when mineAt last arrived,
+  // so a wrong device clock still agrees with the server.
+  var clockOffset = 0
+  function clock(mineAt) {
+    state.mineAt = mineAt
+    clockOffset = mineAt - Date.now()
+  }
+
   var state = {
     mine: conf.mine || {},
     tops: conf.tops || {},
+    rates: conf.rates || {},
+    mineAt: 0,
     add: function (key, n) {
-      return stateCall(url('/state/' + encodeURIComponent(key) + '?add=' + amount(n)))
+      var left = amount(n)
+      if (!isFinite(left) || left < 1) return Promise.resolve({ ok: true, mine: state.mine })
+      var calls = []
+      while (left > 0) {
+        var op = mergeTarget(key)
+        var room = op ? maxAmount - op.n : 0
+        if (room > 0) {
+          var take = Math.min(left, room)
+          op.n += take
+          left -= take
+          calls.push(new Promise(function (resolve) { op.waiters.push(resolve) }))
+        } else {
+          var first = Math.min(left, maxAmount)
+          left -= first
+          calls.push(enqueue({
+            kind: 'add', key: key, names: [key], n: first,
+            query: function () { return '?add=' + this.n }
+          }))
+        }
+      }
+      return calls.length === 1 ? calls[0] : Promise.all(calls).then(sum)
     },
     spend: function (key, n) {
-      return stateCall(url('/state/' + encodeURIComponent(key) + '?spend=' + amount(n)))
+      var count = amount(n)
+      return enqueue({
+        kind: 'spend', key: key, names: [key],
+        query: function () { return '?spend=' + count }
+      })
     },
-    trade: function (recipe) {
-      return stateCall(url('/state/' + encodeURIComponent(recipe)))
-    }
+    trade: function (name, n) {
+      var count = n === undefined ? 1 : Math.floor(Number(n))
+      return enqueue({
+        kind: 'trade', key: name, names: tradeNames(name),
+        query: function () { return count === 1 ? '' : '?n=' + count }
+      })
+    },
+    // live is what the visitor holds right now: the last count the server
+    // sent plus the income since, for a key with a rate.
+    live: function (key) {
+      var base = Number(state.mine[key]) || 0
+      var rate = Number(state.rates[key]) || 0
+      if (rate > 0 && state.mineAt) {
+        var seconds = Math.max(0, Date.now() + clockOffset - state.mineAt) / 1000
+        base = Math.floor(base + rate * seconds)
+      }
+      return Math.max(0, Math.min(maxHolding, base))
+    },
+    // price is what n trades of the recipe cost from live holdings, as
+    // { key: amount }: the same sum as RecipeTotal in tools.go for each cost.
+    // A growing price reads the held count of the recipe's one gain key. Past
+    // maxTrade the server refuses the trade anyway, so the sum stops there.
+    price: function (name, n) {
+      var r = recipes[name]
+      var out = {}
+      if (!r) return out
+      var count = n === undefined ? 1 : Math.floor(Number(n))
+      if (!(count >= 1)) count = 0
+      count = Math.min(count, maxTrade)
+      var gain = Object.keys(r.gain || {})
+      var held = r.growth > 1 && gain.length === 1 ? state.live(gain[0]) : 0
+      Object.keys(r.cost || {}).forEach(function (item) {
+        var total = 0
+        for (var i = 0; i < count && total < maxHolding; i++) {
+          total += recipePrice(r.cost[item], r.growth, held + i)
+        }
+        out[item] = Math.min(total, maxHolding)
+      })
+      return out
+    },
+    // _clock is for the live stream: it dates a push of mine and rates.
+    _clock: clock
   }
+  if (conf.mineAt > 0) clock(conf.mineAt)
 
   // bd.save and bd.load keep small things in this browser across reloads
   // and page changes: where the visitor stood, the camera, settings. A save

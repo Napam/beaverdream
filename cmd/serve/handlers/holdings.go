@@ -2,10 +2,11 @@ package handlers
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -37,6 +38,9 @@ const (
 	refusedBad    = "bad"    // a missing or out-of-range amount
 	refusedFailed = "failed" // the write itself failed
 )
+
+// maxTradeCount is the most times one trade request may run its recipe.
+const maxTradeCount = 100
 
 var refusalStatus = map[string]int{
 	refusedShort: http.StatusConflict,
@@ -78,32 +82,24 @@ func visitorKeys(schema map[string]webmaster.StateKey) []string {
 	return keys
 }
 
-// visitorHoldings is $mine: one visitor's count for every declared visitor
-// key, 0 when they hold none. A failed read is an error, never a page of
-// zeros.
+// visitorHoldings is $mine and $rates: one visitor's count for every declared
+// visitor key, 0 when they hold none, with income not yet written counted in.
+// It writes nothing. A failed read is an error, never a page of zeros.
 func visitorHoldings(
 	ctx context.Context,
 	q *sqlc.Queries,
 	schema map[string]webmaster.StateKey,
 	visitor string,
-) (map[string]int64, error) {
-	mine := make(map[string]int64)
-	for _, key := range visitorKeys(schema) {
-		mine[key] = 0
+	now time.Time,
+) (visitorView, error) {
+	if visitor == "" {
+		return viewOf(schema, nil, now), nil
 	}
-	if visitor == "" || len(mine) == 0 {
-		return mine, nil
-	}
-	rows, err := q.ListVisitorHoldings(ctx, visitor)
+	rows, err := loadRows(ctx, q, visitor)
 	if err != nil {
-		return nil, fmt.Errorf("load visitor holdings: %w", err)
+		return visitorView{}, err
 	}
-	for _, row := range rows {
-		if _, ok := mine[row.Key]; ok {
-			mine[row.Key] = row.Amount
-		}
-	}
-	return mine, nil
+	return viewOf(schema, rows, now), nil
 }
 
 // holderRow is one top holder with the raw visitor id, which only the admin
@@ -120,6 +116,28 @@ type holdersCache struct {
 	mu   sync.Mutex
 	gen  int64
 	rows map[string][]holderRow
+	// earnSig names the earn keys the rows were built for, and at is when:
+	// income moves an earn key's order with time, so those lists live a second.
+	earnSig string
+	at      time.Time
+}
+
+// earnTopsLife is how long a cached earn list may be served.
+const earnTopsLife = time.Second
+
+// earnSignature names the earn definitions of a schema.
+func earnSignature(schema map[string]webmaster.StateKey) string {
+	earn := make(map[string]webmaster.StateKey)
+	for _, key := range visitorKeys(schema) {
+		if len(schema[key].Earn) > 0 {
+			earn[key] = schema[key]
+		}
+	}
+	if len(earn) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(earn)
+	return string(data)
 }
 
 // holdingsChanged marks the cached top lists stale. Call it after the write
@@ -129,11 +147,18 @@ func (h *Handlers) holdingsChanged() { h.holdingsGen.Add(1) }
 // topHolders is the biggest holders of every key that has any, declared or
 // not. The window function is plain SQL because sqlc cannot see a subquery's
 // columns.
-func (h *Handlers) topHolders(ctx context.Context) (map[string][]holderRow, error) {
+func (h *Handlers) topHolders(
+	ctx context.Context,
+	schema map[string]webmaster.StateKey,
+	now time.Time,
+) (map[string][]holderRow, error) {
 	gen := h.holdingsGen.Load()
+	sig := earnSignature(schema)
 	h.holders.mu.Lock()
 	defer h.holders.mu.Unlock()
-	if h.holders.rows != nil && h.holders.gen == gen {
+	age := now.Sub(h.holders.at)
+	if h.holders.rows != nil && h.holders.gen == gen && h.holders.earnSig == sig &&
+		(sig == "" || (age >= 0 && age < earnTopsLife)) {
 		return h.holders.rows, nil
 	}
 
@@ -159,7 +184,12 @@ SELECT visitor, key, amount, name FROM (
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the top holders: %w", err)
 	}
-	h.holders.gen, h.holders.rows = gen, tops
+	earn, err := h.earnTops(ctx, schema, now)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(tops, earn)
+	h.holders.gen, h.holders.rows, h.holders.earnSig, h.holders.at = gen, tops, sig, now
 	return tops, nil
 }
 
@@ -168,13 +198,14 @@ SELECT visitor, key, amount, name FROM (
 func (h *Handlers) topHoldings(
 	ctx context.Context,
 	schema map[string]webmaster.StateKey,
+	now time.Time,
 ) (map[string][]topHolding, error) {
 	tops := make(map[string][]topHolding)
 	keys := visitorKeys(schema)
 	if len(keys) == 0 {
 		return tops, nil
 	}
-	holders, err := h.topHolders(ctx)
+	holders, err := h.topHolders(ctx, schema, now)
 	if err != nil {
 		return nil, err
 	}
@@ -223,14 +254,19 @@ func (h *Handlers) visitorOp(
 	visitor, author string,
 ) {
 	op := "trade"
-	var changes []stateChange
+	var plan func(held map[string]int64) []stateChange
 	if def.Op == "recipe" {
-		for _, item := range sortedItems(def.Cost) {
-			changes = append(changes, stateChange{item, -def.Cost[item]})
+		n := int64(1)
+		if raw := r.FormValue("n"); raw != "" {
+			var err error
+			n, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 1 || n > maxTradeCount {
+				h.countStateRefusal(r.Context(), versionID, key, refusedBad)
+				h.answerVisitorOp(w, r, visitorView{}, 0, refusedBad)
+				return
+			}
 		}
-		for _, item := range sortedItems(def.Gain) {
-			changes = append(changes, stateChange{item, def.Gain[item]})
-		}
+		plan = func(held map[string]int64) []stateChange { return tradeChanges(def, n, held) }
 	} else {
 		add, spend := r.FormValue("add"), r.FormValue("spend")
 		raw := add
@@ -242,21 +278,21 @@ func (h *Handlers) visitorOp(
 		if (add == "") == (spend == "") || err != nil ||
 			amount < 1 || amount > webmaster.MaxVisitorAmount {
 			h.countStateRefusal(r.Context(), versionID, key, refusedBad)
-			h.answerVisitorOp(w, r, nil, refusedBad)
+			h.answerVisitorOp(w, r, visitorView{}, 0, refusedBad)
 			return
 		}
 		if op == "spend" {
 			amount = -amount
 		}
-		changes = []stateChange{{key, amount}}
+		plan = func(map[string]int64) []stateChange { return []stateChange{{key, amount}} }
 	}
 
-	mine, err := h.applyVisitorOp(r.Context(), schema, visitor, author, op, key, changes)
+	view, at, err := h.applyVisitorOp(r.Context(), schema, visitor, author, op, key, plan)
 	var refused refusal
 	switch {
 	case errors.As(err, &refused):
 		h.countStateRefusal(r.Context(), versionID, key, refused.reason)
-		h.answerVisitorOp(w, r, nil, refused.reason)
+		h.answerVisitorOp(w, r, visitorView{}, 0, refused.reason)
 		return
 	case err != nil:
 		h.countStateRefusal(r.Context(), versionID, key, refusedFailed)
@@ -266,7 +302,27 @@ func (h *Handlers) visitorOp(
 	}
 	h.hub.publish(topicState)
 	countVersion(r.Context(), h.logger, h.queries, versionID, statState, key)
-	h.answerVisitorOp(w, r, mine, "")
+	h.answerVisitorOp(w, r, view, at, "")
+}
+
+// tradeChanges is a recipe done n times from the visitor's settled holdings.
+// A recipe with growth prices its one gain key by what is already held; a
+// flat one is base times n.
+func tradeChanges(def webmaster.StateKey, n int64, held map[string]int64) []stateChange {
+	var changes []stateChange
+	for _, item := range sortedItems(def.Cost) {
+		total := def.Cost[item] * n
+		if def.Growth > 1 && len(def.Gain) == 1 {
+			for gainKey := range def.Gain {
+				total = webmaster.RecipeTotal(def.Cost[item], def.Growth, held[gainKey], n)
+			}
+		}
+		changes = append(changes, stateChange{item, -total})
+	}
+	for _, item := range sortedItems(def.Gain) {
+		changes = append(changes, stateChange{item, def.Gain[item] * n})
+	}
+	return changes
 }
 
 func sortedItems(items map[string]int64) []string {
@@ -283,7 +339,8 @@ func sortedItems(items map[string]int64) []string {
 func (h *Handlers) answerVisitorOp(
 	w http.ResponseWriter,
 	r *http.Request,
-	mine map[string]int64,
+	view visitorView,
+	mineAt int64,
 	reason string,
 ) {
 	if wantsHTML(r) {
@@ -301,48 +358,64 @@ func (h *Handlers) answerVisitorOp(
 		writeJSON(w, map[string]any{"ok": false, "reason": reason, "error": reason})
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "mine": mine})
+	writeJSON(w, map[string]any{
+		"ok": true, "mine": view.mine, "rates": view.rates, "mineAt": mineAt,
+	})
 }
 
-// applyVisitorOp moves every change in one transaction under stateMu. Costs
-// must be held, gains must stay under the key's max and its hour budget; any
-// miss rolls back the whole op and stores nothing. It returns the visitor's
-// holdings after the op.
+// applyVisitorOp moves every change in one transaction under stateMu. Income
+// is settled first, so the changes see what has accrued and a producer bought
+// here pays at its old rate up to now. plan turns the settled holdings into
+// the changes. Costs must be held, gains must stay under the key's max and
+// its hour budget; any miss rolls back the whole op and stores nothing. It
+// returns the visitor's view after the op and its read time in unix ms.
 func (h *Handlers) applyVisitorOp(
 	ctx context.Context,
 	schema map[string]webmaster.StateKey,
 	visitor, author, op, source string,
-	changes []stateChange,
-) (map[string]int64, error) {
+	plan func(held map[string]int64) []stateChange,
+) (visitorView, int64, error) {
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
 
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin: %w", err)
+		return visitorView{}, 0, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := h.queries.WithTx(tx)
 
-	now := time.Now().UTC()
+	now := h.now().UTC()
+	rows, err := settle(ctx, q, schema, visitor, author, now)
+	if err != nil {
+		return visitorView{}, 0, err
+	}
+	held := make(map[string]int64, len(rows))
+	for key, row := range rows {
+		held[key] = row.amount
+	}
+	changes := plan(held)
+
 	hourAgo := now.Add(-time.Hour).Format(sqliteTime)
 	amounts := make([]int64, len(changes))
+	settledAt := make([]string, len(changes))
 	for i, change := range changes {
 		def := schema[change.key]
 		if !def.Visitor() {
-			return nil, refusal{refusedGone}
+			return visitorView{}, 0, refusal{refusedGone}
 		}
-		held, err := q.GetHolding(ctx, sqlc.GetHoldingParams{Visitor: visitor, Key: change.key})
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("read holding: %w", err)
+		row := rows[change.key]
+		settledAt[i] = row.settledAt
+		if settledAt[i] == "" {
+			settledAt[i] = now.Format(sqliteTime)
 		}
-		next := held + change.delta
+		next := row.amount + change.delta
 		if next < 0 {
-			return nil, refusal{refusedShort}
+			return visitorView{}, 0, refusal{refusedShort}
 		}
 		if change.delta > 0 {
 			if next > def.HoldingCap() {
-				return nil, refusal{refusedFull}
+				return visitorView{}, 0, refusal{refusedFull}
 			}
 			gained, err := q.GainedSince(ctx, sqlc.GainedSinceParams{
 				Visitor:   visitor,
@@ -350,10 +423,10 @@ func (h *Handlers) applyVisitorOp(
 				CreatedAt: hourAgo,
 			})
 			if err != nil {
-				return nil, fmt.Errorf("read the hour window: %w", err)
+				return visitorView{}, 0, fmt.Errorf("read the hour window: %w", err)
 			}
 			if gained+change.delta > def.HourCap() {
-				return nil, refusal{refusedCap}
+				return visitorView{}, 0, refusal{refusedCap}
 			}
 		}
 		amounts[i] = next
@@ -364,12 +437,13 @@ func (h *Handlers) applyVisitorOp(
 	var opID int64
 	for i, change := range changes {
 		if err := q.UpsertHolding(ctx, sqlc.UpsertHoldingParams{
-			Visitor: visitor,
-			Key:     change.key,
-			Amount:  amounts[i],
-			Name:    author,
+			Visitor:   visitor,
+			Key:       change.key,
+			Amount:    amounts[i],
+			Name:      author,
+			SettledAt: settledAt[i],
 		}); err != nil {
-			return nil, fmt.Errorf("write holding: %w", err)
+			return visitorView{}, 0, fmt.Errorf("write holding: %w", err)
 		}
 		id, err := q.InsertStateOp(ctx, sqlc.InsertStateOpParams{
 			OpID:    opID,
@@ -381,25 +455,25 @@ func (h *Handlers) applyVisitorOp(
 			Delta:   change.delta,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("write op: %w", err)
+			return visitorView{}, 0, fmt.Errorf("write op: %w", err)
 		}
 		if i == 0 {
 			opID = id
 			if err := q.SetStateOpID(ctx, sqlc.SetStateOpIDParams{OpID: id, ID: id}); err != nil {
-				return nil, fmt.Errorf("write op id: %w", err)
+				return visitorView{}, 0, fmt.Errorf("write op id: %w", err)
 			}
 		}
 	}
 	if err := q.PruneStateOps(ctx, now.Add(-stateOpsKept).Format(sqliteTime)); err != nil {
-		return nil, fmt.Errorf("prune ops: %w", err)
+		return visitorView{}, 0, fmt.Errorf("prune ops: %w", err)
 	}
-	mine, err := visitorHoldings(ctx, q, schema, visitor)
+	view, err := visitorHoldings(ctx, q, schema, visitor, now)
 	if err != nil {
-		return nil, err
+		return visitorView{}, 0, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit: %w", err)
+		return visitorView{}, 0, fmt.Errorf("commit: %w", err)
 	}
 	h.holdingsChanged()
-	return mine, nil
+	return view, now.UnixMilli(), nil
 }

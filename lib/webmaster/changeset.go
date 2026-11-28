@@ -727,7 +727,22 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 								},
 								"per_hour": map[string]any{
 									"type":        "integer",
-									"description": "For a visitor counter: the most one visitor can gain in any rolling hour. Spending does not give it back.",
+									"description": "For a visitor counter: the most one visitor can gain in any rolling hour. Spending does not give it back. Leave out for no cap.",
+								},
+								"earn": map[string]any{
+									"type":                 "object",
+									"additionalProperties": map[string]any{"type": "integer"},
+									"description": "For a visitor counter: passive income, producer counter name to whole units " +
+										"per second for each unit of that producer held. At most 8 producers, each another visitor counter.",
+								},
+								"earn_hours": map[string]any{
+									"type":        "integer",
+									"description": "With earn: hours of income an absent visitor is credited, 1 to 24. Default 8.",
+								},
+								"growth": map[string]any{
+									"type": "number",
+									"description": "For recipe: price multiplier for each unit already held of the recipe's single gain key, " +
+										"1.0 to 2.0. Needs exactly one gain key, with a gain of 1, and that key has no earn. Leave out for a flat price.",
 								},
 								"cost": map[string]any{
 									"type":                 "object",
@@ -1157,10 +1172,11 @@ Visitor state:
   earns and how much, so award only for something they did: a fish caught,
   a level cleared. A bare button that adds is free money.
 - Scripts use bd.state.add('coins', 5), bd.state.spend('coins', 5) and
-  bd.state.trade('buy_rod'). Calls run one at a time and resolve
-  {ok: true, mine} or {ok: false, reason}. reason is short (not enough), full
-  (at max), cap (hour budget used), slow (too fast or no answer, try again),
-  gone (not declared now) or bad (amount). Tell the visitor which:
+  bd.state.trade('buy_rod', n) (n defaults to 1, at most 100 in one call).
+  Calls run one at a time and resolve {ok: true, mine} or {ok: false,
+  reason}. reason is short (not enough), full (at max), cap (hour budget
+  used), slow (no answer, try again), gone (not declared now) or bad (amount).
+  Tell the visitor which:
     bd.state.trade('buy_rod').then(function (r) {
       note.textContent = r.ok ? 'bought a rod' : r.reason === 'short' ? 'not enough gold' : r.reason
     })
@@ -1174,11 +1190,38 @@ Visitor state:
   and the beaverdream:state event carries detail.mine and detail.tops.
     <span data-text="$mine.coins"></span> gold
 - Counts are whole numbers. A page that earns fractions keeps the remainder in
-  the tab and sends whole ones. Each visitor gets one write per key every
-  250 ms, so a timer ticks at most once a second and sends the sum. A recipe
-  has one fixed price; rising prices are several recipes (buy_rod_1,
-  buy_rod_2). Nothing runs on the server: a timer runs only while a tab is
-  open, and two tabs tick twice.
+  the tab and sends whole ones.
+- Passive income is declared, never a timer that calls bd.state.add. A visitor
+  counter takes "earn": {producer: rate}, whole units a second for each unit
+  of that producer held (at most 8 producers, each another visitor counter).
+  The server settles it, shows it in $mine, and credits a visitor who was away
+  for up to "earn_hours" (default 8, at most 24):
+    {"name":"cookies","op":"counter","scope":"visitor","earn":{"cursor":1,"grandma":8}}
+    {"name":"cursor","op":"counter","scope":"visitor"}
+- Clicks that earn call bd.state.add once per click. The runtime merges adds
+  to one key that are waiting and spaces its requests, so a click handler
+  calls add freely and gets the summed result. Earning per second belongs in
+  "earn", never in a timer that calls add.
+- For a balance that moves, bd.state.live('cookies') is what the visitor holds
+  this moment, income included, as a whole number. Draw it from a
+  requestAnimationFrame loop and never keep your own balance.
+  bd.state.rates is {key: units per second} for this visitor, and
+  bd.state.price('buy_cursor', n) is {key: amount}, the total cost of n buys
+  from live holdings (n defaults to 1). Show it next to the buy button and
+  enable the button when live(key) covers it:
+    var cost = bd.state.price('buy_cursor', 1).cookies
+    buy.disabled = bd.state.live('cookies') < cost
+    buy.textContent = 'Cursor: ' + cost
+- Leave "per_hour" out unless a cap is part of the game; then a counter has no
+  hour limit. When you do set it, never price anything above what a visitor
+  can earn in an hour: a recipe whose cost is over the key's "max" or over its
+  "per_hour" (with no "earn") is rejected as unreachable.
+- A price that rises with each unit bought is one recipe with "growth", from
+  1.0 to 2.0: the recipe has exactly one gain key, gaining 1, and the price is cost times
+  growth to the power of how many of that key the visitor holds, rounded up.
+  That key must not have "earn", or its price would move between pushes.
+  Do not make a recipe per price step.
+    {"name":"buy_cursor","op":"recipe","cost":{"cookies":15},"gain":{"cursor":1},"growth":1.15}
 - Visitor holdings survive every rewrite, heal and restore, and only reset
   clears them. They belong to
   the key's name, not the label. A visitor key left out of the schema is

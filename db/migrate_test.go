@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Napam/beaverdream"
 	"github.com/Napam/beaverdream/db"
@@ -273,5 +274,87 @@ func TestTurnTriggersMigrationBackfillsExistingTurns(t *testing.T) {
 		if again := triggers(turn); !slices.Equal(again, got) {
 			t.Errorf("retry %d triggers = %v, want the capped turn's %v", turn, again, got)
 		}
+	}
+}
+
+// A world that ran before passive income keeps its balances: the upgrade
+// gives every holding a settled_at of the migration time, so nobody is paid
+// for the past, and the downgrade takes the column away again.
+func TestHoldingSettledMigrationStartsExistingBalancesNow(t *testing.T) {
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "world.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, beaverdream.WorldMigrationsFS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 3); err != nil {
+		t.Fatalf("migrate to version 3: %v", err)
+	}
+	for _, query := range []string{
+		`INSERT INTO state_holdings (visitor, key, amount, name) VALUES ('v1', 'coins', 7, 'dave')`,
+		`INSERT INTO state_holdings (visitor, key, amount, name) VALUES ('v2', 'coins', 9, 'eve')`,
+		`INSERT INTO state_ops (op_id, visitor, op, source, key, delta) VALUES (1, 'v1', 'add', 'coins', 'coins', 7)`,
+	} {
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			t.Fatalf("seed %q: %v", query, err)
+		}
+	}
+
+	before := time.Now().UTC().Add(-2 * time.Second)
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	rows, err := conn.QueryContext(ctx,
+		`SELECT visitor, amount, name, settled_at FROM state_holdings ORDER BY visitor`)
+	if err != nil {
+		t.Fatalf("read holdings: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	want := map[string]struct {
+		amount int64
+		name   string
+	}{"v1": {7, "dave"}, "v2": {9, "eve"}}
+	seen := 0
+	for rows.Next() {
+		var visitor, name, settled string
+		var amount int64
+		if err := rows.Scan(&visitor, &amount, &name, &settled); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		seen++
+		if got := want[visitor]; got.amount != amount || got.name != name {
+			t.Errorf("%s = %d %q, want %+v", visitor, amount, name, got)
+		}
+		at, err := time.Parse("2006-01-02T15:04:05.000Z", settled)
+		if err != nil || at.Before(before) || at.After(time.Now().UTC().Add(2*time.Second)) {
+			t.Errorf("%s settled_at = %q, want the migration time", visitor, settled)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read holdings: %v", err)
+	}
+	_ = rows.Close()
+	if seen != 2 {
+		t.Fatalf("read %d holdings, want 2", seen)
+	}
+
+	if _, err := provider.DownTo(ctx, 3); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT settled_at FROM state_holdings`); err == nil {
+		t.Error("settled_at survived the downgrade")
+	}
+	var amount int64
+	if err := conn.QueryRowContext(
+		ctx,
+		`SELECT amount FROM state_holdings WHERE visitor = 'v1'`,
+	).Scan(&amount); err != nil || amount != 7 {
+		t.Errorf("holding after the downgrade = %d, %v", amount, err)
 	}
 }

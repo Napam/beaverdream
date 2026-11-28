@@ -59,6 +59,7 @@ FROM
   state_ops
 WHERE
   delta > 0
+  AND op <> 'earn'
   AND created_at > ?
 GROUP BY
   key
@@ -101,6 +102,7 @@ WHERE
   visitor = ?
   AND key = ?
   AND delta > 0
+  AND op <> 'earn'
   AND created_at > ?
 `
 
@@ -119,7 +121,8 @@ func (q *Queries) GainedSince(ctx context.Context, arg GainedSinceParams) (int64
 
 const getHolding = `-- name: GetHolding :one
 SELECT
-  amount
+  amount,
+  settled_at
 FROM
   state_holdings
 WHERE
@@ -132,11 +135,16 @@ type GetHoldingParams struct {
 	Key     string
 }
 
-func (q *Queries) GetHolding(ctx context.Context, arg GetHoldingParams) (int64, error) {
+type GetHoldingRow struct {
+	Amount    int64
+	SettledAt string
+}
+
+func (q *Queries) GetHolding(ctx context.Context, arg GetHoldingParams) (GetHoldingRow, error) {
 	row := q.db.QueryRowContext(ctx, getHolding, arg.Visitor, arg.Key)
-	var amount int64
-	err := row.Scan(&amount)
-	return amount, err
+	var i GetHoldingRow
+	err := row.Scan(&i.Amount, &i.SettledAt)
+	return i, err
 }
 
 const holdingTotals = `-- name: HoldingTotals :many
@@ -220,7 +228,8 @@ func (q *Queries) InsertStateOp(ctx context.Context, arg InsertStateOpParams) (i
 const listVisitorHoldings = `-- name: ListVisitorHoldings :many
 SELECT
   key,
-  amount
+  amount,
+  settled_at
 FROM
   state_holdings
 WHERE
@@ -230,8 +239,9 @@ ORDER BY
 `
 
 type ListVisitorHoldingsRow struct {
-	Key    string
-	Amount int64
+	Key       string
+	Amount    int64
+	SettledAt string
 }
 
 func (q *Queries) ListVisitorHoldings(ctx context.Context, visitor string) ([]ListVisitorHoldingsRow, error) {
@@ -243,7 +253,7 @@ func (q *Queries) ListVisitorHoldings(ctx context.Context, visitor string) ([]Li
 	var items []ListVisitorHoldingsRow
 	for rows.Next() {
 		var i ListVisitorHoldingsRow
-		if err := rows.Scan(&i.Key, &i.Amount); err != nil {
+		if err := rows.Scan(&i.Key, &i.Amount, &i.SettledAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -339,20 +349,22 @@ func (q *Queries) SetStateOpID(ctx context.Context, arg SetStateOpIDParams) erro
 
 const upsertHolding = `-- name: UpsertHolding :exec
 INSERT INTO
-  state_holdings (visitor, key, amount, name)
+  state_holdings (visitor, key, amount, name, settled_at)
 VALUES
-  (?, ?, ?, ?)
+  (?, ?, ?, ?, ?)
 ON CONFLICT (visitor, key) DO UPDATE
 SET
   amount = excluded.amount,
-  name = excluded.name
+  name = excluded.name,
+  settled_at = excluded.settled_at
 `
 
 type UpsertHoldingParams struct {
-	Visitor string
-	Key     string
-	Amount  int64
-	Name    string
+	Visitor   string
+	Key       string
+	Amount    int64
+	Name      string
+	SettledAt string
 }
 
 func (q *Queries) UpsertHolding(ctx context.Context, arg UpsertHoldingParams) error {
@@ -361,6 +373,7 @@ func (q *Queries) UpsertHolding(ctx context.Context, arg UpsertHoldingParams) er
 		arg.Key,
 		arg.Amount,
 		arg.Name,
+		arg.SettledAt,
 	)
 	return err
 }

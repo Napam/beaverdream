@@ -172,6 +172,9 @@ type Handlers struct {
 	running     *runState
 	lastError   string
 	lastStateAt map[string]time.Time
+	// now is the clock of visitor ops, income and the holding reads. Tests
+	// replace it.
+	now func() time.Time
 	// stateCooldown is the gap between one browser's writes to one key.
 	stateCooldown time.Duration
 	journalBucket map[string]*journalBucket
@@ -225,6 +228,7 @@ func New(d Deps) *Handlers {
 		hub:           newHub(),
 		lastStateAt:   make(map[string]time.Time),
 		stateCooldown: stateCooldown,
+		now:           time.Now,
 		journalBucket: make(map[string]*journalBucket),
 		alertSeen:     make(map[string]time.Time),
 		wake:          make(chan struct{}, 1),
@@ -644,7 +648,7 @@ func (h *Handlers) runChangesetHeld(
 	}
 	// What visitors did on the page being replaced is the only report the
 	// model gets from the browser. A version with no counters adds nothing.
-	room.Play = versionPlay(ctx, h.logger, h.queries, current)
+	room.Play = h.versionPlay(ctx, current)
 
 	if !h.acquireModel(ctx) {
 		return webmaster.Result{}, ctx.Err()

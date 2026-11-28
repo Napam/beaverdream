@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
@@ -35,6 +36,7 @@ type liveView struct {
 	// mine and tops are the last $mine and $tops pushed.
 	visitor string
 	mine    string
+	rates   string
 	tops    string
 	// clears is the journal clear count this stream has told its page about.
 	clears int64
@@ -284,13 +286,19 @@ func (h *Handlers) syncState(
 	}
 	// A failed holdings read keeps what the page shows; zeros would be a lie
 	// the next push might not correct.
-	mine, tops := []byte(view.mine), []byte(view.tops)
-	if held, err := visitorHoldings(ctx, h.queries, schema, view.visitor); err != nil {
+	now := h.now().UTC()
+	mine, rates, tops := []byte(view.mine), []byte(view.rates), []byte(view.tops)
+	if held, err := visitorHoldings(ctx, h.queries, schema, view.visitor, now); err != nil {
 		h.logRead("Live stream could not load holdings", err)
-	} else if mine, err = json.Marshal(held); err != nil {
-		return fmt.Errorf("encode holdings: %w", err)
+	} else {
+		if mine, err = json.Marshal(held.mine); err != nil {
+			return fmt.Errorf("encode holdings: %w", err)
+		}
+		if rates, err = json.Marshal(held.rates); err != nil {
+			return fmt.Errorf("encode rates: %w", err)
+		}
 	}
-	if top, err := h.topHoldings(ctx, schema); err != nil {
+	if top, err := h.topHoldings(ctx, schema, now); err != nil {
 		h.logRead("Live stream could not load the top holders", err)
 	} else if tops, err = json.Marshal(top); err != nil {
 		return fmt.Errorf("encode top holders: %w", err)
@@ -303,16 +311,33 @@ func (h *Handlers) syncState(
 	}{
 		{"shared", view.state, string(values)},
 		{"mine", view.mine, string(mine)},
+		{"rates", view.rates, string(rates)},
 		{"tops", view.tops, string(tops)},
 	} {
 		if part.now != "" && part.now != part.last {
 			patch[part.name] = mergePatch(part.last, []byte(part.now))
 		}
 	}
+	// $mineAt dates $mine and $rates, so it only travels with a change to
+	// either: a page that has both keeps extrapolating from the same moment.
+	mineAt := "0"
+	_, minePatched := patch["mine"]
+	if _, ratesPatched := patch["rates"]; minePatched || ratesPatched {
+		mineAt = strconv.FormatInt(now.UnixMilli(), 10)
+		patch["mineAt"] = json.RawMessage(mineAt)
+	}
 	if len(patch) == 0 {
 		return nil
 	}
-	view.state, view.mine, view.tops = string(values), string(mine), string(tops)
+	view.state, view.mine, view.rates, view.tops = string(
+		values,
+	), string(
+		mine,
+	), string(
+		rates,
+	), string(
+		tops,
+	)
 	signals, err := json.Marshal(patch)
 	if err != nil {
 		return fmt.Errorf("encode state signals: %w", err)
@@ -321,7 +346,8 @@ func (h *Handlers) syncState(
 		return err
 	}
 	return sse.ExecuteScript(fmt.Sprintf(
-		"window.bdLive && bdLive.state(%s, %s, %s)", values, orEmpty(mine), orEmpty(tops),
+		"window.bdLive && bdLive.state(%s, %s, %s, %s, %s)",
+		values, orEmpty(mine), orEmpty(tops), orEmpty(rates), mineAt,
 	))
 }
 

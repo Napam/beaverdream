@@ -38,7 +38,12 @@ type Site struct {
 	// Mine is this visitor's own holdings; Tops holds raw JSON so the page
 	// package does not need the handler's row type.
 	Mine map[string]int64
-	Tops json.RawMessage
+	// Rates is whole units per second this visitor earns of each earn key,
+	// 0 omitted. MineAt is the server unix milliseconds Mine and Rates were
+	// read: Mine already holds income up to then.
+	Rates  map[string]int64
+	MineAt int64
+	Tops   json.RawMessage
 	// JournalCursor is the newest journal row id when the page was rendered.
 	// The live stream pushes every row after it.
 	JournalCursor    int64
@@ -316,18 +321,21 @@ type LiveCursor struct {
 	Journal int64 `json:"journal"`
 }
 
-// visitorSignals is the first $mine and $tops, never nil, so markup bound to
-// them has something to read before the stream connects.
-func visitorSignals(site Site) (map[string]int64, json.RawMessage) {
-	mine := site.Mine
+// visitorSignals is the first $mine, $rates and $tops, never nil, so markup
+// bound to them has something to read before the stream connects.
+func visitorSignals(site Site) (mine, rates map[string]int64, tops json.RawMessage) {
+	mine, rates = site.Mine, site.Rates
 	if mine == nil {
 		mine = map[string]int64{}
 	}
-	tops := site.Tops
+	if rates == nil {
+		rates = map[string]int64{}
+	}
+	tops = site.Tops
 	if len(tops) == 0 || !json.Valid(tops) {
 		tops = json.RawMessage(`{}`)
 	}
-	return mine, tops
+	return mine, rates, tops
 }
 
 // liveMount is the hidden element that opens the page's one live stream. Its
@@ -340,11 +348,13 @@ func liveMount(site Site, newestPost int64) string {
 	if state == nil {
 		state = map[string]json.RawMessage{}
 	}
-	mine, tops := visitorSignals(site)
+	mine, rates, tops := visitorSignals(site)
 	signals, err := json.Marshal(struct {
 		BD     LiveCursor                 `json:"_bd"`
 		Shared map[string]json.RawMessage `json:"shared"`
 		Mine   map[string]int64           `json:"mine"`
+		MineAt int64                      `json:"mineAt"`
+		Rates  map[string]int64           `json:"rates"`
 		Tops   json.RawMessage            `json:"tops"`
 	}{
 		BD: LiveCursor{
@@ -354,10 +364,12 @@ func liveMount(site Site, newestPost int64) string {
 		},
 		Shared: state,
 		Mine:   mine,
+		MineAt: site.MineAt,
+		Rates:  rates,
 		Tops:   tops,
 	})
 	if err != nil {
-		signals = []byte(`{"_bd":{},"shared":{},"mine":{},"tops":{}}`)
+		signals = []byte(`{"_bd":{},"shared":{},"mine":{},"mineAt":0,"rates":{},"tops":{}}`)
 	}
 	// retry always: a clean close (a deploy) reconnects too. The jitter keeps
 	// every tab from reconnecting in the same instant.
@@ -522,16 +534,22 @@ const liveScript = `<script>
       html.setAttribute('data-post', String(newest))
       emit('beaverdream:post', { post: newest, mode: mode, ids: ids || [] })
     },
-    state: function (values, mine, tops) {
+    // rates and mineAt travel with mine: they date the same read. Without
+    // them the page keeps the ones it has.
+    state: function (values, mine, tops, rates, mineAt) {
       var tag = document.getElementById('bd-state')
       if (tag) tag.textContent = JSON.stringify(values)
       var own = window.bd && window.bd.state
       if (own && mine) own.mine = mine
       if (own && tops) own.tops = tops
+      if (own && rates) own.rates = rates
+      if (own && typeof mineAt === 'number' && mineAt > 0 && own._clock) own._clock(mineAt)
       emit('beaverdream:state', {
         state: values,
         mine: own ? own.mine : mine || {},
-        tops: own ? own.tops : tops || {}
+        tops: own ? own.tops : tops || {},
+        rates: own ? own.rates : rates || {},
+        mineAt: own ? own.mineAt : mineAt || 0
       })
     }
   }
@@ -553,6 +571,14 @@ type journalKeyConfig struct {
 	Max   int `json:"max,omitempty"`
 }
 
+// recipeConfig is one recipe as the client runtime gets it, so bd.state.price
+// can add up what a trade costs without a request.
+type recipeConfig struct {
+	Cost   map[string]int64 `json:"cost"`
+	Gain   map[string]int64 `json:"gain"`
+	Growth float64          `json:"growth,omitempty"`
+}
+
 // journalConfig is the data the client runtime needs: who is looking, and the
 // declared journal keys with their current match, rules number and row limit.
 // The row count and recent rows the prompt uses stay out of the page.
@@ -561,11 +587,24 @@ func journalConfig(site Site) []byte {
 	for key, state := range site.Journal {
 		keys[key] = journalKeyConfig{Match: state.Match, Rules: state.Rules, Max: state.Max}
 	}
-	mine, tops := visitorSignals(site)
+	mine, rates, tops := visitorSignals(site)
+	var recipes map[string]recipeConfig
+	for name, def := range ParseStateSchema(site.StateSchema) {
+		if def.Op != "recipe" {
+			continue
+		}
+		if recipes == nil {
+			recipes = map[string]recipeConfig{}
+		}
+		recipes[name] = recipeConfig{Cost: def.Cost, Gain: def.Gain, Growth: def.Growth}
+	}
 	data, err := json.Marshal(struct {
 		Visitor string                      `json:"visitor"`
 		Keys    map[string]journalKeyConfig `json:"keys"`
 		Mine    map[string]int64            `json:"mine"`
+		MineAt  int64                       `json:"mineAt,omitempty"`
+		Rates   map[string]int64            `json:"rates,omitempty"`
+		Recipes map[string]recipeConfig     `json:"recipes,omitempty"`
 		Tops    json.RawMessage             `json:"tops"`
 		// Base is the world mount path the runtime prefixes to its routes.
 		Base string `json:"base"`
@@ -573,8 +612,15 @@ func journalConfig(site Site) []byte {
 		// so saves and drafts cannot cross worlds that share a slug.
 		Store string `json:"store"`
 	}{
-		Visitor: site.Visitor, Keys: keys, Mine: mine, Tops: tops,
-		Base: site.baseURL(), Store: site.storeRoot(),
+		Visitor: site.Visitor,
+		Keys:    keys,
+		Mine:    mine,
+		MineAt:  site.MineAt,
+		Rates:   rates,
+		Recipes: recipes,
+		Tops:    tops,
+		Base:    site.baseURL(),
+		Store:   site.storeRoot(),
 	})
 	if err != nil {
 		return []byte(`{"visitor":"","keys":{},"mine":{},"tops":{},"base":"","store":"bd:"}`)

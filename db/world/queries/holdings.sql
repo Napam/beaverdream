@@ -1,6 +1,7 @@
 -- name: GetHolding :one
 SELECT
-  amount
+  amount,
+  settled_at
 FROM
   state_holdings
 WHERE
@@ -9,13 +10,14 @@ WHERE
 
 -- name: UpsertHolding :exec
 INSERT INTO
-  state_holdings (visitor, key, amount, name)
+  state_holdings (visitor, key, amount, name, settled_at)
 VALUES
-  (?, ?, ?, ?)
+  (?, ?, ?, ?, ?)
 ON CONFLICT (visitor, key) DO UPDATE
 SET
   amount = excluded.amount,
-  name = excluded.name;
+  name = excluded.name,
+  settled_at = excluded.settled_at;
 
 -- name: GainedSince :one
 SELECT
@@ -26,6 +28,7 @@ WHERE
   visitor = ?
   AND key = ?
   AND delta > 0
+  AND op <> 'earn'
   AND created_at > ?;
 
 -- name: InsertStateOp :one
@@ -51,7 +54,8 @@ WHERE
 -- name: ListVisitorHoldings :many
 SELECT
   key,
-  amount
+  amount,
+  settled_at
 FROM
   state_holdings
 WHERE
@@ -81,6 +85,7 @@ FROM
   state_ops
 WHERE
   delta > 0
+  AND op <> 'earn'
   AND created_at > ?
 GROUP BY
   key;

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 	"github.com/Napam/beaverdream/lib/registry"
@@ -193,6 +194,9 @@ func (h *Handlers) TableCountsForTest(ctx context.Context) (map[string]int, erro
 	}
 	return counts, nil
 }
+
+// SetClockForTest replaces the clock of visitor ops, income and holding reads.
+func (h *Handlers) SetClockForTest(now func() time.Time) { h.now = now }
 
 // NoStateCooldown lets a test write one key several times in a row.
 func (h *Handlers) NoStateCooldown() { h.stateCooldown = 0 }

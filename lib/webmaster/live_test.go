@@ -113,9 +113,14 @@ if (scenario === 'dedupe') {
   box.children = [{ id: 'p9' }, { id: 'p8' }, { id: 'p9' }, { id: 'p7' }]
 }
 
+if (scenario === 'rates') {
+  window.bd = { state: { mine: {}, tops: {}, rates: {}, mineAt: 0, _clock(at) { this.mineAt = at } } }
+}
+
 eval(src)
 
 const steps = {
+  rates: () => window.bdLive.state({}, { coins: 5 }, { coins: [] }, { coins: 2 }, 777),
   draft: () => {},
   reload: () => window.bdLive.reload(5),
   typing: () => { listeners.input(); window.bdLive.reload(5) },
@@ -283,6 +288,27 @@ func TestLiveScriptHandsSharedStateToScripts(t *testing.T) {
 	e, ok := eventNamed(got.Events, "beaverdream:state")
 	if !ok || !strings.Contains(string(e.Detail), `"likes":3`) {
 		t.Errorf("events = %+v, want beaverdream:state with the values", got.Events)
+	}
+}
+
+// A push dates $mine and $rates together: the runtime's rates and mineAt
+// follow it and the event carries them.
+func TestLiveScriptHandsRatesAndMineAtToScripts(t *testing.T) {
+	got := runLiveScript(t, "rates")
+	e, ok := eventNamed(got.Events, "beaverdream:state")
+	if !ok {
+		t.Fatalf("events = %+v, want beaverdream:state", got.Events)
+	}
+	var d struct {
+		Mine   map[string]int64 `json:"mine"`
+		Rates  map[string]int64 `json:"rates"`
+		MineAt int64            `json:"mineAt"`
+	}
+	if err := json.Unmarshal(e.Detail, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Mine["coins"] != 5 || d.Rates["coins"] != 2 || d.MineAt != 777 {
+		t.Errorf("detail = %+v, want mine 5, rate 2, mineAt 777", d)
 	}
 }
 

@@ -62,9 +62,20 @@ var roomLogBudget = 4 * CompactAfterTokens
 // one visitor gains at most MaxVisitorPerHour of a key in a rolling hour, and
 // holds at most MaxVisitorHolding, which stays inside a JS safe integer.
 const (
-	MaxVisitorAmount  = 1_000_000
-	MaxVisitorPerHour = 1_000_000
+	MaxVisitorAmount  = 1_000_000_000_000
+	MaxVisitorPerHour = 1_000_000_000_000
 	MaxVisitorHolding = 1_000_000_000_000
+)
+
+// Passive income on a visitor counter: at most MaxEarnProducers producers,
+// each paying 1..MaxEarnRate units a second per unit held, credited to an
+// absent visitor for DefaultEarnHours (at most MaxEarnHours).
+const (
+	MaxEarnProducers = 8
+	MaxEarnRate      = 1_000_000_000
+	DefaultEarnHours = 8
+	MaxEarnHours     = 24
+	MaxRecipeGrowth  = 2.0
 )
 
 // MaxBodyLen caps a post body and an admin instruction in runes. The prompt's

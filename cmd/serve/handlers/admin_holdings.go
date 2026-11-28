@@ -47,7 +47,7 @@ func (h *Handlers) adminHoldings(ctx context.Context, site sqlc.SiteVersion) []p
 			byKey[row.Key] = view
 		}
 	}
-	holders, err := h.topHolders(ctx)
+	holders, err := h.topHolders(ctx, schema, h.now().UTC())
 	if err != nil {
 		h.logRead("Admin could not read the top holders", err)
 	}

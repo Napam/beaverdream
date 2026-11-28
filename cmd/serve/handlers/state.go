@@ -170,7 +170,7 @@ func (h *Handlers) SetState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.countStateRefusal(r.Context(), site.ID, key, refusedSlow)
-		h.answerVisitorOp(w, r, nil, refusedSlow)
+		h.answerVisitorOp(w, r, visitorView{}, 0, refusedSlow)
 		return
 	}
 	if !def.Global() {

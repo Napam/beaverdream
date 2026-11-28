@@ -59,7 +59,9 @@ const answers = {
 }
 // The runtime's abort timer fires at once, so a hung call ends in the test.
 const realTimeout = setTimeout
-global.setTimeout = (fn, ms) => (ms >= 5000 ? realTimeout(fn, 0) : realTimeout(fn, ms))
+// The spacing between requests to one key is cut to nothing too: this
+// scenario is about order, and the spacing has its own test.
+global.setTimeout = (fn, ms) => (ms >= 5000 || (ms >= 17 && ms <= 260) ? realTimeout(fn, 0) : realTimeout(fn, ms))
 const waiting = []
 global.fetch = (url, opts) => {
   log.push('start ' + url + ' ' + opts.method)
@@ -82,7 +84,9 @@ global.fetch = (url, opts) => {
 
 eval(src)
 
-const tick = () => new Promise((r) => setImmediate(r))
+const until = async (done) => {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => realTimeout(r, 1))
+}
 ;(async () => {
   const first = { mine: bd.state.mine, tops: bd.state.tops }
   const calls = [
@@ -92,16 +96,18 @@ const tick = () => new Promise((r) => setImmediate(r))
     bd.state.add('coins')
   ]
   for (let i = 0; i < calls.length; i++) {
-    await tick()
+    await until(() => waiting.length)
     const release = waiting.shift()
     if (waiting.length) log.push('overlap')
     release()
   }
-  // A hung call times out, and the call queued behind it still runs.
+  // A hung call times out, and the call queued behind it still runs. The
+  // second add is made once the first is out, so the two do not merge.
   const hung = bd.state.add('coins', 2)
+  await until(() => log.includes('start /state/coins?add=2 POST'))
   answers['/state/coins?add=7'] = [200, { ok: true, mine: { coins: 12 } }]
   const after = bd.state.add('coins', 7)
-  for (let i = 0; i < 200 && !waiting.length; i++) await new Promise((r) => realTimeout(r, 1))
+  await until(() => waiting.length)
   if (waiting.length) waiting.shift()()
   calls.push(hung, after)
   const results = await Promise.all(calls)

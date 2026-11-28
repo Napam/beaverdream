@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -689,9 +690,9 @@ func TestSetStateSchemaTakesVisitorCountersAndRecipes(t *testing.T) {
 		t.Fatalf("got %q, want ok", got)
 	}
 	schema := ParseStateSchema(ed.site.StateSchema)
-	if coins := schema["coins"]; !coins.Visitor() || coins.HourCap() != MaxVisitorPerHour ||
+	if coins := schema["coins"]; !coins.Visitor() || coins.HourCap() != 1e9 ||
 		coins.HoldingCap() != MaxVisitorHolding || coins.Label != "bGold/b" {
-		t.Errorf("coins = %+v, want a visitor counter clamped to the ceilings", coins)
+		t.Errorf("coins = %+v, want a visitor counter with its own hour cap", coins)
 	}
 	if rod := schema["rod"]; rod.HoldingCap() != 5 {
 		t.Errorf("rod holds up to %d, want 5", rod.HoldingCap())
@@ -773,6 +774,288 @@ func TestSetStateSchemaRejectsBadVisitorKeysAndRecipes(t *testing.T) {
 		args(t, map[string]any{"keys": many[:maxStateKeys]}),
 	); strings.HasPrefix(got, "rejected:") {
 		t.Errorf("%d keys: got %q, want them accepted", maxStateKeys, got)
+	}
+}
+
+func stateSchemaResult(t *testing.T, keys ...map[string]any) (string, map[string]StateKey) {
+	t.Helper()
+	ed := newEditor(Site{})
+	got := ed.run("set_state_schema", args(t, map[string]any{"keys": keys}))
+	return got, ParseStateSchema(ed.site.StateSchema)
+}
+
+func TestStateSchemaIdleEconomy(t *testing.T) {
+	cookies := func(extra map[string]any) map[string]any {
+		key := map[string]any{"name": "cookies", "op": "counter", "scope": "visitor"}
+		maps.Copy(key, extra)
+		return key
+	}
+	cursor := map[string]any{"name": "cursor", "op": "counter", "scope": "visitor"}
+	buy := func(extra map[string]any) map[string]any {
+		key := map[string]any{
+			"name": "buy_cursor", "op": "recipe",
+			"cost": map[string]int{"cookies": 15}, "gain": map[string]int{"cursor": 1},
+		}
+		maps.Copy(key, extra)
+		return key
+	}
+
+	got, schema := stateSchemaResult(t,
+		cookies(map[string]any{"earn": map[string]int{"cursor": 2}}),
+		cursor, buy(map[string]any{"growth": 1.15}))
+	if got != "ok" {
+		t.Fatalf("got %q, want ok", got)
+	}
+	if c := schema["cookies"]; c.Earn["cursor"] != 2 || c.EarnWindowHours() != DefaultEarnHours ||
+		c.HourCap() != MaxVisitorPerHour {
+		t.Errorf("cookies = %+v", c)
+	}
+	if schema["buy_cursor"].Growth != 1.15 {
+		t.Errorf("growth = %v", schema["buy_cursor"].Growth)
+	}
+	_, schema = stateSchemaResult(t,
+		cookies(map[string]any{"earn": map[string]int{"cursor": 1}, "earn_hours": 24}), cursor)
+	if schema["cookies"].EarnWindowHours() != 24 {
+		t.Errorf("earn window = %d", schema["cookies"].EarnWindowHours())
+	}
+	if _, schema = stateSchemaResult(
+		t,
+		cookies(nil),
+		cursor,
+		buy(map[string]any{"growth": 1.0}),
+	); schema["buy_cursor"].Growth != 0 {
+		t.Errorf("growth 1 should store as flat, got %v", schema["buy_cursor"].Growth)
+	}
+
+	tooMany := map[string]int{}
+	keys := []map[string]any{}
+	for i := range MaxEarnProducers + 1 {
+		name := fmt.Sprintf("p%d", i)
+		tooMany[name] = 1
+		keys = append(keys, map[string]any{"name": name, "op": "counter", "scope": "visitor"})
+	}
+	global := map[string]any{"name": "likes", "op": "counter"}
+	cases := map[string]struct {
+		keys []map[string]any
+		want string
+	}{
+		"self producer": {
+			[]map[string]any{cookies(map[string]any{"earn": map[string]int{"cookies": 1}})},
+			`"cookies"`,
+		},
+		"undeclared": {
+			[]map[string]any{cookies(map[string]any{"earn": map[string]int{"ghost": 1}})},
+			`"ghost"`,
+		},
+		"global producer": {
+			[]map[string]any{cookies(map[string]any{"earn": map[string]int{"likes": 1}}), global},
+			`"likes"`,
+		},
+		"zero rate": {
+			[]map[string]any{cookies(map[string]any{"earn": map[string]int{"cursor": 0}}), cursor},
+			`"cursor"`,
+		},
+		"huge rate": {
+			[]map[string]any{
+				cookies(map[string]any{"earn": map[string]int{"cursor": MaxEarnRate + 1}}),
+				cursor,
+			},
+			`"cursor"`,
+		},
+		"nine producers": {append(keys, cookies(map[string]any{"earn": tooMany})), `"cookies"`},
+		"earn on global": {
+			[]map[string]any{
+				{"name": "likes", "op": "counter", "earn": map[string]int{"likes": 1}},
+			},
+			`"likes"`,
+		},
+		"hours without": {
+			[]map[string]any{cookies(map[string]any{"earn_hours": 4})},
+			`"cookies"`,
+		},
+		"hours above 24": {
+			[]map[string]any{
+				cookies(map[string]any{"earn": map[string]int{"cursor": 1}, "earn_hours": 25}),
+				cursor,
+			},
+			`"cookies"`,
+		},
+		"negative hours": {
+			[]map[string]any{
+				cookies(map[string]any{"earn": map[string]int{"cursor": 1}, "earn_hours": -1}),
+				cursor,
+			},
+			`"cookies"`,
+		},
+		"growth too high": {
+			[]map[string]any{cookies(nil), cursor, buy(map[string]any{"growth": 2.5})},
+			`"buy_cursor"`,
+		},
+		"growth below one": {
+			[]map[string]any{cookies(nil), cursor, buy(map[string]any{"growth": 0.5})},
+			`"buy_cursor"`,
+		},
+		"growth on key": {[]map[string]any{cookies(map[string]any{"growth": 1.1})}, `"cookies"`},
+		"cost over max": {[]map[string]any{
+			cookies(map[string]any{"max": 100}), cursor,
+			buy(map[string]any{"cost": map[string]int{"cookies": 101}}),
+		}, `"buy_cursor"`},
+		"cost over per_hour": {[]map[string]any{
+			cookies(map[string]any{"per_hour": 100}), cursor,
+			buy(map[string]any{"cost": map[string]int{"cookies": 101}}),
+		}, `"cookies"`},
+	}
+	for name, c := range cases {
+		got, schema := stateSchemaResult(t, c.keys...)
+		if !strings.HasPrefix(got, "rejected:") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: got %q, want a rejection naming %s", name, got, c.want)
+		}
+		if len(schema) != 0 {
+			t.Errorf("%s: a rejected schema was stored", name)
+		}
+	}
+
+	// A per_hour cap does not make a price unreachable when income is declared.
+	got, _ = stateSchemaResult(t,
+		cookies(map[string]any{"per_hour": 100, "earn": map[string]int{"cursor": 1}}), cursor,
+		buy(map[string]any{"cost": map[string]int{"cookies": 101}}))
+	if got != "ok" {
+		t.Errorf("earn with per_hour: got %q, want ok", got)
+	}
+}
+
+func TestGrowthNeedsOneGainKey(t *testing.T) {
+	counter := func(name string) map[string]any {
+		return map[string]any{"name": name, "op": "counter", "scope": "visitor"}
+	}
+	recipe := func(growth float64, gain map[string]int) map[string]any {
+		key := map[string]any{
+			"name": "buy", "op": "recipe",
+			"cost": map[string]int{"coins": 10}, "gain": gain,
+		}
+		if growth != 0 {
+			key["growth"] = growth
+		}
+		return key
+	}
+	one := map[string]int{"rod": 1}
+	two := map[string]int{"rod": 1, "reel": 1}
+
+	if got, schema := stateSchemaResult(t, counter("coins"), counter("rod"), counter("reel"),
+		recipe(1.2, one)); got != "ok" || schema["buy"].Growth != 1.2 {
+		t.Errorf("one gain with growth: got %q, %+v", got, schema["buy"])
+	}
+	if got, _ := stateSchemaResult(t, counter("coins"), counter("rod"), counter("reel"),
+		recipe(0, two)); got != "ok" {
+		t.Errorf("flat price with two gains: got %q, want ok", got)
+	}
+	got, schema := stateSchemaResult(t, counter("coins"), counter("rod"), counter("reel"),
+		recipe(1.2, two))
+	if !strings.HasPrefix(got, "rejected:") || !strings.Contains(got, `"buy"`) || len(schema) != 0 {
+		t.Errorf("two gains with growth: got %q, want a rejection naming buy", got)
+	}
+
+	// A gain above 1 would make ten single trades cost far more than one
+	// trade of n=10, since each unit prices at held+i.
+	got, schema = stateSchemaResult(t, counter("coins"), counter("rod"), counter("reel"),
+		recipe(1.15, map[string]int{"rod": 10}))
+	if !strings.HasPrefix(got, "rejected:") || !strings.Contains(got, `"buy"`) || len(schema) != 0 {
+		t.Errorf("gain of 10 with growth: got %q, want a rejection naming buy", got)
+	}
+
+	// The page prices from a live count that moves with income, the server
+	// from the settled one, so a growth recipe cannot gain an earning key.
+	mine := map[string]any{
+		"name": "mine", "op": "counter", "scope": "visitor",
+		"earn": map[string]int{"rod": 1},
+	}
+	growing := map[string]any{
+		"name": "buy", "op": "recipe", "growth": 1.15,
+		"cost": map[string]int{"coins": 10}, "gain": map[string]int{"mine": 1},
+	}
+	got, schema = stateSchemaResult(t, counter("coins"), counter("rod"), mine, growing)
+	if !strings.HasPrefix(got, "rejected:") || !strings.Contains(got, `"buy"`) ||
+		!strings.Contains(got, `"mine"`) || len(schema) != 0 {
+		t.Errorf("growth on an earn key: got %q, want a rejection naming buy and mine", got)
+	}
+	flat := map[string]any{
+		"name": "buy", "op": "recipe",
+		"cost": map[string]int{"coins": 10}, "gain": map[string]int{"mine": 1},
+	}
+	if got, _ := stateSchemaResult(t, counter("coins"), counter("rod"), mine, flat); got != "ok" {
+		t.Errorf("flat recipe on an earn key: got %q, want ok", got)
+	}
+}
+
+func TestToolSchemaDeclaresIdleFields(t *testing.T) {
+	for _, tool := range Tools() {
+		if tool.Name != "set_state_schema" {
+			continue
+		}
+		var params struct {
+			Properties struct {
+				Keys struct {
+					Items struct {
+						Properties map[string]map[string]any `json:"properties"`
+					} `json:"items"`
+				} `json:"keys"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal([]byte(tool.Parameters), &params); err != nil {
+			t.Fatal(err)
+		}
+		props := params.Properties.Keys.Items.Properties
+		for _, name := range []string{"earn", "earn_hours", "growth"} {
+			if props[name]["type"] == nil {
+				t.Errorf("set_state_schema does not declare %s", name)
+			}
+		}
+		return
+	}
+	t.Fatal("no set_state_schema tool")
+}
+
+// The same table runs in node against the page runtime, so keep the numbers.
+func TestRecipePriceTable(t *testing.T) {
+	prices := []struct {
+		base   int64
+		growth float64
+		held   int64
+		want   int64
+	}{
+		{15, 0, 10, 15},
+		{15, 1, 10, 15},
+		{15, 1.15, 0, 15},
+		{15, 1.15, 1, 18},
+		{15, 1.15, 10, 61},
+		{100, 2, 10, 102400},
+		{100, 2, 60, MaxVisitorHolding},
+		{1, 1.5, 3, 4},
+		{MaxVisitorHolding, 2, 5, MaxVisitorHolding},
+	}
+	for _, p := range prices {
+		if got := RecipePrice(p.base, p.growth, p.held); got != p.want {
+			t.Errorf("RecipePrice(%d, %v, %d) = %d, want %d", p.base, p.growth, p.held, got, p.want)
+		}
+	}
+	totals := []struct {
+		base   int64
+		growth float64
+		held   int64
+		n      int64
+		want   int64
+	}{
+		{15, 0, 3, 4, 60},
+		{15, 1.15, 0, 3, 15 + 18 + 20},
+		{100, 2, 0, 3, 700},
+		{100, 2, 50, 3, MaxVisitorHolding},
+		{15, 1.15, 5, 0, 0},
+	}
+	for _, p := range totals {
+		if got := RecipeTotal(p.base, p.growth, p.held, p.n); got != p.want {
+			t.Errorf("RecipeTotal(%d, %v, %d, %d) = %d, want %d",
+				p.base, p.growth, p.held, p.n, got, p.want)
+		}
 	}
 }
 

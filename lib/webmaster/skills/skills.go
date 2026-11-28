@@ -61,6 +61,11 @@ var All = []Skill{
 		Summary: "for 3D figures or drawn 2D gaits: body plans, movement-driven animation, seeded looks and actions",
 		Body:    charactersReference,
 	},
+	{
+		Name:    "economy",
+		Summary: "for counts that grow: earn rates, price curves, pacing, big numbers and away earnings",
+		Body:    economyReference,
+	},
 }
 
 // Body returns the body of the named skill.

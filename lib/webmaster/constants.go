@@ -79,8 +79,9 @@ const (
 )
 
 // MaxBodyLen caps a post body and an admin instruction in runes. The prompt's
-// form example and the seed form use the same number.
-const MaxBodyLen = 2000
+// form example uses the same number. The seed form in the frozen world
+// migration still says 2000, and the server accepts up to this.
+const MaxBodyLen = 8000
 
 const (
 	// State is low-frequency: a key changes when a visitor does something,

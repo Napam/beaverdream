@@ -484,7 +484,7 @@ func pickTheme(prompt string) theme {
 const postForm = `<form class="postbox" method="post" action="posts" ` +
 	`data-on:submit="@post('posts', {contentType: 'form'}); el.reset()">` +
 	`<p class="postbox-title">say something</p>` +
-	`<textarea name="body" required maxlength="2000" rows="3" placeholder="a hello, a request, anything" aria-label="post"></textarea>` +
+	`<textarea name="body" required maxlength="8000" rows="3" placeholder="a hello, a request, anything" aria-label="post"></textarea>` +
 	`<div class="postbox-actions"><span>posting as {{name}}</span>` +
 	`<button type="submit">post</button></div></form>`
 

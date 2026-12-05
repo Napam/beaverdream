@@ -116,8 +116,8 @@ func TestRegistryDataMigrationResetKeepsAuth(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read goose version: %v", err)
 	}
-	if version != 5 {
-		t.Errorf("goose version = %d, want 5", version)
+	if version != 6 {
+		t.Errorf("goose version = %d, want 6", version)
 	}
 }
 
@@ -318,8 +318,8 @@ func TestRegistryUpgradesPreSplitSchema(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read goose version: %v", err)
 	}
-	if version != 5 {
-		t.Errorf("goose version = %d, want 5", version)
+	if version != 6 {
+		t.Errorf("goose version = %d, want 6", version)
 	}
 
 	if _, err := provider.DownTo(ctx, 1); err != nil {
@@ -448,5 +448,48 @@ func TestRegistryWorldHealthMigration(t *testing.T) {
 	}
 	if got := countRows(t, ctx, conn, "world_health"); got != 0 {
 		t.Errorf("world_health rows after recreate = %d, want 0", got)
+	}
+}
+
+// Invites made before the migration keep an empty code and still redeem by
+// hash. Down drops the column.
+func TestRegistryInviteCodeMigration(t *testing.T) {
+	ctx := context.Background()
+	conn := openRegistryDB(t)
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, beaverdream.RegistryMigrationsFS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 5); err != nil {
+		t.Fatalf("up to 5: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO invites (id, code_hash, max_uses) VALUES ('invite-1', 'hash-1', 3)`,
+	); err != nil {
+		t.Fatalf("insert invite: %v", err)
+	}
+
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	var code, hash string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT code, code_hash FROM invites WHERE id = 'invite-1'`,
+	).Scan(&code, &hash); err != nil {
+		t.Fatalf("read invite: %v", err)
+	}
+	if code != "" || hash != "hash-1" {
+		t.Errorf("old invite = code %q hash %q, want empty code and its hash", code, hash)
+	}
+
+	if _, err := provider.DownTo(ctx, 5); err != nil {
+		t.Fatalf("down to 5: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT code FROM invites`); err == nil {
+		t.Error("invites.code still exists after down")
+	}
+	if got := countRows(t, ctx, conn, "invites"); got != 1 {
+		t.Errorf("invites after down = %d, want 1", got)
 	}
 }

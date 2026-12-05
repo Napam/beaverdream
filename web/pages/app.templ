@@ -631,9 +631,6 @@ templ adminAppBody(view AppView) {
 		if view.Error != "" {
 			<p class="rounded-md border border-red-500/40 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/30 dark:text-red-300">{ view.Error }</p>
 		}
-		if view.NewInviteLink != "" {
-			@adminFlash("invite link · shown once", view.NewInviteLink, "")
-		}
 		if view.NewPasswordResetLink != "" {
 			@adminFlash(
 				"password reset link · "+view.NewPasswordResetFor+" · shown once, valid one hour",
@@ -697,7 +694,7 @@ templ adminAppTab(view AppView, section string, path string, label string) {
 	>{ label }</a>
 }
 
-// adminFlash shows a value that is only ever shown once: the invite link or a
+// adminFlash shows a value that is only ever shown once: a reset link or a
 // script token. Selecting the field is the copy gesture.
 templ adminFlash(label string, value string, note string) {
 	<section class="rounded-lg border border-emerald-500/40 bg-emerald-50 p-4 dark:bg-emerald-950/30">
@@ -877,7 +874,7 @@ templ invitesSection(view AppView) {
 			</div>
 			<button type="submit" class={ appButton }>create invite</button>
 		</form>
-		<p class={ adminMuted + " mt-2" }>the link is shown once, right after you create it. send it to one person, or raise uses for a group.</p>
+		<p class={ adminMuted + " mt-2" }>each invite keeps its link, so you can copy it again later. send it to one person, or raise uses for a group.</p>
 		if len(view.Invites) == 0 {
 			<p class={ appEmpty + " mt-3" }>no invites yet. create one above.</p>
 		} else {
@@ -906,6 +903,18 @@ templ inviteRow(view AppView, invite AppInviteRow) {
 					· expires { invite.ExpiresAt.Format("Jan 2, 2006") }
 				}
 			</p>
+			if invite.Status() != "open" {
+				<p class={ adminMuted + " mt-0.5" }>link closed.</p>
+			} else if invite.Link != "" {
+				<input
+					readonly
+					value={ invite.Link }
+					onclick="this.select()"
+					class="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-700 focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300"
+				/>
+			} else {
+				<p class={ adminMuted + " mt-0.5" }>link unavailable, made before links were kept.</p>
+			}
 		</div>
 		<span class={ "inline-flex rounded-sm px-1.5 py-px text-[11px] font-medium " + inviteStatusTone(invite.Status()) }>{ invite.Status() }</span>
 		if !invite.Revoked {

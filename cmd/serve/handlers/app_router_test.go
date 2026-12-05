@@ -1870,7 +1870,7 @@ func TestBudgetStatusRouteAndGlobalLimit(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
-func TestInviteLinkIsShownOnceAndWorldSlugsAreUnique(t *testing.T) {
+func TestInviteLinkStaysInTheListAndWorldSlugsAreUnique(t *testing.T) {
 	in := newInstance(t, instanceOptions{})
 	admin := in.newBrowser(t)
 	admin.login(in, "admin", acceptanceAdminPassword)
@@ -1895,8 +1895,8 @@ func TestInviteLinkIsShownOnceAndWorldSlugsAreUnique(t *testing.T) {
 	if len(code) < 32 {
 		t.Fatalf("invite code = %q", code)
 	}
-	if strings.Contains(body(t, admin.get(in.appURLFor("/admin"))), code) {
-		t.Error("the dashboard shows the raw invite code again")
+	if !strings.Contains(body(t, admin.get(in.appURLFor("/admin/invites"))), marker+code) {
+		t.Error("the invite list does not show the link again")
 	}
 
 	first := admin.post(in.appURLFor("/admin/worlds"), url.Values{"slug": {"same"}, "csrf": {csrf}})

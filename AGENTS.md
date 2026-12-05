@@ -22,8 +22,10 @@ prefer simple, readable code over production hardening.
   (`state_holdings.settled_at`, backfilled to the migration time so nobody is
   paid for the past). The registry has
   `000001_auth.sql` (identities, logins, sessions, roles), `000002_data.sql`
-  (invites, worlds, handoffs, usage), `000003_password_resets.sql` and
-  `000004_settings.sql` (the world creation policy). `task db.migrate.down`
+  (invites, worlds, handoffs, usage), `000003_password_resets.sql`,
+  `000004_settings.sql` (the world creation policy), `000005_world_health.sql`
+  and `000006_invite_codes.sql` (`invites.code`, so the admin list shows
+  each open invite's link; older invites keep an empty code and show no link). `task db.migrate.down`
   rolls the registry back to the auth migration, keeping accounts and
   sessions; `task db.migrate.up` applies the data again. World reset keeps the
   oldest `site_versions` row and rewinds its sequence, and clears the turns,

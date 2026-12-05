@@ -38,8 +38,9 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
 
 - An invite has a maximum number of uses and an optional label. The registry
   also supports an expiry, but the admin page does not set one yet.
-- The link is shown once, when it is created. The server stores only a hash of
-  the code.
+- The invite list keeps each open invite's link so it can be copied again. The
+  server stores the code next to its hash and looks it up by hash. Invites made
+  before codes were kept show no link.
 - Opening the link shows a form. Only the form's POST uses a use, so a link
   preview or a prefetch cannot spend one.
 - Expired, revoked, unknown and used-up codes all show the same failure.

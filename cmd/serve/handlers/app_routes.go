@@ -838,7 +838,7 @@ func (a *App) AdminModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) renderAdmin(w http.ResponseWriter, r *http.Request, section, message, token string) {
-	view, ok := a.adminView(r, section, message, "", "", token)
+	view, ok := a.adminView(r, section, message, "", token)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -853,7 +853,7 @@ func (a *App) renderAdminWith(
 	extra pages.AppView,
 ) {
 	view, ok := a.adminView(
-		r, section, "", extra.NewInviteLink, extra.NewPasswordResetLink, extra.NewAPIToken,
+		r, section, "", extra.NewPasswordResetLink, extra.NewAPIToken,
 	)
 	if !ok {
 		http.NotFound(w, r)
@@ -865,7 +865,7 @@ func (a *App) renderAdminWith(
 
 func (a *App) adminView(
 	r *http.Request,
-	section, message, link, resetLink, token string,
+	section, message, resetLink, token string,
 ) (pages.AppView, bool) {
 	p := principalFrom(r)
 	if p == nil {
@@ -877,7 +877,6 @@ func (a *App) adminView(
 		CSRF:                 p.CSRFToken,
 		AdminSection:         section,
 		Error:                message,
-		NewInviteLink:        link,
 		NewPasswordResetLink: resetLink,
 		NewAPIToken:          token,
 	}
@@ -889,9 +888,15 @@ func (a *App) adminView(
 	if err != nil {
 		a.logger.Error("Failed to list invites", slog.Any("error", err))
 	}
+	origin := appOrigin(r, a.cfg.Config)
 	for _, invite := range invites {
+		link := ""
+		if invite.Code != "" {
+			link = origin + pages.InvitePath(invite.Code)
+		}
 		view.Invites = append(view.Invites, pages.AppInviteRow{
 			ID:        invite.ID,
+			Link:      link,
 			Label:     invite.Label,
 			MaxUses:   invite.MaxUses,
 			Uses:      invite.Uses,
@@ -1148,7 +1153,7 @@ func (a *App) RenameWorld(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/worlds/"+next+"/site", http.StatusSeeOther)
 }
 
-// CreateInvite makes a single-use or multi-use code and shows the link once.
+// CreateInvite makes a single-use or multi-use code. The link stays in the list.
 func (a *App) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	if !a.requireCSRF(w, r) {
 		return
@@ -1162,18 +1167,15 @@ func (a *App) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	if uses <= 0 {
 		uses = 1
 	}
-	_, code, err := a.reg.CreateInvite(r.Context(), p.IdentityID, registry.InviteParams{
+	if _, _, err := a.reg.CreateInvite(r.Context(), p.IdentityID, registry.InviteParams{
 		Label:   r.FormValue("label"),
 		MaxUses: uses,
-	})
-	if err != nil {
+	}); err != nil {
 		a.logger.Error("Failed to create an invite", slog.Any("error", err))
 		a.renderAdmin(w, r, pages.AdminInvites, "could not create the invite", "")
 		return
 	}
-	view := pages.AppView{NewInviteLink: appOrigin(r, a.cfg.Config) + pages.InvitePath(code)}
-	// Rebuild the rest of the dashboard around the one-time link.
-	a.renderAdminWith(w, r, pages.AdminInvites, view)
+	a.renderAdmin(w, r, pages.AdminInvites, "", "")
 }
 
 // RevokeInvite stops future redemptions and leaves the identity untouched.

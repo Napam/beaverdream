@@ -10,10 +10,11 @@ import (
 	"unicode/utf8"
 )
 
-// Invite is one redeemable link. The code itself is never stored or returned
-// again; CreateInvite returns it once.
+// Invite is one redeemable link. Code is empty for invites made before codes
+// were kept.
 type Invite struct {
 	ID        string
+	Code      string
 	Label     string
 	CreatedBy string
 	MaxUses   int
@@ -62,15 +63,16 @@ func (r *Registry) CreateInvite(
 	}
 	if _, err := r.db.ExecContext(ctx,
 		`INSERT INTO invites
-		   (id, code_hash, label, created_by, max_uses, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, hashToken(code), label, actorID, params.MaxUses, expiresAt,
+		   (id, code_hash, code, label, created_by, max_uses, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, hashToken(code), code, label, actorID, params.MaxUses, expiresAt,
 		FormatTimestamp(nowTime),
 	); err != nil {
 		return nil, "", fmt.Errorf("insert invite: %w", err)
 	}
 	return &Invite{
 		ID:        id,
+		Code:      code,
 		Label:     label,
 		CreatedBy: actorID,
 		MaxUses:   params.MaxUses,
@@ -107,7 +109,7 @@ func (r *Registry) ListInvites(ctx context.Context, actorID string) ([]Invite, e
 		return nil, err
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, label, COALESCE(created_by, ''), max_uses, uses,
+		`SELECT id, code, label, COALESCE(created_by, ''), max_uses, uses,
 		        expires_at, revoked_at, created_at
 		 FROM invites ORDER BY created_at DESC, id DESC`,
 	)
@@ -239,7 +241,7 @@ func scanInvite(row rowScanner) (*Invite, error) {
 		createdAt string
 	)
 	if err := row.Scan(
-		&invite.ID, &invite.Label, &invite.CreatedBy, &invite.MaxUses, &invite.Uses,
+		&invite.ID, &invite.Code, &invite.Label, &invite.CreatedBy, &invite.MaxUses, &invite.Uses,
 		&expires, &revoked, &createdAt,
 	); err != nil {
 		return nil, err

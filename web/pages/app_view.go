@@ -110,9 +110,11 @@ func healthStatusWord(status string) string {
 	return "idle"
 }
 
-// AppInviteRow is one invite row. The raw code is never stored, so it is absent.
+// AppInviteRow is one invite row. Link is empty for invites made before codes
+// were kept.
 type AppInviteRow struct {
 	ID        string
+	Link      string
 	Label     string
 	MaxUses   int
 	Uses      int
@@ -204,8 +206,6 @@ type AppView struct {
 	Skills     []AppSkill
 	Tools      []AppTool
 
-	// NewInviteLink is the one-time redemption URL after creating an invite.
-	NewInviteLink string
 	// NewPasswordResetLink is the one-time reset URL after issuing one.
 	NewPasswordResetLink string
 	// NewPasswordResetFor names the account the link belongs to.

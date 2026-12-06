@@ -131,7 +131,12 @@ type Post struct {
 	// name.
 	AuthorID string
 	Body     string
-	When     string
+	// When is the post's time as it reads in UTC, for data-when and the
+	// no-JavaScript fallback.
+	When string
+	// At is the same time as RFC3339, so the page script can show it in the
+	// viewer's timezone. Empty leaves the post without a time element.
+	At string
 	// Kind is TurnPost for a visitor post and TurnReply for the webmaster's
 	// answer. Only Kind marks a reply: a visitor can call themselves
 	// webmaster.
@@ -195,12 +200,17 @@ func RenderPosts(posts []Post) string {
 		if p.Kind == TurnReply {
 			class, kind = "post post-webmaster", TurnReply
 		}
+		when := `<time class="post-when">` + html.EscapeString(p.When) + `</time>`
+		if p.At != "" {
+			when = `<time class="post-when" data-bd-time="short" datetime="` +
+				html.EscapeString(p.At) + `">` + html.EscapeString(p.When) + `</time>`
+		}
 		fmt.Fprintf(
 			&b,
 			`<article class="%s" id="p%d" data-id="%d" data-kind="%s" data-author="%s" data-author-id="%s" data-when="%s">`+
 				`<div class="post-head">`+
 				`<span class="post-author">%s</span>`+
-				`<time class="post-when">%s</time>`+
+				`%s`+
 				`<span class="post-no">No.%d</span></div>`+
 				`<div class="post-body">%s</div></article>`,
 			class,
@@ -211,7 +221,7 @@ func RenderPosts(posts []Post) string {
 			html.EscapeString(authorID),
 			html.EscapeString(p.When),
 			html.EscapeString(author),
-			html.EscapeString(p.When),
+			when,
 			p.ID,
 			renderPostBody(p.Body),
 		)
@@ -540,8 +550,9 @@ func SiteDoc(site Site, posts []Post) string {
 	b.Write(journalConfig(site))
 	b.WriteString(`</script>`)
 	b.WriteString(JournalRuntime)
-	// The live script goes before the model's markup, so an unclosed tag in
-	// the page cannot swallow it.
+	// Both code-owned scripts go before the model's markup, so an unclosed
+	// tag in the page cannot swallow them.
+	b.WriteString(localTimeScript)
 	b.WriteString(liveScript)
 	b.WriteString(busyCSS)
 	b.WriteString(`<style>`)

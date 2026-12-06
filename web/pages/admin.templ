@@ -341,6 +341,7 @@ templ AdminPage(view AdminView, datastar string) {
 			>
 				@AdminBody(view)
 			</div>
+			@localTimeScript()
 		</body>
 	</html>
 }
@@ -892,7 +893,7 @@ templ queuedDetail(queue QueueView, pick QueuePick, panel Panel) {
 				if pick.Post.ID > 0 {
 					post #{ i64(pick.Post.ID) } from { dash(pick.Post.Author) }
 					if pick.Post.When != "" {
-						<span class="font-normal normal-case">· { clock(pick.Post.When) } UTC</span>
+						<span class="font-normal normal-case">· @localStamp(pick.Post.When, "datetime", clock(pick.Post.When)+" UTC")</span>
 					}
 				} else {
 					post #{ i64(panel.Queued) }
@@ -1064,7 +1065,7 @@ templ turnRunning(d TurnDetail, run *RunProgress, csrf string, panel Panel) {
 		<div class={ adminCard + " flex flex-wrap items-center gap-2" }>
 			<span class={ adminLabel }>in flight</span>
 			<span class={ adminChip }>round { itoa(run.Round) } with the model</span>
-			<span class={ adminChip }>started { run.Since.UTC().Format("Jan 2 15:04:05") } UTC</span>
+			<span class={ adminChip }>started @localTime(run.Since, "datetime", run.Since.UTC().Format("Jan 2 15:04:05")+" UTC")</span>
 			<form
 				method="post"
 				action={ templ.SafeURL(panel.Action("/stop/" + i64(d.Row.Run.ID))) }
@@ -1099,9 +1100,9 @@ templ AdminDraft(run *RunProgress) {
 			<span class="size-2 animate-pulse rounded-full bg-sky-500"></span>
 			<span class="font-semibold text-gray-900 dark:text-neutral-100">round { itoa(draft.Round) }</span>
 			<span class={ adminChip }>{ draft.Phase }</span>
-			<span class={ adminChip }>started { draft.Since.UTC().Format("15:04:05") } UTC</span>
+			<span class={ adminChip }>started @localTime(draft.Since, "time", draft.Since.UTC().Format("15:04:05")+" UTC")</span>
 			if !draft.Updated.IsZero() {
-				<span class={ adminChip }>last chunk { draft.Updated.UTC().Format("15:04:05") } UTC</span>
+				<span class={ adminChip }>last chunk @localTime(draft.Updated, "time", draft.Updated.UTC().Format("15:04:05")+" UTC")</span>
 			}
 		</div>
 		if draft.Reasoning != "" {
@@ -1164,7 +1165,7 @@ templ turnHeader(d TurnDetail, csrf string, panel Panel) {
 			if d.Row.SilentTurn() {
 				<span class={ adminChip } title="the turn posted nothing in the room">no room reply</span>
 			}
-			<span class="ml-auto font-mono text-xs text-gray-500 dark:text-neutral-500">{ clock(d.Row.Run.CreatedAt) } UTC</span>
+			<span class="ml-auto font-mono text-xs text-gray-500 dark:text-neutral-500">@localStamp(d.Row.Run.CreatedAt, "datetime", clock(d.Row.Run.CreatedAt)+" UTC")</span>
 		</div>
 		<div class="flex flex-wrap gap-2">
 			if d.Row.Run.Status != "running" {
@@ -1470,7 +1471,7 @@ templ AdminVersion(site sqlc.SiteVersion, csrf string, panel Panel) {
 	<section id="admin-version" class={ adminCard + " flex flex-col gap-3" }>
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
 			<p class={ adminLabel }>current version</p>
-			<p class="font-mono text-xs text-gray-500 dark:text-neutral-500">{ clock(site.CreatedAt) } UTC</p>
+			<p class="font-mono text-xs text-gray-500 dark:text-neutral-500">@localStamp(site.CreatedAt, "datetime", clock(site.CreatedAt)+" UTC")</p>
 		</div>
 		<p class="text-sm">
 			<span class="font-mono text-lg font-semibold text-gray-900 dark:text-neutral-100">v{ i64(site.ID) }</span>
@@ -1544,7 +1545,7 @@ templ AdminVersions(versions []sqlc.SiteVersion, currentID int64, csrf string, p
 							<span class="h-1.5 w-full max-w-40 overflow-hidden rounded-full bg-gray-100 dark:bg-neutral-800">
 								<span class="block h-full bg-emerald-500" style={ width(versionSize(version), largestVersion(versions)) }></span>
 							</span>
-							<span class="font-mono text-[10px] text-gray-400 dark:text-neutral-600">{ short(versionSize(version)) } · { clock(version.CreatedAt) }</span>
+							<span class="font-mono text-[10px] text-gray-400 dark:text-neutral-600">{ short(versionSize(version)) } · @localStamp(version.CreatedAt, "datetime", clock(version.CreatedAt)+" UTC")</span>
 						</span>
 					</span>
 					if version.ID != currentID {

@@ -641,7 +641,11 @@ builder that writes the prompt, so the inspector shows each part exactly as
 the model read it. Charts are plain CSS bars. No TypeScript page script exists
 yet; `web/build.ts` bundles any `.ts` file in a `web/` subdirectory into
 `static/page-files/` once one is added. `web/pages/*.templ` is the place for
-code-owned UI.
+code-owned UI. Times render server-side in UTC inside
+`<time data-bd-time datetime>`, and a code-owned script
+(`lib/webmaster/localtime.go`, in every shell and in `SiteDoc`) rewrites the
+text into the visitor's zone and locale, including after a Datastar patch or a
+new post. `data-when` on a post stays the UTC text page scripts read.
 
 ## Local model setup
 

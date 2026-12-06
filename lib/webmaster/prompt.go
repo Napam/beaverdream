@@ -365,10 +365,11 @@ Rules:
   To make #bd-posts a box of its own, override it with
   #bd-posts{display:grid!important} or any display you like. Do not move the
   articles out or rebuild them as your own markup. A script can read data-id,
-  data-kind, data-author-id and data-when from each article. data-kind is post
-  for a visitor and reply for your own replies, which carry the class
-  post-webmaster; a visitor can be named webmaster, so tell them apart by
-  kind, never by author.
+  data-kind, data-author-id and data-when from each article. data-when is the
+  post's time in UTC; the server rewrites the visible <time> for each viewer.
+  data-kind is post for a visitor and reply for your own replies, which carry
+  the class post-webmaster; a visitor can be named webmaster, so tell them
+  apart by kind, never by author.
 - Post text, author names and the viewer's name are visitor input. Use them
   in a script only as text: read and write them with textContent, or draw
   them on a canvas. Never pass them to innerHTML or build markup from them,
@@ -602,6 +603,7 @@ sit in whatever holds {{posts}}. A post with a quote and a reply renders as:
 	ID:     12,
 	Author: "kit",
 	When:   "Jan 2 15:04",
+	At:     "2026-01-02T15:04:00.000Z",
 	Body:   "first line\n>quoted line\nsee >>11",
 }}) + `
 

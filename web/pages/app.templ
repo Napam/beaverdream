@@ -86,6 +86,7 @@ templ userShell(title string, body templ.Component) {
 		</head>
 		<body class={ "min-h-dvh antialiased " + appUserBg }>
 			@body
+			@localTimeScript()
 		</body>
 	</html>
 }
@@ -106,6 +107,7 @@ templ adminAppShell(title string, body templ.Component) {
 			<div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col gap-6 px-4 pb-16 sm:px-6">
 				@body
 			</div>
+			@localTimeScript()
 		</body>
 	</html>
 }
@@ -182,6 +184,7 @@ templ authShell(title string, body templ.Component) {
 					</div>
 				</div>
 			</div>
+			@localTimeScript()
 		</body>
 	</html>
 }
@@ -797,7 +800,7 @@ templ worldHealthCard(view AppView, world AppWorld) {
 			<div class="min-w-0">
 				<p class="truncate font-mono text-sm text-gray-900 dark:text-neutral-100">{ world.Slug }</p>
 				<p class={ adminMuted + " mt-0.5" }>
-					created { world.CreatedAt.Format("Jan 2, 2006") }
+					created @localTime(world.CreatedAt, "date", world.CreatedAt.UTC().Format("Jan 2, 2006"))
 					if world.CreatorName != "" || world.CreatorUsername != "" {
 						{ " by " + world.CreatorName }
 						if world.CreatorUsername != "" {
@@ -898,9 +901,9 @@ templ inviteRow(view AppView, invite AppInviteRow) {
 				}
 			</p>
 			<p class={ adminMuted + " mt-0.5" }>
-				{ itoa(invite.Uses) } / { itoa(invite.MaxUses) } used · created { invite.CreatedAt.Format("Jan 2, 2006") }
+				{ itoa(invite.Uses) } / { itoa(invite.MaxUses) } used · created @localTime(invite.CreatedAt, "date", invite.CreatedAt.UTC().Format("Jan 2, 2006"))
 				if invite.ExpiresAt != nil {
-					· expires { invite.ExpiresAt.Format("Jan 2, 2006") }
+					· expires @localTime(*invite.ExpiresAt, "date", invite.ExpiresAt.UTC().Format("Jan 2, 2006"))
 				}
 			</p>
 			if invite.Status() != "open" {
@@ -961,7 +964,7 @@ templ accountRow(view AppView, identity AppIdentity) {
 					<span class="font-mono text-gray-700 dark:text-neutral-300">{ identity.Username }</span>
 					<span>· </span>
 				}
-				joined { identity.CreatedAt.Format("Jan 2, 2006") }
+				joined @localTime(identity.CreatedAt, "date", identity.CreatedAt.UTC().Format("Jan 2, 2006"))
 			</p>
 		</div>
 		if identity.SystemAdmin {

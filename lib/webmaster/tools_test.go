@@ -541,6 +541,21 @@ func TestRenderPostsCarriesDataAttributes(t *testing.T) {
 
 // A reply is marked by its kind and escaped like any post. A visitor who
 // names themselves webmaster gets no mark.
+// A post's time keeps the UTC text in data-when and carries the raw timestamp
+// the page script rewrites for the viewer.
+func TestRenderPostsCarriesTheTimeForTheViewer(t *testing.T) {
+	got := RenderPosts([]Post{{
+		ID: 4, Author: "kit", When: "Jan 2 15:04", At: "2026-01-02T15:04:00.000Z", Body: "hi",
+	}})
+	if !strings.Contains(got, `data-bd-time="short"`) ||
+		!strings.Contains(got, `datetime="2026-01-02T15:04:00.000Z"`) {
+		t.Errorf("post has no machine-readable time: %s", got)
+	}
+	if !strings.Contains(got, `data-when="Jan 2 15:04"`) {
+		t.Errorf("data-when lost its UTC text: %s", got)
+	}
+}
+
 func TestRenderPostsMarksRepliesByKind(t *testing.T) {
 	got := RenderPosts([]Post{
 		{ID: 2, Kind: TurnReply, Author: "webmaster", Body: "a <b>bold</b> claim"},

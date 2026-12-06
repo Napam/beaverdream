@@ -65,6 +65,7 @@ func (h *Handlers) postFromRow(ctx context.Context, row sqlc.Post) webmaster.Pos
 		AuthorID: row.Author,
 		Body:     row.Body,
 		When:     webmaster.FormatWhen(row.CreatedAt),
+		At:       row.CreatedAt,
 		Kind:     row.Kind,
 	}
 }

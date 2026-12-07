@@ -4,9 +4,9 @@
 # installer script: bun is copied from its image, task is built from the module.
 FROM golang:1.27.4-trixie AS builder
 
-COPY --from=oven/bun:1.4.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.4.5 /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx && \
-    GOBIN=/usr/local/bin go install github.com/go-task/task/v3/cmd/task@v3.54.0
+    GOBIN=/usr/local/bin go install github.com/go-task/task/v3/cmd/task@v3.55.0
 
 WORKDIR /app
 

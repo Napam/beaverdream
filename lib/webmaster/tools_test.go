@@ -431,10 +431,10 @@ func TestDoneKeepsTheFirstReply(t *testing.T) {
 	}
 	ed.run(
 		"done",
-		args(t, map[string]string{"reason": "c", "reply": strings.Repeat("x", maxReplyLen+50)}),
+		args(t, map[string]string{"reason": "c", "reply": strings.Repeat("x", MaxReplyLen+50)}),
 	)
-	if n := len([]rune(ed.reply)); n != maxReplyLen {
-		t.Fatalf("reply runes = %d, want %d", n, maxReplyLen)
+	if n := len([]rune(ed.reply)); n != MaxReplyLen {
+		t.Fatalf("reply runes = %d, want %d", n, MaxReplyLen)
 	}
 }
 
@@ -462,14 +462,14 @@ func TestSayPostsOncePerTurn(t *testing.T) {
 		t.Fatalf("failed post = %q", got)
 	}
 	fail = false
-	if got := say(" " + strings.Repeat("x", maxSayLen+20)); strings.HasPrefix(got, "rejected:") {
+	if got := say(" " + strings.Repeat("x", MaxSayLen+20)); strings.HasPrefix(got, "rejected:") {
 		t.Fatalf("say = %q", got)
 	}
 	if got := say("again"); !strings.HasPrefix(got, "rejected:") {
 		t.Fatalf("second say = %q", got)
 	}
-	if len(said) != 1 || len([]rune(said[0])) != maxSayLen {
-		t.Fatalf("said = %q, want one line cut to %d runes", said, maxSayLen)
+	if len(said) != 1 || len([]rune(said[0])) != MaxSayLen {
+		t.Fatalf("said = %q, want one line cut to %d runes", said, MaxSayLen)
 	}
 	if ed.rejected != 3 || ed.done {
 		t.Fatalf("rejected = %d, done = %v", ed.rejected, ed.done)

@@ -42,18 +42,55 @@ func (h *Handlers) removeWaiting(instruction, author string) {
 // queuePost queues a post for the worker. Posts that arrive while a
 // changeset is running are collected into the next one, so a burst becomes one
 // rewrite rather than a long queue.
-func (h *Handlers) queuePost(post sqlc.Post) {
+func (h *Handlers) queuePost(post sqlc.Post) { h.queuePosts(post) }
+
+// queuePosts queues several posts at once, so the worker takes them as one
+// batch: a retry puts back the posts a failed turn answered.
+func (h *Handlers) queuePosts(posts ...sqlc.Post) {
 	h.liveMu.Lock()
-	h.addPending(post)
-	pending := len(h.pending)
+	pending := h.addPendingLocked(posts)
 	h.liveMu.Unlock()
+	h.announceQueued(posts, pending)
+}
+
+// queuePostsIfIdle is queuePosts for a retry of the failed turn failedID: it
+// queues only when nothing runs, waits or is queued and that turn is still the
+// newest finished one, all checked under the same lock as the queueing, so a
+// post, a turn or another retry that lands first wins and this one is refused.
+func (h *Handlers) queuePostsIfIdle(ctx context.Context, failedID int64, posts ...sqlc.Post) bool {
+	h.liveMu.Lock()
+	if h.busyLocked() {
+		h.liveMu.Unlock()
+		return false
+	}
+	rows, err := h.queries.ListRecentTurns(ctx, 1)
+	if err != nil || len(rows) == 0 || rows[0].ID != failedID || rows[0].Status != "failed" {
+		h.liveMu.Unlock()
+		return false
+	}
+	pending := h.addPendingLocked(posts)
+	h.liveMu.Unlock()
+	h.announceQueued(posts, pending)
+	return true
+}
+
+func (h *Handlers) addPendingLocked(posts []sqlc.Post) int {
+	for _, post := range posts {
+		h.addPending(post)
+	}
+	return len(h.pending)
+}
+
+func (h *Handlers) announceQueued(posts []sqlc.Post, pending int) {
 	h.hub.publish(topicBusy)
 
-	h.logger.Info("Post queued for a rewrite",
-		slog.Int64("post_id", post.ID),
-		slog.String("author", post.Author),
-		slog.Int("pending", pending),
-	)
+	for _, post := range posts {
+		h.logger.Info("Post queued for a rewrite",
+			slog.Int64("post_id", post.ID),
+			slog.String("author", post.Author),
+			slog.Int("pending", pending),
+		)
+	}
 
 	select {
 	case h.wake <- struct{}{}:
@@ -84,27 +121,46 @@ func (h *Handlers) worker() {
 	}
 }
 
+// clearDraining ends the handoff of a batch that did not become a turn.
+func (h *Handlers) clearDraining() {
+	h.liveMu.Lock()
+	h.draining = 0
+	h.liveMu.Unlock()
+	h.hub.publish(topicBusy)
+}
+
+// drainPending takes the queued posts for the next turn. It reports false when
+// a reset has paused work.
+func (h *Handlers) drainPending() ([]sqlc.Post, bool) {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	if h.stopped > 0 {
+		return nil, false
+	}
+	batch := h.pending
+	h.pending = nil
+	h.draining = len(batch)
+	return batch, true
+}
+
 func (h *Handlers) runPending() {
 	// Take the changeset lock before looking at the queue. A reset that holds
 	// the lock then clears pending, so its posts cannot run after the reset.
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.liveMu.Lock()
-	if h.stopped > 0 {
-		h.liveMu.Unlock()
+	batch, ok := h.drainPending()
+	if !ok {
 		return
 	}
-	batch := h.pending
-	h.pending = nil
-	h.liveMu.Unlock()
 
-	// A batch that turns out empty or capped never starts a run, so the
-	// spinner hears about the drained queue here. A batch that runs is
-	// published by beginRun, without a not-busy flash in between.
+	// A batch that turns out empty never starts a run, so the spinner hears
+	// about the drained queue here. A batch that runs is published by
+	// beginRun, and stays counted as queued until then, so nothing reads idle
+	// in between.
 	batch = h.liveOnly(context.Background(), batch)
 	if len(batch) == 0 {
-		h.hub.publish(topicBusy)
+		h.clearDraining()
 		return
 	}
 	if len(batch) > maxBatchPosts {
@@ -133,6 +189,7 @@ func (h *Handlers) runPending() {
 	ctx, cancel := runContext(context.Background())
 	if !h.startRun(cancel) {
 		cancel(nil)
+		h.clearDraining()
 		return
 	}
 	h.beginRun("post", h.postAuthorNames(context.Background(), batch))
@@ -184,6 +241,7 @@ func (h *Handlers) stopWork(cause error) {
 	h.liveMu.Lock()
 	h.stopped++
 	h.pending = nil
+	h.draining = 0
 	cancel := h.cancelRun
 	h.cancelRun = nil
 	h.liveMu.Unlock()
@@ -240,7 +298,12 @@ func (h *Handlers) resumeWork() {
 func (h *Handlers) hasWork() bool {
 	h.liveMu.Lock()
 	defer h.liveMu.Unlock()
-	return h.running != nil || len(h.pending) > 0 || len(h.waiting) > 0
+	return h.busyLocked()
+}
+
+// busyLocked is hasWork for a caller that holds h.liveMu.
+func (h *Handlers) busyLocked() bool {
+	return h.running != nil || len(h.pending) > 0 || h.draining > 0 || len(h.waiting) > 0
 }
 
 // queuedWork copies the posts waiting for the next turn and the admin

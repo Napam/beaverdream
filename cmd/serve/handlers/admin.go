@@ -755,41 +755,63 @@ func (h *Handlers) RetryTurn(w http.ResponseWriter, r *http.Request) {
 
 // runRetry reads the failed turn and its posts under h.mu, so a reset cannot
 // delete them between the read and the run. A refusal is a message for the
-// panel, not an error.
+// panel, not an error. The world counts as busy from the moment the retry
+// starts waiting for the lock until its run begins, so a player's Retry cannot
+// queue the same posts in between.
 func (h *Handlers) runRetry(
 	ctx context.Context,
 	id int64,
 ) (webmaster.Result, string, error) {
+	label, sender := fmt.Sprintf("retry of turn %d", id), adminAuthor(ctx)
+	h.addWaiting(label, sender)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.liveMu.Lock()
+	h.draining++
+	h.liveMu.Unlock()
+	h.removeWaiting(label, sender)
 
+	origin, instruction, triggers, refusal, err := h.retryPlan(ctx, id)
+	if err != nil || refusal != "" {
+		h.clearDraining()
+		return webmaster.Result{}, refusal, err
+	}
+	res, err := h.runChangesetLocked(ctx, origin, instruction, triggers)
+	if err != nil {
+		h.clearDraining()
+	}
+	return res, "", err
+}
+
+// retryPlan reads an errored turn and what running it again takes: the
+// instruction of an admin turn, or the posts a post turn answered, from the
+// trigger ids stored on it. The admin retry runs the plan itself and the
+// player retry queues its posts. A refusal is a message, not an error.
+func (h *Handlers) retryPlan(
+	ctx context.Context,
+	id int64,
+) (origin, instruction string, triggers []sqlc.Post, refusal string, err error) {
 	turn, err := h.queries.GetChangeset(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return webmaster.Result{}, "", errNoRetryTurn
+		return "", "", nil, "", errNoRetryTurn
 	}
 	if err != nil {
-		return webmaster.Result{}, "", fmt.Errorf("load turn: %w", err)
+		return "", "", nil, "", fmt.Errorf("load turn: %w", err)
 	}
 	if turn.Status != "error" {
-		return webmaster.Result{}, "only a turn that errored can be retried", nil
+		return "", "", nil, "only a turn that errored can be retried", nil
 	}
-
-	origin, instruction := "post", ""
-	var triggers []sqlc.Post
 	if strings.TrimSpace(turn.Body) != "" {
-		origin, instruction = "admin", turn.Body
-	} else {
-		triggers, err = h.postsAnsweredBy(ctx, id)
-		if err != nil {
-			return webmaster.Result{}, "", err
-		}
-		if len(triggers) == 0 {
-			return webmaster.Result{}, "nothing to retry: the turn has no instruction and no posts", nil
-		}
+		return "admin", turn.Body, nil, "", nil
 	}
-
-	res, err := h.runChangesetLocked(ctx, origin, instruction, triggers)
-	return res, "", err
+	triggers, err = h.postsAnsweredBy(ctx, id)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+	if len(triggers) == 0 {
+		return "", "", nil, "nothing to retry: the turn has no instruction and no posts", nil
+	}
+	return "post", "", triggers, "", nil
 }
 
 // postsAnsweredBy is the batch a changeset was started to answer, from the

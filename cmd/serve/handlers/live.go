@@ -31,6 +31,8 @@ const (
 type liveView struct {
 	cursor webmaster.LiveCursor
 	busy   bool
+	// failed is true when the button last showed the cross.
+	failed bool
 	state  string
 	// visitor is the raw cookie id this stream's page belongs to, or empty.
 	// mine and tops are the last $mine and $tops pushed.
@@ -437,19 +439,32 @@ func (h *Handlers) syncJournal(
 	return sse.ExecuteScript("window.bd && bd._rows(" + string(data) + ")")
 }
 
-// syncBusy shows the spinner while a rewrite is queued or running.
+// syncBusy shows the spinner while a rewrite is queued or running, and the
+// progress button swaps the spinner for a checkmark when idle. It only flips
+// between idle and busy; the progress panel has its own stream.
 func (h *Handlers) syncBusy(
-	_ context.Context,
+	ctx context.Context,
 	sse *datastar.ServerSentEventGenerator,
 	view *liveView,
 ) error {
 	_, pending, running, _ := h.liveSnapshot()
 	busy := running != nil || pending > 0
-	if busy == view.busy {
+	// Only an idle button shows how the last turn went.
+	failed := !busy && h.lastTurnFailed(ctx)
+	if busy == view.busy && failed == view.failed {
 		return nil
 	}
-	view.busy = busy
-	return sse.PatchElements(webmaster.BusyIndicator(busy))
+	view.busy, view.failed = busy, failed
+	state := webmaster.ProgressIdle
+	switch {
+	case busy:
+		state = webmaster.ProgressBusy
+	case failed:
+		state = webmaster.ProgressFailed
+	}
+	return sse.PatchElements(
+		webmaster.BusyIndicator(busy) + webmaster.ProgressButton(h.basePath(), state),
+	)
 }
 
 // setVersion records the current version. A new one is published, so open
@@ -485,5 +500,5 @@ func (h *Handlers) liveSnapshot() (int64, int, *runState, string) {
 		copied := *h.running
 		running = &copied
 	}
-	return h.version, len(h.pending) + len(h.waiting), running, h.lastError
+	return h.version, len(h.pending) + h.draining + len(h.waiting), running, h.lastError
 }

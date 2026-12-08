@@ -110,8 +110,9 @@ prefer simple, readable code over production hardening.
   saved prompt shows the posts it answered, read back from `turns` the way a
   retry reads them.
 - The webmaster answers in the room through `done`'s optional `reply`
-  (`maxReplyLen`). `reason` stays the short log line, stored as `said`, and
-  visitors never see it. Naps is the model's name; webmaster stays the role. A
+  (`MaxReplyLen`). `reason` stays the short log line, stored as `said`; players
+  can read it in the progress popup once the turn is finished (not a silent
+  turn's, which is raw prose). Naps is the model's name; webmaster stays the role. A
   turn that did not fail and has a reply inserts one `kind = 'reply'`, author
   `Naps` row as the last write of its finish transaction, so the reply takes the
   newest id and the stream's post cursor cannot have passed it, then publishes
@@ -290,6 +291,38 @@ prefer simple, readable code over production hardening.
   the cursor is patched last. A markup reload leaves the version cursor old
   until the page navigates, so a stream that dies during the typing wait asks
   for the reload again.
+- Progress never rides the live stream. The popup is code-owned in `site.go`:
+  a button that is always visible (the spinner turns in it while a rewrite
+  runs, a checkmark when idle, a muted cross after a failed turn), one dark
+  look whatever the color scheme, and a panel with the running turn's rounds
+  and the last few finished turns. Model CSS must not be able to hide or move
+  the spinner, the button or the panel: their colors and pointer events are
+  inline literals, not custom properties a page can set. Opening is the only way a page learns
+  anything about a turn: a closed popup means no request, no subscription and
+  no ticker, and the open stream sends only its own flag. An open popup stays
+  open until the player closes it (button, Escape, outside click): a finished
+  turn, a reload or form post (the flag is kept in the tab's sessionStorage
+  and reopens the panel at load) and a button patch never close it.
+- What the popup may show: a coarse phase, the poster names, the queue size,
+  the `say` text and the `done` reply, the tail of the live round's reasoning
+  (in-memory draft only, never from a finished round), and, when a finished
+  non-admin turn is opened, its stored error else the `said` line of a changed
+  or kept turn, with links and key-like tokens replaced (the live reasoning gets
+  the same), whitespace collapsed and a length cap. Never
+  notes, page source, tool arguments, results or waiting instruction text.
+  An admin viewer's panel also links the world's admin page; nobody else's does.
+  An admin turn shows its phase only: no names, reasoning or reason, and its
+  row cannot open. A stop shows its label only.
+- After a failed post turn the popup offers Retry. It requeues the failed
+  turn's stored trigger posts through the same path as the admin retry, so the
+  worker, `MODEL_CONCURRENCY` and the daily budget apply. It acts only when
+  the newest finished turn failed and nothing runs or waits, checked in the
+  same lock as the queueing (a second click gets 409), refuses a click for an
+  older failure than the button was drawn for (that check is in the same lock
+  too), counts an admin retry as work from the moment it waits for the changeset
+  lock, refuses a failed admin
+  instruction with 403, checks the budget of the turn's posters, who are the
+  ones charged, and never posts to the room.
 - A cursor version of 0 adopts the current version instead of reloading, or a
   page that connected without one would reload forever. A stream without a
   name answers 204, which tells Datastar to stop retrying. Datastar commands
@@ -632,6 +665,11 @@ prefer simple, readable code over production hardening.
   boundary.
 
 ## Frontend
+
+The stack is templ + Datastar: render on the server and send HTML or signals
+over SSE, with Datastar attributes doing the wiring. Client JavaScript is the
+exception, only where the browser has to do the work itself. Before writing a
+script, ask whether the server can render it and an attribute can trigger it.
 
 The play page is assembled in Go (`lib/webmaster/site.go`), not templ. The
 admin page is templ with tailwind classes; `web/pages/admin_view.go` turns

@@ -79,6 +79,7 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 	} else if data, err := json.Marshal(tops); err == nil {
 		docSite.Tops = data
 	}
+	docSite.LastTurnFailed = h.lastTurnFailed(r.Context())
 	docSite.Datastar = h.cfg.DatastarSrc
 	docSite.Three = h.cfg.ThreeSrc
 	docSite.ThreeAddons = h.cfg.ThreeAddonsSrc

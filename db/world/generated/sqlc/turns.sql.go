@@ -544,6 +544,98 @@ func (q *Queries) ListRecentPosts(ctx context.Context, limit int64) ([]Post, err
 	return items, nil
 }
 
+const listRecentTurns = `-- name: ListRecentTurns :many
+SELECT
+  t.id,
+  CAST(t.body != '' AS INTEGER) AS admin_turn,
+  CAST(
+    CASE
+      WHEN t.body != '' THEN ''
+      WHEN t.status = 'error'
+      AND t.error_text = 'stopped by admin' THEN ''
+      WHEN t.status = 'error' THEN t.error_text
+      WHEN t.status IN ('changed', 'kept') THEN t.said
+      ELSE ''
+    END AS TEXT
+  ) AS reason,
+  CAST(
+    CASE
+      WHEN t.status = 'error' THEN CASE
+        WHEN t.error_text = 'stopped by admin' THEN 'stopped'
+        ELSE 'failed'
+      END
+      ELSE t.status
+    END AS TEXT
+  ) AS status,
+  t.created_at,
+  t.duration_ms,
+  CAST(
+    (
+      SELECT
+        count(*)
+      FROM
+        turn_triggers tt
+      WHERE
+        tt.turn_id = t.id
+    ) AS INTEGER
+  ) AS posts
+FROM
+  turns t
+WHERE
+  t.kind = 'changeset'
+  AND t.status != 'running'
+ORDER BY
+  t.id DESC
+LIMIT
+  ?
+`
+
+type ListRecentTurnsRow struct {
+	ID         int64
+	AdminTurn  int64
+	Reason     string
+	Status     string
+	CreatedAt  string
+	DurationMs int64
+	Posts      int64
+}
+
+// The finished changesets the progress panel lists. The status is already the
+// public word, the posts are counted and an admin instruction is only flagged.
+// The reason is the error text of a failed turn, else the short log line of a
+// turn that changed or kept the page; blank for an admin turn, a stop and a
+// silent turn, whose said is raw prose. No other text leaves the query.
+func (q *Queries) ListRecentTurns(ctx context.Context, limit int64) ([]ListRecentTurnsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentTurns, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentTurnsRow
+	for rows.Next() {
+		var i ListRecentTurnsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AdminTurn,
+			&i.Reason,
+			&i.Status,
+			&i.CreatedAt,
+			&i.DurationMs,
+			&i.Posts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRoomLog = `-- name: ListRoomLog :many
 SELECT
   t.id,

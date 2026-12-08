@@ -212,7 +212,7 @@ func (e *editor) apply(name, arguments string) string {
 		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
 			return e.argumentsRejected(arguments, err)
 		}
-		text := truncateRunes(strings.TrimSpace(in.Text), maxSayLen)
+		text := truncateRunes(strings.TrimSpace(in.Text), MaxSayLen)
 		if text == "" {
 			return "rejected: say needs text"
 		}
@@ -241,7 +241,7 @@ func (e *editor) apply(name, arguments string) string {
 		// A deferred done may be called again after a fix without repeating
 		// its reply, so an empty reply keeps the one already given.
 		if reply := strings.TrimSpace(in.Reply); reply != "" {
-			e.reply = truncateRunes(reply, maxReplyLen)
+			e.reply = truncateRunes(reply, MaxReplyLen)
 		}
 		if in.Notes != nil {
 			notes := truncateRunes(strings.TrimSpace(*in.Notes), maxNotesLen)

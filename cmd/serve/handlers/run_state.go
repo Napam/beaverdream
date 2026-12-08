@@ -43,6 +43,7 @@ type runState struct {
 func (h *Handlers) beginRun(origin string, authors []string) {
 	h.liveMu.Lock()
 	now := time.Now()
+	h.draining = 0
 	h.running = &runState{Origin: origin, Authors: authors, Round: 1, Since: now, RoundSince: now}
 	h.lastError = ""
 	h.liveMu.Unlock()
@@ -100,6 +101,7 @@ func (h *Handlers) setFinishing() {
 		h.running.Finishing = true
 	}
 	h.liveMu.Unlock()
+	h.hub.publish(topicBusy)
 }
 
 // setRunningTurn names the stored turn this run is writing, and tells the
@@ -195,10 +197,16 @@ func (h *Handlers) setDraft(draft webmaster.Draft) {
 		h.liveMu.Unlock()
 		return
 	}
+	before := publicPhase(h.running)
 	h.running.Draft = &draft
+	phaseChanged := publicPhase(h.running) != before
 	queue := !h.draftQueued
 	h.draftQueued = true
 	h.liveMu.Unlock()
+	// Play pages hear only a change of the coarse phase, never each chunk.
+	if phaseChanged {
+		h.hub.publish(topicBusy)
+	}
 	if !queue {
 		return
 	}

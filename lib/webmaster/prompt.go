@@ -220,9 +220,9 @@ The live page:
   @post the page itself or an absolute path: the reply would be patched into
   the document.
 - These ids belong to the page and the live stream. Do not reuse them:
-  bd-live, bd-posts, bd-css, bd-busy, bd-busy-ring, bd-state, bd-journal. Do not
-  name your own signals shared, mine or tops, or anything that starts with
-  _bd.
+  bd-live, bd-posts, bd-css, bd-busy, bd-busy-ring, bd-progress-box,
+  bd-progress-btn, bd-progress, bd-state, bd-journal. Do not name your own
+  signals shared, mine or tops, or anything that starts with _bd.
 - Page scripts can listen on document for beaverdream:post (new posts just
   landed), beaverdream:state (shared values changed) and beaverdream:update
   (the stylesheet changed in place). beaverdream:post carries detail.mode and

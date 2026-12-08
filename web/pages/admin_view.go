@@ -302,6 +302,9 @@ type ArgView struct {
 	Key   string
 	Value string
 	Block bool
+	// Quoted is set when the value is a JSON string, not an object, a number
+	// or raw text.
+	Quoted bool
 }
 
 // TurnDetail is everything the inspector shows for one turn.
@@ -435,9 +438,10 @@ func streamingArgs(raw string) []ArgView {
 		if s[i] == '"' {
 			value, next, closed := readPartialString(s, i)
 			args = append(args, ArgView{
-				Key:   key,
-				Value: value,
-				Block: strings.Contains(value, "\n") || len(value) > 80,
+				Key:    key,
+				Value:  value,
+				Block:  strings.Contains(value, "\n") || len(value) > 80,
+				Quoted: true,
 			})
 			if !closed {
 				return args

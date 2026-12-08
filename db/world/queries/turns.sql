@@ -273,3 +273,53 @@ WHERE
     ),
     0
   );
+
+-- name: ListRecentTurns :many
+-- The finished changesets the progress panel lists. The status is already the
+-- public word, the posts are counted and an admin instruction is only flagged.
+-- The reason is the error text of a failed turn, else the short log line of a
+-- turn that changed or kept the page; blank for an admin turn, a stop and a
+-- silent turn, whose said is raw prose. No other text leaves the query.
+SELECT
+  t.id,
+  CAST(t.body != '' AS INTEGER) AS admin_turn,
+  CAST(
+    CASE
+      WHEN t.body != '' THEN ''
+      WHEN t.status = 'error'
+      AND t.error_text = 'stopped by admin' THEN ''
+      WHEN t.status = 'error' THEN t.error_text
+      WHEN t.status IN ('changed', 'kept') THEN t.said
+      ELSE ''
+    END AS TEXT
+  ) AS reason,
+  CAST(
+    CASE
+      WHEN t.status = 'error' THEN CASE
+        WHEN t.error_text = 'stopped by admin' THEN 'stopped'
+        ELSE 'failed'
+      END
+      ELSE t.status
+    END AS TEXT
+  ) AS status,
+  t.created_at,
+  t.duration_ms,
+  CAST(
+    (
+      SELECT
+        count(*)
+      FROM
+        turn_triggers tt
+      WHERE
+        tt.turn_id = t.id
+    ) AS INTEGER
+  ) AS posts
+FROM
+  turns t
+WHERE
+  t.kind = 'changeset'
+  AND t.status != 'running'
+ORDER BY
+  t.id DESC
+LIMIT
+  ?;

@@ -3,6 +3,7 @@ package handlers
 import (
 	"net"
 	"net/http"
+	"net/url"
 )
 
 // scheme is http, or https when the request arrived over TLS.
@@ -34,6 +35,11 @@ func (h *Handlers) accountURL(r *http.Request) string {
 		return h.cfg.AppURL + "/account"
 	}
 	return origin(scheme(r), r.Host, h.cfg.AppPort, "/account")
+}
+
+// adminWorldURL is this world's admin page on the app origin.
+func (h *Handlers) adminWorldURL(r *http.Request) string {
+	return appOrigin(r, h.cfg) + "/admin/worlds/" + url.PathEscape(h.worldInfo().Slug)
 }
 
 // playOrigin is the world origin, seen from an app request.

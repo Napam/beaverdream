@@ -227,7 +227,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 						"description": fmt.Sprintf(
 							"A short casual line, like \"sure, adding a sun\". Plain text. "+
 								"Max %d characters.",
-							maxSayLen,
+							MaxSayLen,
 						),
 					},
 				},
@@ -248,7 +248,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 						"type": "string",
 						"description": fmt.Sprintf(
 							"One short sentence for your own log: what this turn did or why. "+
-								"Visitors never see it. Max %d characters.",
+								"Players can read it in the progress popup, so write it for them. Max %d characters.",
 							maxReasonLen,
 						),
 					},
@@ -259,7 +259,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 								"Answer questions here in plain text, short and casual, like "+
 								"talking to a friend you play with. Omit it when "+
 								"you have nothing to tell the visitors. >>12 links to post 12. Max %d characters.",
-							maxReplyLen,
+							MaxReplyLen,
 						),
 					},
 					"notes": map[string]any{

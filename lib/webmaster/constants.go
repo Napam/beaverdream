@@ -98,12 +98,18 @@ const (
 	// maxReasonLen is the longest done reason kept. The done tool says so, so
 	// the model fits its sentence instead of being cut off.
 	maxReasonLen = 200
-	// maxReplyLen is the longest reply kept. A real answer to a
+	// MaxReplyLen is the longest reply kept. A real answer to a
 	// question needs a paragraph or two; a post may be MaxBodyLen.
-	maxReplyLen = 1500
-	// maxSayLen is the longest say kept: a quick word before the work, not
+	MaxReplyLen = 1500
+	// MaxSayLen is the longest say kept: a quick word before the work, not
 	// an answer.
-	maxSayLen      = 300
+	MaxSayLen = 300
+	// MaxThinkingLen is how much of the live round's reasoning the progress
+	// popup shows: the newest words, not the whole train of thought.
+	MaxThinkingLen = 300
+	// MaxReasonLen is how much of a finished turn's reason the progress
+	// popup shows when a recent turn is opened.
+	MaxReasonLen   = 300
 	minStateOpts   = 2
 	defaultListMax = 20
 	// maxNotesLen is the longest notes kept. Notes are the model's own

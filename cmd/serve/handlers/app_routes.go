@@ -111,6 +111,8 @@ func (a *App) PlayRouter() *chi.Mux {
 			wr.Use(a.withWorldSlug)
 			wr.Get("/", a.worldPlay((*Handlers).Index))
 			wr.Get("/live", a.worldPlay((*Handlers).Live))
+			wr.Get("/progress", a.worldPlay((*Handlers).Progress))
+			wr.Post("/progress/retry", a.worldPlay((*Handlers).RetryProgress))
 			wr.Post("/posts", a.worldPlay((*Handlers).CreatePost))
 			wr.Get("/version", a.worldPlay((*Handlers).Version))
 			wr.Get("/state", a.worldPlay((*Handlers).State))

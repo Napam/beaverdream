@@ -97,3 +97,16 @@ subdomains of one registrable domain, and set `APP_URL` and `PLAY_URL` to those
 `https://` origins. A scheme mismatch between `APP_URL` and `PLAY_URL` is
 refused; two plain `http` URLs with no cert run as LAN mode. Do not expose the
 play port as a path on the app domain.
+
+## Deploy to the home server
+
+This repo only builds the image. Where it runs and with which secrets lives in
+the `naphat-infra` repo, under `home-server/beaverdream/` (kustomize on K3s).
+From that directory:
+
+    task deploy
+
+It decrypts the sops secrets, builds the image for linux/amd64, imports it
+into the K3s containerd store over `ssh home-server`, applies the manifests and
+restarts the deployment. `task status` shows the pods and ingress. Read that
+Taskfile first; it needs docker, sops and `kubectl` access to the cluster.

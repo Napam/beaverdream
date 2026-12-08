@@ -212,8 +212,8 @@ func (a *App) requirePlay(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := a.authenticatePlay(r)
 		if err != nil {
-			if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/live") ||
-				r.URL.Path == "/live" {
+			path := strings.TrimRight(r.URL.Path, "/")
+			if isStreamPath(path) || r.URL.Path == "/live" {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -228,6 +228,18 @@ func (a *App) requirePlay(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, withPrincipal(r, p))
 	})
+}
+
+// isStreamPath reports the world routes that answer a signed-out request with
+// 204, so Datastar stops retrying: the page's stream, the progress stream and
+// its retry.
+func isStreamPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/worlds/")
+	if !ok {
+		return false
+	}
+	_, endpoint, ok := strings.Cut(rest, "/")
+	return ok && (endpoint == "live" || endpoint == "progress" || endpoint == "progress/retry")
 }
 
 // isMachinePath reports a play endpoint whose answer is data, so an anonymous

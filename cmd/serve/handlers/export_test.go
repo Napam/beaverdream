@@ -254,3 +254,56 @@ func (h *Handlers) WorldForTest() registry.World { return h.worldInfo() }
 
 // SetBudgetForTest changes the budget one world handler enforces.
 func (h *Handlers) SetBudgetForTest(b registry.Budget) { h.budget = b }
+
+// BeginRunForTest and EndRunForTest show a turn as running without calling a
+// model, and AddRunMessageForTest moves its phase the way a finished round does.
+func (h *Handlers) BeginRunForTest(origin string, authors []string) { h.beginRun(origin, authors) }
+
+func (h *Handlers) EndRunForTest() { h.endRun(nil) }
+
+func (h *Handlers) AddRunMessageForTest(message webmaster.Message) { h.addRunMessage(message) }
+
+// SubscribersForTest counts the open streams on the world's hub.
+func (h *Handlers) SubscribersForTest() int { return h.hub.subscriberCount() }
+
+func (h *Handlers) RemoveInstructionForTest(text, author string) { h.removeWaiting(text, author) }
+
+// DrainPendingForTest takes the queued posts the way the worker does just
+// before it starts their turn, and leaves the turn unstarted.
+func (h *Handlers) DrainPendingForTest() { h.drainPending() }
+
+// SetDraftForTest shows a round as being written, the way a streaming model
+// call does.
+func (h *Handlers) SetDraftForTest(draft webmaster.Draft) { h.setDraft(draft) }
+
+// DraftSubscribersForTest counts the open streams that listen for drafts.
+func (h *Handlers) DraftSubscribersForTest() int {
+	h.hub.mu.Lock()
+	defer h.hub.mu.Unlock()
+	n := 0
+	for sub := range h.hub.subs {
+		if sub.want&topicDraft != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// LockChangesetsForTest holds the changeset lock, as a running turn does, and
+// returns the release.
+func (h *Handlers) LockChangesetsForTest() (release func()) {
+	h.mu.Lock()
+	return h.mu.Unlock
+}
+
+// QueuePostsIfIdleForTest is a player retry of the failed turn failedID.
+func (h *Handlers) QueuePostsIfIdleForTest(
+	ctx context.Context,
+	failedID int64,
+	posts ...sqlc.Post,
+) bool {
+	return h.queuePostsIfIdle(ctx, failedID, posts...)
+}
+
+// HasWorkForTest reports a turn running, queued or waiting.
+func (h *Handlers) HasWorkForTest() bool { return h.hasWork() }

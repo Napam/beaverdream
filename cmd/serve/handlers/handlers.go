@@ -106,6 +106,9 @@ type Handlers struct {
 	liveMu  sync.Mutex
 	version int64
 	pending []sqlc.Post
+	// draining counts posts the worker has taken from pending and not yet
+	// started a turn for, so the queue never reads empty in that gap.
+	draining int
 	// waiting holds the admin instructions that have been sent and are
 	// waiting for the changeset lock, so the panel can show them queued.
 	waiting     []waitingInstruction

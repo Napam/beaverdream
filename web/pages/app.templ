@@ -735,6 +735,15 @@ func inviteStatusTone(status string) string {
 	return "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
 }
 
+// inviteLinkClosed dims and strikes the link of an invite that no longer
+// redeems, so it stays readable but looks spent.
+func inviteLinkClosed(status string) string {
+	if status == "open" {
+		return ""
+	}
+	return " line-through opacity-60"
+}
+
 templ worldsSection(view AppView) {
 	<section class={ adminCard }>
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -906,15 +915,16 @@ templ inviteRow(view AppView, invite AppInviteRow) {
 					· expires @localTime(*invite.ExpiresAt, "date", invite.ExpiresAt.UTC().Format("Jan 2, 2006"))
 				}
 			</p>
-			if invite.Status() != "open" {
-				<p class={ adminMuted + " mt-0.5" }>link closed.</p>
-			} else if invite.Link != "" {
+			if invite.Link != "" {
 				<input
 					readonly
 					value={ invite.Link }
 					onclick="this.select()"
-					class="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-700 focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300"
+					class={ "mt-1.5 w-full rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-700 focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300" + inviteLinkClosed(invite.Status()) }
 				/>
+				if invite.Status() != "open" {
+					<p class={ adminMuted + " mt-0.5" }>link closed.</p>
+				}
 			} else {
 				<p class={ adminMuted + " mt-0.5" }>link unavailable, made before links were kept.</p>
 			}

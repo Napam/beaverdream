@@ -1898,6 +1898,21 @@ func TestInviteLinkStaysInTheListAndWorldSlugsAreUnique(t *testing.T) {
 	if !strings.Contains(body(t, admin.get(in.appURLFor("/admin/invites"))), marker+code) {
 		t.Error("the invite list does not show the link again")
 	}
+	list := body(t, admin.get(in.appURLFor("/admin/invites")))
+	idAt := strings.Index(list, "/admin/invites/")
+	if idAt < 0 {
+		t.Fatal("the invite list has no revoke form")
+	}
+	id := list[idAt+len("/admin/invites/"):]
+	id = id[:strings.Index(id, "/")]
+	revoke := admin.post(
+		in.appURLFor("/admin/invites/"+id+"/revoke"),
+		url.Values{"csrf": {csrf}},
+	)
+	_ = revoke.Body.Close()
+	if !strings.Contains(body(t, admin.get(in.appURLFor("/admin/invites"))), marker+code) {
+		t.Error("a revoked invite hides its link")
+	}
 
 	first := admin.post(in.appURLFor("/admin/worlds"), url.Values{"slug": {"same"}, "csrf": {csrf}})
 	if first.StatusCode != http.StatusSeeOther {

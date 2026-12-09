@@ -2,19 +2,16 @@
 package handlers_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/Napam/beaverdream/lib/mockllm"
 	"github.com/Napam/beaverdream/lib/registry"
+	"github.com/Napam/beaverdream/lib/webmaster"
 )
 
 func TestAdminSettingsEffortCardShowsModelName(t *testing.T) {
@@ -537,332 +534,260 @@ func TestSettingsDatastarSavesPatchInPlace(t *testing.T) {
 	}
 }
 
-// recordedModel captures each completion request and always answers with one
-// harmless edit and no done, so a turn uses every round it is given.
-type recordedModel struct {
-	mu           sync.Mutex
-	bodies       []map[string]any
-	promptTokens int
-}
-
-func (m *recordedModel) handler() http.Handler {
-	tokens := m.promptTokens
-	if tokens == 0 {
-		tokens = 10
+// toggleOn reports whether field's Override env checkbox renders checked.
+func toggleOn(t *testing.T, page, field string) bool {
+	t.Helper()
+	match := regexp.MustCompile(`<input[^>]*name="` + field + `_override"[^>]*>`).FindString(page)
+	if match == "" {
+		t.Fatalf("the page does not show the %s override toggle", field)
 	}
-	reply := mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		edit := `{"target":"css","old":"","new":"/*r*/"}`
-		_, _ = w.Write([]byte(`{"id":"x","object":"chat.completion","created":0,"model":"m",` +
-			`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"",` +
-			`"tool_calls":[{"id":"a","type":"function","function":{"name":"edit","arguments":` +
-			strconv.Quote(edit) + `}}]}}],` +
-			`"usage":{"prompt_tokens":` + strconv.Itoa(tokens) + `,"completion_tokens":10,"total_tokens":20}}`))
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		var body map[string]any
-		if err := json.Unmarshal(raw, &body); err == nil {
-			m.mu.Lock()
-			m.bodies = append(m.bodies, body)
-			m.mu.Unlock()
-		}
-		if body["stream"] != true {
-			// The summarizer answers without streaming and wants prose.
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"s","object":"chat.completion","created":0,"model":"m",` +
-				`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant",` +
-				`"content":"folded memory"}}],` +
-				`"usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}`))
-			return
-		}
-		reply.ServeHTTP(w, r)
-	})
+	return strings.Contains(match, " checked")
 }
 
-func (m *recordedModel) requests() []map[string]any {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]map[string]any(nil), m.bodies...)
+// fieldDisabled reports whether field's value control renders disabled.
+func fieldDisabled(t *testing.T, page, field string) bool {
+	t.Helper()
+	for _, pattern := range []string{
+		`<formatted-integer-input[^>]*name="` + field + `"[^>]*>`,
+		`<select[^>]*name="` + field + `"[^>]*>`,
+	} {
+		if match := regexp.MustCompile(pattern).FindString(page); match != "" {
+			return strings.Contains(match, " disabled")
+		}
+	}
+	t.Fatalf("the page does not show the %s control", field)
+	return false
 }
 
-// A lowered rounds cap stops the next turn at that many rounds, and the
-// output cap and effort reach the provider. Clearing rounds restores the
-// runner's default.
-func TestTurnSettingsReachTheNextTurn(t *testing.T) {
-	rec := &recordedModel{}
-	in := newInstance(t, instanceOptions{
-		model: func(http.Handler) http.Handler {
-			return rec.handler()
-		},
-	})
+// shownLimit reads one number the settings tab shows from a data attribute.
+func shownLimit(t *testing.T, page, attr string) int {
+	t.Helper()
+	match := regexp.MustCompile(attr + `="(\d+)"`).FindStringSubmatch(page)
+	if match == nil {
+		t.Fatalf("the page does not show %s", attr)
+	}
+	n, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestAdminSetsTheCompactionBudget(t *testing.T) {
+	in := newInstance(t, instanceOptions{})
 	ctx := context.Background()
-	admin := in.newBrowser(t)
-	admin.login(in, "admin", acceptanceAdminPassword)
-	worldURL, _ := admin.play(in, "heroes")
-
-	if err := in.reg.SetTurnMaxRounds(ctx, in.adminID, 2); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetLLMMaxOutputTokens(ctx, in.adminID, 9999); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetReasoningEffort(ctx, in.adminID, "high"); err != nil {
-		t.Fatal(err)
-	}
-
-	post := func() {
-		t.Helper()
-		before := countWorldRows(t, in, in.heroesID, "changesets")
-		resp := admin.postWorld(worldURL, url.Values{"body": {"again"}})
-		if resp.StatusCode != http.StatusSeeOther {
-			t.Fatalf("post status = %d", resp.StatusCode)
-		}
-		_ = body(t, resp)
-		waitFor(t, "the turn to finish", func() bool {
-			return countWorldRows(t, in, in.heroesID, "changesets") > before &&
-				countRunningTurns(t, in, in.heroesID) == 0
-		})
-	}
-
-	post()
-	bodies := rec.requests()
-	if len(bodies) != 2 {
-		t.Fatalf("requests after lowering the rounds = %d, want 2", len(bodies))
-	}
-	for _, b := range bodies {
-		if got := b["max_tokens"]; got != float64(9999) {
-			t.Fatalf("max_tokens = %v, want the stored 9999", got)
-		}
-		if got := b["reasoning_effort"]; got != "high" {
-			t.Fatalf("reasoning_effort = %v, want the stored high", got)
-		}
-	}
-
-	// Clearing rounds returns to the runner's default (3 in these tests).
-	if err := in.reg.ClearTurnMaxRounds(ctx, in.adminID); err != nil {
-		t.Fatal(err)
-	}
-	post()
-	if got := len(rec.requests()); got != 2+3 {
-		t.Fatalf("requests after clearing rounds = %d, want 5 (2 + the default 3)", got)
-	}
-}
-
-// A stored provider-default effort ("") beats a nonempty env effort at the
-// provider: env "low" reaches the wire first, then the stored "" leaves
-// reasoning_effort out of the request entirely.
-func TestStoredEmptyEffortBeatsEnvEffortAtTheProvider(t *testing.T) {
-	rec := &recordedModel{}
-	in := newInstance(t, instanceOptions{
-		effort:    "low",
-		effortSet: true,
-		model: func(http.Handler) http.Handler {
-			return rec.handler()
-		},
-	})
-	ctx := context.Background()
-	admin := in.newBrowser(t)
-	admin.login(in, "admin", acceptanceAdminPassword)
-	worldURL, _ := admin.play(in, "heroes")
-
-	if err := in.reg.SetTurnMaxRounds(ctx, in.adminID, 1); err != nil {
-		t.Fatal(err)
-	}
-	post := func() {
-		t.Helper()
-		before := countWorldRows(t, in, in.heroesID, "changesets")
-		resp := admin.postWorld(worldURL, url.Values{"body": {"again"}})
-		if resp.StatusCode != http.StatusSeeOther {
-			t.Fatalf("post status = %d", resp.StatusCode)
-		}
-		_ = body(t, resp)
-		waitFor(t, "the turn to finish", func() bool {
-			return countWorldRows(t, in, in.heroesID, "changesets") > before &&
-				countRunningTurns(t, in, in.heroesID) == 0
-		})
-	}
-
-	post()
-	bodies := rec.requests()
-	if len(bodies) != 1 {
-		t.Fatalf("requests with env effort = %d, want 1", len(bodies))
-	}
-	if got := bodies[0]["reasoning_effort"]; got != "low" {
-		t.Fatalf("reasoning_effort with env low = %v, want low", got)
-	}
-
-	if err := in.reg.SetReasoningEffort(ctx, in.adminID, ""); err != nil {
-		t.Fatal(err)
-	}
-	post()
-	bodies = rec.requests()
-	if len(bodies) != 2 {
-		t.Fatalf("requests with stored empty effort = %d, want 2", len(bodies))
-	}
-	if got, present := bodies[1]["reasoning_effort"]; present {
-		t.Fatalf("reasoning_effort with a stored provider default = %v, want the field absent", got)
-	}
-}
-
-// During a compaction-triggering turn the summarizer runs under the turn's
-// stored model settings: its request carries the stored effort and the
-// stored output cap clamped to the summarizer's own 2000-token cap.
-func TestSummarizerRunsUnderTheTurnsStoredSettings(t *testing.T) {
-	rec := &recordedModel{promptTokens: 20_000}
-	in := newInstance(t, instanceOptions{
-		model: func(http.Handler) http.Handler {
-			return rec.handler()
-		},
-	})
-	ctx := context.Background()
-	admin := in.newBrowser(t)
-	admin.login(in, "admin", acceptanceAdminPassword)
-	worldURL, _ := admin.play(in, "heroes")
-
-	if err := in.reg.SetCompactAfterTokens(
+	if _, err := in.reg.CreateIdentityWithPassword(
 		ctx,
-		in.adminID,
-		registry.MinCompactAfterTokens,
+		"member",
+		"member-password",
+		"Member",
 	); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.reg.SetTurnMaxRounds(ctx, in.adminID, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetLLMMaxOutputTokens(ctx, in.adminID, 9999); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetReasoningEffort(ctx, in.adminID, "high"); err != nil {
-		t.Fatal(err)
-	}
-
-	before := countWorldRows(t, in, in.heroesID, "changesets")
-	resp := admin.postWorld(worldURL, url.Values{"body": {"fill the room"}})
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("post status = %d", resp.StatusCode)
-	}
-	_ = body(t, resp)
-	waitFor(t, "the turn to finish", func() bool {
-		return countWorldRows(t, in, in.heroesID, "changesets") > before &&
-			countRunningTurns(t, in, in.heroesID) == 0
-	})
-
-	summaries := func() []map[string]any {
-		var out []map[string]any
-		for _, b := range rec.requests() {
-			if _, hasTools := b["tools"]; !hasTools {
-				out = append(out, b)
-			}
-		}
-		return out
-	}
-	waitFor(t, "the summarizer request", func() bool { return len(summaries()) > 0 })
-	for _, b := range summaries() {
-		if got := b["reasoning_effort"]; got != "high" {
-			t.Fatalf("summarizer reasoning_effort = %v, want the stored high", got)
-		}
-		if got := b["max_tokens"]; got != float64(2000) {
-			t.Fatalf("summarizer max_tokens = %v, want 2000 (the stored 9999 clamped)", got)
-		}
-	}
-	// The changeset round in the same turn carried the unclamped stored cap.
-	var changeset []map[string]any
-	for _, b := range rec.requests() {
-		if _, hasTools := b["tools"]; hasTools {
-			changeset = append(changeset, b)
-		}
-	}
-	if len(changeset) == 0 {
-		t.Fatal("no changeset request recorded")
-	}
-	if got := changeset[0]["max_tokens"]; got != float64(9999) {
-		t.Fatalf("changeset max_tokens = %v, want the stored 9999", got)
-	}
-}
-
-// After lowering the global budget below used tokens a post is refused, and
-// after clearing the row it is allowed again.
-func TestDailyBudgetSettingAppliesAndClears(t *testing.T) {
-	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 0, Global: 1_000_000}})
-	ctx := context.Background()
-	member, err := in.reg.CreateIdentityWithPassword(ctx, "member", "member-password", "Member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.RecordUsage(ctx, member.ID, in.heroesID, 100, 1); err != nil {
-		t.Fatal(err)
-	}
-	browser := in.newBrowser(t)
-	browser.login(in, "member", "member-password")
-	worldURL, _ := browser.play(in, "heroes")
-	admin := in.newBrowser(t)
+	member, admin := in.newBrowser(t), in.newBrowser(t)
+	member.login(in, "member", "member-password")
 	admin.login(in, "admin", acceptanceAdminPassword)
+	csrf, memberCSRF := admin.csrf(in, "/admin/settings"), member.csrf(in, "/")
+	limitsURL := in.appURLFor("/admin/settings/limits")
 
-	if err := in.reg.SetDailyTokensGlobal(ctx, in.adminID, 50); err != nil {
-		t.Fatal(err)
+	stored := func() (int, bool) {
+		t.Helper()
+		tokens, ok, err := in.reg.CompactAfterTokens(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tokens, ok
 	}
-	before := countWorldRows(t, in, in.heroesID, "turns")
-	resp := browser.postWorld(worldURL, url.Values{"body": {"too poor already"}})
-	if resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("post over the lowered budget status = %d, want 429", resp.StatusCode)
-	}
-	_ = body(t, resp)
-	if after := countWorldRows(t, in, in.heroesID, "turns"); after != before {
-		t.Fatal("a budget refusal stored a turn")
+	shown := func() string {
+		t.Helper()
+		return body(t, admin.get(in.appURLFor("/admin/settings")))
 	}
 
-	if err := in.reg.ClearDailyTokensGlobal(ctx, in.adminID); err != nil {
-		t.Fatal(err)
+	// The model tab no longer carries the card, the old route is gone, and
+	// the settings tab is marked active.
+	if strings.Contains(body(t, admin.get(in.appURLFor("/admin/model"))), "data-page-cap") {
+		t.Fatal("the model tab still shows the limits")
 	}
-	resp = browser.postWorld(worldURL, url.Values{"body": {"rich again"}})
+	old := admin.post(
+		in.appURLFor("/admin/model/limits"),
+		url.Values{"csrf": {csrf}, "tokens": {"50000"}},
+	)
+	if old.StatusCode != http.StatusNotFound && old.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("old limits route status = %d, want 404", old.StatusCode)
+	}
+	_ = body(t, old)
+	if _, ok := stored(); ok {
+		t.Fatal("the old route stored a budget")
+	}
+	if page := shown(); !strings.Contains(page, `href="/admin/settings"`) ||
+		!strings.Contains(page, `aria-current="page"`) {
+		t.Fatal("the settings page does not mark its tab")
+	}
+	if got := body(
+		t,
+		member.get(in.appURLFor("/admin/settings")),
+	); strings.Contains(
+		got,
+		"data-page-cap",
+	) {
+		t.Fatal("a member read the settings page")
+	}
+
+	// With no row the tab shows what the environment default implies.
+	want := webmaster.DefaultLimits()
+	page := shown()
+	if !strings.Contains(page, `name="tokens"`) ||
+		!strings.Contains(page, webmaster.SpacedInt(int64(want.LogRunes))+" characters") {
+		t.Fatal("the settings page does not show the input and the grouped numbers")
+	}
+	if got := shownLimit(t, page, "data-page-cap"); got != want.PageBytes {
+		t.Fatalf("default page cap = %d, want %d", got, want.PageBytes)
+	}
+	if got := shownLimit(t, page, "data-log-budget"); got != want.LogRunes {
+		t.Fatalf("default log budget = %d, want %d", got, want.LogRunes)
+	}
+	if toggleOn(t, page, "tokens") || !fieldDisabled(t, page, "tokens") {
+		t.Fatal("with no stored row the tokens toggle is not off with its input disabled")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		b      *browser
+		form   url.Values
+		status int
+	}{
+		{"member", member, url.Values{"csrf": {memberCSRF}, "tokens": {"50000"}}, http.StatusNotFound},
+		{"no csrf", admin, url.Values{"tokens": {"50000"}}, http.StatusForbidden},
+	} {
+		resp := tc.b.post(limitsURL, tc.form)
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s: status = %d, want %d", tc.name, resp.StatusCode, tc.status)
+		}
+		_ = body(t, resp)
+		if _, ok := stored(); ok {
+			t.Fatalf("%s: a refused request stored a budget", tc.name)
+		}
+	}
+
+	for _, tokens := range []string{
+		"", "many", "1.5", "0", "-5",
+		strconv.Itoa(registry.MinCompactAfterTokens - 1),
+		strconv.Itoa(registry.MaxCompactAfterTokens + 1),
+	} {
+		resp := admin.post(limitsURL, url.Values{"csrf": {csrf}, "tokens": {tokens}})
+		page := body(t, resp)
+		if !strings.Contains(page, "enter a whole number of tokens") {
+			t.Fatalf("tokens %q: no refusal message", tokens)
+		}
+		if _, ok := stored(); ok {
+			t.Fatalf("tokens %q was stored", tokens)
+		}
+	}
+
+	resp := admin.post(limitsURL, url.Values{"csrf": {csrf}, "tokens": {"50000"}})
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("post after clearing the budget status = %d, want a redirect", resp.StatusCode)
+		t.Fatalf("save status = %d", resp.StatusCode)
 	}
 	_ = body(t, resp)
-	waitFor(t, "the turn to finish", func() bool {
-		return countWorldRows(t, in, in.heroesID, "changesets") > 0 &&
-			countRunningTurns(t, in, in.heroesID) == 0
+	if tokens, ok := stored(); !ok || tokens != 50_000 {
+		t.Fatalf("stored = %d, %v; want 50000", tokens, ok)
+	}
+	want = webmaster.LimitsFor(50_000)
+	page = shown()
+	if got := shownLimit(t, page, "data-page-cap"); got != want.PageBytes {
+		t.Fatalf("page cap = %d, want %d", got, want.PageBytes)
+	}
+	if got := shownLimit(t, page, "data-log-budget"); got != want.LogRunes {
+		t.Fatalf("log budget = %d, want %d", got, want.LogRunes)
+	}
+	if !toggleOn(t, page, "tokens") || fieldDisabled(t, page, "tokens") {
+		t.Fatal("with a stored row the tokens toggle is not on with its input enabled")
+	}
+
+	// Toggle on with garbage refuses and stores nothing.
+	resp = admin.post(limitsURL, url.Values{
+		"csrf": {csrf}, "tokens": {"junk"},
+		"tokens_override_present": {"1"}, "tokens_override": {"1"},
 	})
-}
-
-// A stored 0 budget is unlimited and wins over a nonzero env value.
-func TestStoredZeroBudgetBeatsTheEnvValue(t *testing.T) {
-	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 10, Global: 10}})
-	ctx := context.Background()
-	member, err := in.reg.CreateIdentityWithPassword(ctx, "member", "member-password", "Member")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.RecordUsage(ctx, member.ID, in.heroesID, 100, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetDailyTokensGlobal(ctx, in.adminID, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.reg.SetDailyTokensIdentity(ctx, in.adminID, 0); err != nil {
-		t.Fatal(err)
-	}
-	browser := in.newBrowser(t)
-	browser.login(in, "member", "member-password")
-	worldURL, _ := browser.play(in, "heroes")
-
-	resp := browser.get(in.playURLFor("/worlds/heroes/budget"))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("budget status = %d", resp.StatusCode)
-	}
-	text := body(t, resp)
-	if !strings.Contains(text, `"limit":0`) {
-		t.Fatalf("budget = %s, want the stored unlimited 0 over the env 10", text)
-	}
-	// And a post goes through despite usage past the env value.
-	resp = browser.postWorld(worldURL, url.Values{"body": {"unlimited now"}})
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf(
-			"post under a stored unlimited budget status = %d, want a redirect",
-			resp.StatusCode,
-		)
+	if resp.StatusCode == http.StatusSeeOther {
+		t.Fatal("toggle-on garbage was accepted")
 	}
 	_ = body(t, resp)
+	if tokens, ok := stored(); !ok || tokens != 50_000 {
+		t.Fatalf("toggle-on garbage changed the row: %d, %v", tokens, ok)
+	}
+
+	// A member, or a post with no CSRF, cannot toggle the row off.
+	off := url.Values{"tokens": {"50000"}, "tokens_override_present": {"1"}}
+	resp = member.post(limitsURL, off)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("member toggle-off status = %d, want 404", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	resp = admin.post(limitsURL, off)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("no-csrf toggle-off status = %d, want 403", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	if tokens, ok := stored(); !ok || tokens != 50_000 {
+		t.Fatalf("a refused toggle-off changed the row: %d, %v", tokens, ok)
+	}
+	memberOff := url.Values{"csrf": {memberCSRF}}
+	for key, value := range off {
+		memberOff[key] = value
+	}
+	resp = member.post(limitsURL, memberOff)
+	_ = body(t, resp)
+	if tokens, ok := stored(); !ok || tokens != 50_000 {
+		t.Fatalf("a member toggle-off with CSRF changed the row: %d, %v", tokens, ok)
+	}
+
+	// Toggle off ignores the submitted value, garbage included, and clears
+	// the row.
+	resp = admin.post(limitsURL, url.Values{
+		"csrf": {csrf}, "tokens": {"junk"}, "tokens_override_present": {"1"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("toggle-off status = %d", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	if _, ok := stored(); ok {
+		t.Fatal("toggle off left the row")
+	}
+	page = shown()
+	if toggleOn(t, page, "tokens") || !fieldDisabled(t, page, "tokens") {
+		t.Fatal("after toggle off the tokens toggle is not off with its input disabled")
+	}
+	if got := shownLimit(t, page, "data-page-cap"); got != webmaster.DefaultLimits().PageBytes {
+		t.Fatalf("page cap after toggle off = %d, want the default", got)
+	}
+
+	// A hand-edited invalid row renders as off with the env value, and a
+	// toggle-off save deletes it.
+	if _, err := in.reg.DB().ExecContext(ctx,
+		`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'x')
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		registry.SettingCompactAfterTokens, "500"); err != nil {
+		t.Fatal(err)
+	}
+	page = shown()
+	if toggleOn(t, page, "tokens") || !fieldDisabled(t, page, "tokens") {
+		t.Fatal("an invalid stored row does not render the toggle off")
+	}
+	resp = admin.post(limitsURL, url.Values{
+		"csrf": {csrf}, "tokens": {"50000"}, "tokens_override_present": {"1"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("healing toggle-off status = %d", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	var rows int
+	if err := in.reg.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM settings WHERE key = ?`, registry.SettingCompactAfterTokens,
+	).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatal("toggle off did not delete the invalid row")
+	}
 }

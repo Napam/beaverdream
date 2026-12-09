@@ -334,3 +334,37 @@ func (in *instance) redeem(
 	}
 	return identity, session, token
 }
+
+func countRunningTurns(t *testing.T, in *instance, worldID string) int {
+	t.Helper()
+	handle := in.worldDB(t, worldID)
+	var n int
+	if err := handle.DB.QueryRowContext(
+		context.Background(),
+		`SELECT COUNT(*) FROM turns WHERE kind = 'changeset' AND status = 'running'`,
+	).Scan(&n); err != nil {
+		t.Fatalf("count running turns: %v", err)
+	}
+	return n
+}
+
+func countWorldRows(t *testing.T, in *instance, worldID, table string) int {
+	t.Helper()
+	handle := in.worldDB(t, worldID)
+	query := `SELECT COUNT(*) FROM turns WHERE kind = 'changeset'`
+	if table == "turns" {
+		query = `SELECT COUNT(*) FROM turns`
+	}
+	if table == "site versions" {
+		query = `SELECT COUNT(*) FROM site_versions`
+	}
+	var n int
+	if err := handle.DB.QueryRowContext(context.Background(), query).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+func mockOpenAI(in *instance) openai.Client {
+	return openai.NewClient(option.WithBaseURL(in.mockURL), option.WithAPIKey("test"))
+}

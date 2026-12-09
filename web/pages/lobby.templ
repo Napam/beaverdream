@@ -1,0 +1,130 @@
+package pages
+
+// AppLobby lists every ready world as a card with an enter button.
+templ AppLobby(view AppView) {
+	@userShell("worlds · beaverdream", lobbyBody(view))
+}
+
+templ lobbyBody(view AppView) {
+	<div class="flex min-h-dvh flex-col">
+		@appHeader(view, "worlds")
+		<main class="mx-auto w-full max-w-4xl px-4 pb-16 sm:px-6">
+			<div class="pt-10 sm:pt-14">
+				<h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">hi, { view.Name }.</h1>
+				<p class={ appUserMuted + " mt-2" }>pick a world and step in.</p>
+			</div>
+			if len(view.Worlds) == 0 {
+				<div class={ appUserEmpty + " mt-8 flex flex-col items-center gap-3" }>
+					<span class="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#f3ddc4] dark:bg-[#33251a]">
+						@beaverLogo(44)
+					</span>
+					<p class="text-sm text-[#3b2a20] dark:text-[#ece2d6]">no worlds yet.</p>
+					if view.WorldCreationKnown && (view.WorldCreationOpen || view.Admin) {
+						<p class={ appUserMuted + " text-xs" }>make the first one below.</p>
+					} else if view.WorldCreationKnown {
+						<p class={ appUserMuted + " text-xs" }>an admin can make one.</p>
+					}
+				</div>
+			} else {
+				<div class={ worldGrid() }>
+					for _, world := range view.Worlds {
+						@worldCard(view, world)
+					}
+				</div>
+			}
+			@lobbyCreateWorld(view)
+		</main>
+	</div>
+}
+
+templ worldCard(view AppView, world AppWorld) {
+	<article
+		id={ "world-" + world.Slug }
+		data-health={ world.HealthState() }
+		class={ appUserCard + " scroll-mt-24 flex flex-col gap-3 p-4" }
+	>
+		<div class="flex items-start justify-between gap-2">
+			<div class="flex min-w-0 items-center gap-3">
+				<span class={ "flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-xl font-semibold " + worldTone(world.Slug) }>{ avatarInitial(world.Slug) }</span>
+				<p class="min-w-0 break-words font-mono text-sm font-semibold leading-tight text-[#3b2a20] dark:text-[#f5ece1]">{ world.Slug }</p>
+				if world.Slug == view.CreatedSlug {
+					<span class="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">new</span>
+				}
+			</div>
+			if world.HealthState() == "error" {
+				<span data-chip="failed" class="inline-flex shrink-0 rounded-sm bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
+			} else if world.Alerts > 0 {
+				<span data-chip="alerts" data-alerts={ itoa(world.Alerts) } class="inline-flex shrink-0 rounded-sm bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
+			}
+		</div>
+		<p class={ appUserMuted }>{ world.LastTurnLine() }</p>
+		if view.Admin {
+			<div data-page-size={ itoa(world.PagePercent()) }>
+				<div class="flex items-baseline justify-between gap-2">
+					<span class={ appUserLabel }>page size</span>
+					<span class={ "text-xs font-medium " + appPagePercentTone(world) }>{ itoa(world.PagePercent()) + "%" }</span>
+				</div>
+				<div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#f1e3d2] dark:bg-[#2b221b]">
+					<div class={ "h-full rounded-full " + appPageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
+				</div>
+			</div>
+		}
+		<div class="mt-auto flex items-center gap-2 pt-1">
+			<form method="post" action={ templ.SafeURL(WorldPlayPath(world.Slug)) } class="min-w-0 flex-1">
+				@csrfInput(view.CSRF)
+				<button type="submit" class={ appUserButton + " w-full" }>enter</button>
+			</form>
+			if view.Admin {
+				<a class={ appUserQuiet + " shrink-0" } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/") }>manage</a>
+			}
+		</div>
+		if world.Slug == view.CreatedSlug {
+			@userNotice("your world is ready. press enter.")
+		}
+	</article>
+}
+
+// appPageBarTone turns the lobby's size bar red once a page is close to the
+// model's cap.
+func appPageBarTone(world AppWorld) string {
+	if world.PageNearlyFull() {
+		return "bg-red-500 dark:bg-red-500"
+	}
+	return "bg-[#a35f2b] dark:bg-[#d9a066]"
+}
+
+func appPagePercentTone(world AppWorld) string {
+	if world.PageNearlyFull() {
+		return "text-red-700 dark:text-red-400"
+	}
+	return "text-[#8a6f5c] dark:text-[#a6907d]"
+}
+
+templ lobbyCreateWorld(view AppView) {
+	if view.WorldCreationKnown && (view.WorldCreationOpen || view.Admin) {
+		<section id="make-world" class={ appUserCard + " mt-8 scroll-mt-24 p-5" }>
+			<h2 class={ appUserLabel }>make a world</h2>
+			<p class={ appUserMuted + " mt-1" }>a world gets its own page and its own file. everyone can enter it.</p>
+			if !view.WorldCreationOpen {
+				<p class={ appUserMuted + " mt-2" }>closed for members. change it in the <a href="/admin" class="underline">back office</a>.</p>
+			}
+			<form method="post" action="/worlds#make-world" class="mt-4 flex flex-col gap-3">
+				@csrfInput(view.CSRF)
+				if view.Error != "" {
+					<p role="alert" class="text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
+				}
+				<div>
+					<label class={ appUserField } for="world_name">world name</label>
+					<input id="world_name" name="slug" value={ view.NewWorldSlug } placeholder="heroes" required minlength="1" maxlength="48" pattern="[a-z0-9][a-z0-9\-]{0,47}" title="lowercase letters, digits and dashes" aria-describedby="world-name-help" class={ appUserInput + " mt-1" }/>
+					<p id="world-name-help" class={ appUserMuted + " mt-1 text-xs" }>lowercase letters, digits and dashes. heroes becomes /worlds/heroes.</p>
+					<p class={ appUserMuted + " mt-1 text-xs" }>pick carefully: only an admin can rename or delete it.</p>
+				</div>
+				<div><button type="submit" class={ appUserButton }>create world</button></div>
+			</form>
+		</section>
+	} else if view.Error != "" {
+		<p id="make-world" role="alert" class="mt-8 scroll-mt-24 text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
+	} else if view.WorldCreationKnown && len(view.Worlds) > 0 {
+		<p class={ appUserMuted + " mt-8" }>making worlds is closed right now. an admin can open it.</p>
+	}
+}

@@ -1,3 +1,4 @@
+//nolint:bodyclose // bodies are closed by body() or intentionally streamed.
 package handlers_test
 
 import (
@@ -235,4 +236,195 @@ func TestBudgetRefusalTransport(t *testing.T) {
 		!strings.Contains(datastar.Body.String(), `"reason":"budget"`) {
 		t.Errorf("datastar refusal = %d %s", datastar.Code, datastar.Body.String())
 	}
+}
+
+func TestBudgetRefusesBeforeStoringAndAdminIsExempt(t *testing.T) {
+	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 100, Global: 1000}})
+	_, code, _ := in.reg.CreateInvite(
+		context.Background(),
+		in.adminID,
+		registry.InviteParams{MaxUses: 1},
+	)
+	id, _, _ := in.redeem(t, code, "payer")
+	if err := in.reg.RecordUsage(context.Background(), id.ID, in.heroesID, 100, 1); err != nil {
+		t.Fatalf("seed usage: %v", err)
+	}
+	b := in.newBrowser(t)
+	b.login(in, "payer", "correct horse battery")
+	worldURL, _ := b.play(in, "heroes")
+	before := countWorldRows(t, in, in.heroesID, "turns")
+	resp := b.postWorld(worldURL, url.Values{"body": {"this cannot run"}})
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("over budget: status = %d, want 429", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if after := countWorldRows(t, in, in.heroesID, "turns"); after != before {
+		t.Errorf("refused post stored %d turns", after-before)
+	}
+	if used, _, err := in.reg.UsageOn(
+		context.Background(),
+		id.ID,
+		time.Now().UTC(),
+	); err != nil ||
+		used != 100 {
+		t.Errorf("usage = %d, err = %v, want unchanged 100", used, err)
+	}
+
+	adminIn := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 1, Global: 1}})
+	admin := adminIn.newBrowser(t)
+	admin.login(adminIn, "admin", acceptanceAdminPassword)
+	adminWorld, _ := admin.play(adminIn, "heroes")
+	resp = admin.postWorld(adminWorld, url.Values{"body": {"mockedit admin is exempt"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("admin post: status = %d, body %s", resp.StatusCode, body(t, resp))
+	}
+	_ = resp.Body.Close()
+	waitFor(t, "the admin turn", func() bool {
+		return countWorldRows(t, adminIn, adminIn.heroesID, "turns") > 0
+	})
+	used, _, err := adminIn.reg.UsageOn(context.Background(), adminIn.adminID, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("admin usage: %v", err)
+	}
+	if used != 0 {
+		t.Errorf("admin usage = %d, want 0", used)
+	}
+}
+
+func TestBudgetStatusRouteAndGlobalLimit(t *testing.T) {
+	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 1000, Global: 150}})
+	_, code, _ := in.reg.CreateInvite(
+		context.Background(),
+		in.adminID,
+		registry.InviteParams{MaxUses: 1},
+	)
+	first, _, _ := in.redeem(t, code, "first")
+	_, code, _ = in.reg.CreateInvite(
+		context.Background(),
+		in.adminID,
+		registry.InviteParams{MaxUses: 1},
+	)
+	second, _, _ := in.redeem(t, code, "second")
+	if err := in.reg.RecordUsage(context.Background(), first.ID, in.heroesID, 100, 1); err != nil {
+		t.Fatalf("usage first: %v", err)
+	}
+	if err := in.reg.RecordUsage(context.Background(), second.ID, in.atlasID, 50, 1); err != nil {
+		t.Fatalf("usage second: %v", err)
+	}
+
+	one := in.newBrowser(t)
+	one.login(in, "first", "correct horse battery")
+	worldURL, _ := one.play(in, "heroes")
+	resp := one.get(in.playURLFor("/worlds/heroes/budget"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("budget: status = %d", resp.StatusCode)
+	}
+	bodyText := body(t, resp)
+	if !strings.Contains(bodyText, `"used":100`) || !strings.Contains(bodyText, `"limit":1000`) {
+		t.Errorf("budget = %s, want this identity's numbers", bodyText)
+	}
+
+	// The global total is already at its limit, so a different identity with
+	// room of its own is still refused.
+	before := countWorldRows(t, in, in.heroesID, "turns")
+	resp = one.postWorld(worldURL, url.Values{"body": {"global is full"}})
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("global refusal: status = %d, want 429", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	if after := countWorldRows(t, in, in.heroesID, "turns"); after != before {
+		t.Error("a global refusal stored a turn")
+	}
+
+	anonymous := in.newBrowser(t)
+	resp = anonymous.get(in.playURLFor("/worlds/heroes/budget"))
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("anonymous budget: status = %d, want 401", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+}
+
+// After lowering the global budget below used tokens a post is refused, and
+// after clearing the row it is allowed again.
+func TestDailyBudgetSettingAppliesAndClears(t *testing.T) {
+	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 0, Global: 1_000_000}})
+	ctx := context.Background()
+	member, err := in.reg.CreateIdentityWithPassword(ctx, "member", "member-password", "Member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.reg.RecordUsage(ctx, member.ID, in.heroesID, 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	browser := in.newBrowser(t)
+	browser.login(in, "member", "member-password")
+	worldURL, _ := browser.play(in, "heroes")
+	admin := in.newBrowser(t)
+	admin.login(in, "admin", acceptanceAdminPassword)
+
+	if err := in.reg.SetDailyTokensGlobal(ctx, in.adminID, 50); err != nil {
+		t.Fatal(err)
+	}
+	before := countWorldRows(t, in, in.heroesID, "turns")
+	resp := browser.postWorld(worldURL, url.Values{"body": {"too poor already"}})
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("post over the lowered budget status = %d, want 429", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	if after := countWorldRows(t, in, in.heroesID, "turns"); after != before {
+		t.Fatal("a budget refusal stored a turn")
+	}
+
+	if err := in.reg.ClearDailyTokensGlobal(ctx, in.adminID); err != nil {
+		t.Fatal(err)
+	}
+	resp = browser.postWorld(worldURL, url.Values{"body": {"rich again"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("post after clearing the budget status = %d, want a redirect", resp.StatusCode)
+	}
+	_ = body(t, resp)
+	waitFor(t, "the turn to finish", func() bool {
+		return countWorldRows(t, in, in.heroesID, "changesets") > 0 &&
+			countRunningTurns(t, in, in.heroesID) == 0
+	})
+}
+
+// A stored 0 budget is unlimited and wins over a nonzero env value.
+func TestStoredZeroBudgetBeatsTheEnvValue(t *testing.T) {
+	in := newInstance(t, instanceOptions{budget: registry.Budget{Identity: 10, Global: 10}})
+	ctx := context.Background()
+	member, err := in.reg.CreateIdentityWithPassword(ctx, "member", "member-password", "Member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := in.reg.RecordUsage(ctx, member.ID, in.heroesID, 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.reg.SetDailyTokensGlobal(ctx, in.adminID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.reg.SetDailyTokensIdentity(ctx, in.adminID, 0); err != nil {
+		t.Fatal(err)
+	}
+	browser := in.newBrowser(t)
+	browser.login(in, "member", "member-password")
+	worldURL, _ := browser.play(in, "heroes")
+
+	resp := browser.get(in.playURLFor("/worlds/heroes/budget"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("budget status = %d", resp.StatusCode)
+	}
+	text := body(t, resp)
+	if !strings.Contains(text, `"limit":0`) {
+		t.Fatalf("budget = %s, want the stored unlimited 0 over the env 10", text)
+	}
+	// And a post goes through despite usage past the env value.
+	resp = browser.postWorld(worldURL, url.Values{"body": {"unlimited now"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf(
+			"post under a stored unlimited budget status = %d, want a redirect",
+			resp.StatusCode,
+		)
+	}
+	_ = body(t, resp)
 }

@@ -38,27 +38,6 @@ func effectiveLimits(
 	return webmaster.LimitsFor(cfg.defaultCompactTokens()), false
 }
 
-// effectiveBudget returns the daily budgets a check runs under: a stored
-// setting wins (including a stored 0, unlimited), else the configured env
-// budget. A failed read is logged and falls back to the configured budget.
-func (h *Handlers) effectiveBudget(ctx context.Context) registry.Budget {
-	budget := h.budget
-	if h.reg == nil {
-		return budget
-	}
-	if v, ok, err := h.reg.DailyTokensIdentity(ctx); err != nil {
-		h.logger.Error("Failed to read the per-identity budget", slog.Any("error", err))
-	} else if ok {
-		budget.Identity = v
-	}
-	if v, ok, err := h.reg.DailyTokensGlobal(ctx); err != nil {
-		h.logger.Error("Failed to read the global budget", slog.Any("error", err))
-	} else if ok {
-		budget.Global = v
-	}
-	return budget
-}
-
 // effectiveTurnModel reads the model settings a turn runs under, once: a
 // stored setting wins, else the Config env default, else the runner's own.
 // A failed read is logged and falls back, because a setting must never stop

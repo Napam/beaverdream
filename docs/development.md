@@ -96,29 +96,16 @@ the pause.
 
 ## Layout
 
-- `cmd/serve`: the server. It holds `main.go` and both listeners.
-  `cmd/serve/handlers` holds the HTTP handlers for the app, the worlds, the live
-  stream and the admin pages.
-- `cmd/mockllm`: the fake OpenAI-compatible model server.
-- `lib/registry`: the registry database, identities, logins, sessions, invites,
-  roles, usage and the world list.
-- `lib/worlds`: opens, migrates, unloads and deletes world files.
-- `lib/webmaster`: the model loop, its tools, validation and site rendering.
-- `lib/mockllm`: the deterministic model, used by the tests and by
-  `task dev.mock-llm`.
-- `lib/env`: reads the environment into one struct. See
-  [configuration.md](configuration.md).
-- `lib/hashfs`: content-hashed static files, adapted from benbjohnson/hashfs.
-- `db/`: one folder per database. `world/` holds the world migrations, the
-  sqlc queries and config, and the generated Go; `registry/` holds the registry
-  migrations.
-- `web/`: the admin templ pages in `pages/`, the tailwind input, the vendored
-  scripts in `vendor/`, and `static/` for built assets. `build.ts` bundles any
-  `.ts` file in a `web/` subdirectory into `static/page-files/`; none exists yet.
-- `docs/`: this documentation.
-- `scripts/`: `dev-run.sh` rebuilds and restarts the dev server.
-- `bin/`: built binaries such as `app` and `dev-app`. Git ignores them.
-- `.hooks/`: the git hooks.
+The file map lives in one place: the "Shape of the app" section of
+[AGENTS.md](../AGENTS.md#shape-of-the-app), with a "Where to find" table for
+the common questions. The top level:
+
+- `cmd/serve`: the server and its HTTP handlers. `cmd/mockllm`: the fake model.
+- `lib/`: the registry, the world files, the model loop and play page
+  (`webmaster`), and small libraries.
+- `db/`: one folder per database, migrations and sqlc output.
+- `web/`: templ pages, TypeScript components, tailwind input, vendored scripts
+  and the built `static/`.
+- `docs/`, `scripts/`, `.hooks/`. `bin/` holds built binaries and is ignored.
 - `files_embed.go` and `files_noembed.go`: `go:embed` for `web/static` and the
-  `db/world` and `db/registry` migrations. The `noembed` build tag, which
-  `dev-run.sh` uses, reads those files from disk instead.
+  migrations; the `noembed` tag, which `dev-run.sh` uses, reads them from disk.

@@ -1,0 +1,480 @@
+package pages
+
+// The back office keeps the world admin's gray chrome. These constants are
+// only for the instance admin's sections.
+const (
+	appButton     = "cursor-pointer rounded-md bg-gray-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-black disabled:cursor-default disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-white"
+	appDanger     = "inline-flex cursor-pointer items-center rounded-md border border-red-500/40 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
+	appFieldLabel = "text-xs text-gray-500 dark:text-neutral-400"
+	appNavLink    = "rounded-sm px-2 py-1.5 text-sm text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 dark:text-neutral-500 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
+	appInlineLink = "text-sm text-gray-600 underline-offset-4 hover:text-gray-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+	appEmpty      = "rounded-md border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-500 dark:border-neutral-800 dark:text-neutral-400"
+)
+
+// AppAdmin manages worlds, invites and accounts. The URL picks one section, so
+// the header's tabs are real pages instead of one long scroll.
+templ AppAdmin(view AppView) {
+	@adminAppShell(appAdminTitle(view), view.AdminSection == AdminSettings, AppAdminBody(view))
+}
+
+// AppAdminBody is one app-admin page without the shell. Settings saves patch
+// this whole element.
+templ AppAdminBody(view AppView) {
+	<div id="app-admin" class="flex flex-col gap-6">
+		@adminAppHeader(view)
+		if view.Error != "" {
+			<p class="rounded-md border border-red-500/40 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/30 dark:text-red-300">{ view.Error }</p>
+		}
+		if view.NewPasswordResetLink != "" {
+			@adminFlash(
+				"password reset link · "+view.NewPasswordResetFor+" · shown once, valid one hour",
+				view.NewPasswordResetLink,
+				"send it privately. existing sessions stay active until the link is used; using it signs out every device.",
+			)
+		}
+		if view.NewAPIToken != "" {
+			@adminFlash("api token · shown once", view.NewAPIToken, "")
+		}
+		switch view.AdminSection {
+			case AdminInvites:
+				@invitesSection(view)
+			case AdminAccounts:
+				@accountsSection(view)
+			case AdminModel:
+				@modelSection(view)
+			case AdminSettings:
+				@settingsSection(view)
+			default:
+				@worldsSection(view)
+		}
+	</div>
+}
+
+templ adminAppHeader(view AppView) {
+	<header class="sticky top-0 z-20 -mx-4 border-b border-gray-200 bg-gray-100/90 px-4 backdrop-blur sm:-mx-6 sm:px-6 dark:border-neutral-800 dark:bg-neutral-950/90">
+		<div class="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-1">
+			<a href="/admin" class="shrink-0 text-base font-semibold tracking-tight text-gray-900 hover:text-gray-600 dark:text-neutral-100 dark:hover:text-neutral-400">beaverdream admin</a>
+			<nav class="flex shrink-0 gap-1 self-stretch overflow-x-auto text-sm">
+				@adminAppTab(view, AdminWorlds, "/admin", "worlds")
+				@adminAppTab(view, AdminInvites, "/admin/invites", "invites")
+				@adminAppTab(view, AdminAccounts, "/admin/accounts", "accounts")
+				@adminAppTab(view, AdminModel, "/admin/model", "model")
+				@adminAppTab(view, AdminSettings, "/admin/settings", "settings")
+			</nav>
+			<div class="ml-auto flex items-center gap-1.5">
+				@themeToggle()
+				<a class={ appNavLink } href="/">lobby</a>
+				<form method="post" action="/logout" class="contents">
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ appNavLink + " cursor-pointer" }>sign out</button>
+				</form>
+			</div>
+		</div>
+	</header>
+}
+
+func adminAppTabClass(current, page string) string {
+	base := "flex items-center border-b-2 px-3 py-3 "
+	if current == page {
+		return base + "border-gray-900 font-medium text-gray-900 dark:border-neutral-100 dark:text-neutral-100"
+	}
+	return base + "border-transparent text-gray-500 hover:text-gray-900 dark:text-neutral-500 dark:hover:text-neutral-200"
+}
+
+templ adminAppTab(view AppView, section string, path string, label string) {
+	<a
+		href={ templ.SafeURL(path) }
+		class={ adminAppTabClass(view.AdminSection, section) }
+		if view.AdminSection == section {
+			aria-current="page"
+		}
+	>{ label }</a>
+}
+
+// adminFlash shows a value that is only ever shown once: a reset link or a
+// script token. Selecting the field is the copy gesture.
+templ adminFlash(label string, value string, note string) {
+	<section class="rounded-lg border border-emerald-500/40 bg-emerald-50 p-4 dark:bg-emerald-950/30">
+		<p class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-300">{ label }</p>
+		<input
+			readonly
+			value={ value }
+			onclick="this.select()"
+			class="mt-2 w-full rounded-md border border-emerald-500/30 bg-white px-3 py-2 font-mono text-xs text-emerald-900 focus:outline-none dark:bg-neutral-950 dark:text-emerald-200"
+		/>
+		<p class="mt-1 text-xs text-emerald-700 dark:text-emerald-400">this is the only time the full value is shown. copy it now.</p>
+		if note != "" {
+			<p class="mt-1 text-xs text-emerald-700 dark:text-emerald-400">{ note }</p>
+		}
+	</section>
+}
+
+func worldStatusTone(status string) string {
+	switch status {
+	case "ready":
+		return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+	case "creating":
+		return "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+	}
+	return "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
+}
+
+func inviteStatusTone(status string) string {
+	switch status {
+	case "open":
+		return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+	case "used up":
+		return "bg-gray-100 text-gray-700 dark:bg-neutral-800 dark:text-neutral-300"
+	}
+	return "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
+}
+
+// inviteLinkClosed dims and strikes the link of an invite that no longer
+// redeems, so it stays readable but looks spent.
+func inviteLinkClosed(status string) string {
+	if status == "open" {
+		return ""
+	}
+	return " line-through opacity-60"
+}
+
+templ worldsSection(view AppView) {
+	<section class={ adminCard }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>worlds</p>
+			<p class={ adminMuted }>{ plural(len(view.Worlds), "world") }</p>
+		</div>
+		<form method="post" action="/admin/worlds" class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+			@csrfInput(view.CSRF)
+			<div class="flex-1">
+				<label class={ appFieldLabel } for="slug">new world slug</label>
+				<input id="slug" name="slug" placeholder="heroes" class={ adminInput + " mt-1" }/>
+			</div>
+			<button type="submit" class={ appButton }>create world</button>
+		</form>
+		<p class={ adminMuted + " mt-2" }>lowercase letters, digits and dashes. a world gets its own page and its own file.</p>
+		if len(view.Worlds) == 0 {
+			<p class={ appEmpty + " mt-3" }>no worlds yet. create the first one above.</p>
+		} else {
+			<div class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+				for _, world := range view.Worlds {
+					@worldHealthCard(view, world)
+				}
+			</div>
+		}
+	</section>
+	if view.WorldCreationKnown {
+		<section class={ adminCard }>
+			<p class={ adminLabel }>world creation</p>
+			<div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+				<strong class="text-sm">
+					if view.WorldCreationOpen {
+						open
+					} else {
+						admins only
+					}
+				</strong>
+				<form method="post" action="/admin/worlds/creation">
+					@csrfInput(view.CSRF)
+					if view.WorldCreationOpen {
+						<input type="hidden" name="open" value="0"/>
+						<button type="submit" class={ adminButton }>close to members</button>
+					} else {
+						<input type="hidden" name="open" value="1"/>
+						<button type="submit" class={ adminButton }>open to members</button>
+					}
+				</form>
+			</div>
+			<p class={ adminMuted + " mt-2" }>
+				if view.WorldCreationOpen {
+					anyone signed in can make a world.
+				} else {
+					only admins can make worlds.
+				}
+				existing worlds stay playable.
+			</p>
+		</section>
+	}
+}
+
+templ worldHealthCard(view AppView, world AppWorld) {
+	<article id={ "world-" + world.Slug } data-health={ world.HealthState() } class={ adminCard + " flex flex-col gap-3" }>
+		<div class="flex items-start justify-between gap-2">
+			<div class="min-w-0">
+				<p class="truncate font-mono text-sm text-gray-900 dark:text-neutral-100">{ world.Slug }</p>
+				<p class={ adminMuted + " mt-0.5" }>
+					created @localTime(world.CreatedAt, "date", world.CreatedAt.UTC().Format("Jan 2, 2006"))
+					if world.CreatorName != "" || world.CreatorUsername != "" {
+						{ " by " + world.CreatorName }
+						if world.CreatorUsername != "" {
+							{ " (" + world.CreatorUsername + ")" }
+						}
+					}
+				</p>
+			</div>
+			if world.HealthState() == "error" {
+				<span class="inline-flex shrink-0 rounded-sm bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
+			} else if world.Alerts > 0 {
+				<span class="inline-flex shrink-0 rounded-sm bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
+			} else if world.Status != "ready" {
+				<span class={ "inline-flex shrink-0 rounded-sm px-1.5 py-px text-[11px] font-medium " + worldStatusTone(world.Status) }>{ world.Status }</span>
+			}
+		</div>
+		<div>
+			<div class="flex items-baseline justify-between gap-2">
+				<span class={ adminMuted }>page size</span>
+				<span class={ "text-xs font-medium " + pagePercentTone(world) }>{ itoa(world.PagePercent()) + "%" }</span>
+			</div>
+			<div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-neutral-800">
+				<div class={ "h-full rounded-full " + pageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
+			</div>
+		</div>
+		<p class={ adminMuted + " mt-auto" }>{ world.LastTurnLine() }</p>
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+			<a class={ adminButton } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/") }>manage</a>
+			if world.Status == "ready" {
+				<a class={ appInlineLink } href={ world.WorldURL } target="_blank" rel="noopener">open world ↗</a>
+				<form
+					method="post"
+					action={ templ.SafeURL("/admin/worlds/" + world.Slug + "/delete") }
+					onsubmit={ templ.JSUnsafeFuncCall("return confirm('Delete " + world.Slug + " and every post, version and journal row in it? This cannot be undone.')") }
+				>
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ appDanger }>delete</button>
+				</form>
+			}
+		</div>
+	</article>
+}
+
+// pageBarTone turns red once a page is close to the model's cap.
+func pageBarTone(world AppWorld) string {
+	if world.PageNearlyFull() {
+		return "bg-red-500 dark:bg-red-500"
+	}
+	return "bg-gray-900 dark:bg-neutral-200"
+}
+
+func pagePercentTone(world AppWorld) string {
+	if world.PageNearlyFull() {
+		return "text-red-700 dark:text-red-400"
+	}
+	return "text-gray-600 dark:text-neutral-400"
+}
+
+templ invitesSection(view AppView) {
+	<section class={ adminCard }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>invites</p>
+			<p class={ adminMuted }>{ plural(len(view.Invites), "invite") }</p>
+		</div>
+		<form method="post" action="/admin/invites" class="mt-4 grid gap-3 sm:grid-cols-[1fr_6rem_auto] sm:items-end">
+			@csrfInput(view.CSRF)
+			<div>
+				<label class={ appFieldLabel } for="label">label</label>
+				<input id="label" name="label" placeholder="for sam" class={ adminInput + " mt-1" }/>
+			</div>
+			<div>
+				<label class={ appFieldLabel } for="max_uses">uses</label>
+				<input id="max_uses" name="max_uses" type="number" min="1" value="1" class={ adminInput + " mt-1" }/>
+			</div>
+			<button type="submit" class={ appButton }>create invite</button>
+		</form>
+		<p class={ adminMuted + " mt-2" }>each invite keeps its link, so you can copy it again later. send it to one person, or raise uses for a group.</p>
+		if len(view.Invites) == 0 {
+			<p class={ appEmpty + " mt-3" }>no invites yet. create one above.</p>
+		} else {
+			<div class="mt-2 flex flex-col divide-y divide-gray-200 dark:divide-neutral-800">
+				for _, invite := range view.Invites {
+					@inviteRow(view, invite)
+				}
+			</div>
+		}
+	</section>
+}
+
+templ inviteRow(view AppView, invite AppInviteRow) {
+	<div class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
+		<div class="min-w-0 w-full sm:w-auto sm:flex-1">
+			<p class="truncate text-sm font-medium text-gray-900 dark:text-neutral-100">
+				if invite.Label != "" {
+					{ invite.Label }
+				} else {
+					<span class={ adminMuted }>untitled invite</span>
+				}
+			</p>
+			<p class={ adminMuted + " mt-0.5" }>
+				{ itoa(invite.Uses) } / { itoa(invite.MaxUses) } used · created @localTime(invite.CreatedAt, "date", invite.CreatedAt.UTC().Format("Jan 2, 2006"))
+				if invite.ExpiresAt != nil {
+					· expires @localTime(*invite.ExpiresAt, "date", invite.ExpiresAt.UTC().Format("Jan 2, 2006"))
+				}
+			</p>
+			if invite.Link != "" {
+				<input
+					readonly
+					value={ invite.Link }
+					onclick="this.select()"
+					class={ "mt-1.5 w-full rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-700 focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300" + inviteLinkClosed(invite.Status()) }
+				/>
+				if invite.Status() != "open" {
+					<p class={ adminMuted + " mt-0.5" }>link closed.</p>
+				}
+			} else {
+				<p class={ adminMuted + " mt-0.5" }>link unavailable, made before links were kept.</p>
+			}
+		</div>
+		<span class={ "inline-flex rounded-sm px-1.5 py-px text-[11px] font-medium " + inviteStatusTone(invite.Status()) }>{ invite.Status() }</span>
+		if !invite.Revoked {
+			<form method="post" action={ templ.SafeURL("/admin/invites/" + invite.ID + "/revoke") }>
+				@csrfInput(view.CSRF)
+				<button type="submit" class={ adminButton }>revoke</button>
+			</form>
+		}
+	</div>
+}
+
+templ accountsSection(view AppView) {
+	<section class={ adminCard }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>accounts</p>
+			<p class={ adminMuted }>{ plural(len(view.Identities), "account") }</p>
+		</div>
+		<p class={ adminMuted + " mt-2" }>admins can make other accounts admins and issue one-time password reset links. the system admin cannot be reset, demoted or disabled. disabling an account signs it out everywhere and closes its open worlds.</p>
+		if len(view.Identities) == 0 {
+			<p class={ appEmpty + " mt-3" }>no accounts yet. send someone an invite.</p>
+		} else {
+			<div class="mt-2 flex flex-col divide-y divide-gray-200 dark:divide-neutral-800">
+				for _, identity := range view.Identities {
+					@accountRow(view, identity)
+				}
+			</div>
+		}
+	</section>
+}
+
+templ accountRow(view AppView, identity AppIdentity) {
+	<div class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3" data-account={ identity.ID } data-username={ identity.Username }>
+		<div class="min-w-0 w-full sm:w-auto sm:flex-1">
+			<div class="flex flex-wrap items-center gap-2">
+				<p class="truncate text-sm font-medium text-gray-900 dark:text-neutral-100">{ identity.DisplayName }</p>
+				if identity.SystemAdmin {
+					<span class="inline-flex rounded-sm bg-gray-900 px-1.5 py-px text-[11px] font-medium text-white dark:bg-neutral-100 dark:text-neutral-900">system admin</span>
+				} else if identity.Admin {
+					<span class="inline-flex rounded-sm bg-gray-100 px-1.5 py-px text-[11px] font-medium text-gray-700 dark:bg-neutral-800 dark:text-neutral-300">admin</span>
+				}
+			</div>
+			<p class={ adminMuted + " mt-0.5" }>
+				if identity.Username != "" {
+					<span class="font-mono text-gray-700 dark:text-neutral-300">{ identity.Username }</span>
+					<span>· </span>
+				}
+				joined @localTime(identity.CreatedAt, "date", identity.CreatedAt.UTC().Format("Jan 2, 2006"))
+			</p>
+		</div>
+		if identity.SystemAdmin {
+			<span class={ adminMuted }>protected</span>
+		} else {
+			if identity.Admin {
+				<form
+					method="post"
+					action={ templ.SafeURL("/admin/identities/" + identity.ID + "/demote") }
+					onsubmit={ templ.JSUnsafeFuncCall("return confirm('Remove the admin role? They lose the back office.')") }
+				>
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ adminButton }>remove admin</button>
+				</form>
+			} else {
+				<form method="post" action={ templ.SafeURL("/admin/identities/" + identity.ID + "/promote") }>
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ adminButton }>make admin</button>
+				</form>
+			}
+			if !identity.Disabled && identity.Username != "" {
+				<form method="post" action={ templ.SafeURL("/admin/identities/" + identity.ID + "/password-reset") }>
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ adminButton }>create reset link</button>
+				</form>
+			}
+			if identity.Disabled {
+				<span class="inline-flex rounded-sm bg-gray-100 px-1.5 py-px text-[11px] font-medium text-gray-700 dark:bg-neutral-800 dark:text-neutral-300">disabled</span>
+			} else {
+				<form
+					method="post"
+					action={ templ.SafeURL("/admin/identities/" + identity.ID + "/disable") }
+					onsubmit={ templ.JSUnsafeFuncCall("return confirm('Disable this account? They are signed out everywhere and cannot sign in again.')") }
+				>
+					@csrfInput(view.CSRF)
+					<button type="submit" class={ adminButton }>disable</button>
+				</form>
+			}
+		}
+	</div>
+}
+
+// modelSection shows the model contract: the skills it can load and the tools
+// it can call. Both lists come from the same definitions the requests use.
+templ modelSection(view AppView) {
+	<section class={ adminCard }>
+		<p class={ adminLabel }>model</p>
+		<dl class={ settingsCurrent + " mt-3" }>
+			<dt class={ adminMuted }>model</dt>
+			<dd data-model-name={ view.ModelName }>{ view.ModelName }</dd>
+		</dl>
+	</section>
+	<section class={ adminCard }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>skills</p>
+			<p class={ adminMuted }>{ plural(len(view.Skills), "skill") }</p>
+		</div>
+		<p class={ adminMuted + " mt-2" }>the model reads one with <span class="font-mono">load_skill</span> before it builds that kind of thing. a body comes back as a tool result, so it never reaches the page or the room log.</p>
+		if len(view.Skills) == 0 {
+			<p class={ appEmpty + " mt-3" }>no skills are registered.</p>
+		} else {
+			<div class="mt-2 flex flex-col divide-y divide-gray-200 dark:divide-neutral-800">
+				for _, skill := range view.Skills {
+					@skillRow(skill)
+				}
+			</div>
+		}
+	</section>
+	<section class={ adminCard }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>tools</p>
+			<p class={ adminMuted }>{ plural(len(view.Tools), "tool") }</p>
+		</div>
+		<p class={ adminMuted + " mt-2" }>every completion sends <span class="font-mono">tool_choice: required</span>. <span class="font-mono">done</span> is the only way to end a turn with words.</p>
+		if len(view.Tools) == 0 {
+			<p class={ appEmpty + " mt-3" }>no tools are registered.</p>
+		} else {
+			<div class="mt-2 flex flex-col divide-y divide-gray-200 dark:divide-neutral-800">
+				for _, tool := range view.Tools {
+					@toolRow(tool)
+				}
+			</div>
+		}
+	</section>
+}
+
+templ skillRow(skill AppSkill) {
+	<div class="py-3" data-skill={ skill.Name }>
+		<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+			<p class="font-mono text-sm text-gray-900 dark:text-neutral-100">{ skill.Name }</p>
+			<p class={ adminMuted + " min-w-0 flex-1" }>{ skill.Summary }</p>
+		</div>
+		<details class="mt-2">
+			<summary class="cursor-pointer text-xs text-gray-500 hover:text-gray-900 dark:text-neutral-500 dark:hover:text-neutral-200">read the body</summary>
+			<pre class="mt-2 max-h-96 overflow-auto rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs whitespace-pre-wrap text-gray-700 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300">{ skill.Body }</pre>
+		</details>
+	</div>
+}
+
+templ toolRow(tool AppTool) {
+	<div class="py-3" data-tool={ tool.Name }>
+		<p class="font-mono text-sm text-gray-900 dark:text-neutral-100">{ tool.Name }</p>
+		<p class={ adminMuted + " mt-0.5 break-words" }>{ tool.Description }</p>
+		<details class="mt-2">
+			<summary class="cursor-pointer text-xs text-gray-500 hover:text-gray-900 dark:text-neutral-500 dark:hover:text-neutral-200">parameters</summary>
+			<pre class="mt-2 max-h-96 overflow-auto rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs text-gray-700 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300">{ tool.Parameters }</pre>
+		</details>
+	</div>
+}

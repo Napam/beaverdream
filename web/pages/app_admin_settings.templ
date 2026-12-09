@@ -1,0 +1,253 @@
+package pages
+
+func overrideToggleJS(field string) string {
+	return "var e=document.getElementsByName('" + field + "')[0];" +
+		"if(e){e.toggleAttribute('disabled',!this.checked);}"
+}
+
+// The four settings cards share one structure: title and description,
+// current values, fields and save, then a footer note. These classes carry
+// that rhythm so the cards cannot drift apart.
+const (
+	settingsCard        = adminCard + " flex flex-col gap-5 sm:p-6"
+	settingsDesc        = "max-w-xl text-sm leading-relaxed text-gray-500 dark:text-neutral-400"
+	settingsCurrent     = "grid gap-x-6 gap-y-2 rounded-md bg-gray-50 px-3.5 py-3 text-sm sm:grid-cols-[auto_1fr] dark:bg-neutral-950"
+	settingsFooter      = adminMuted + " border-t border-gray-200 pt-4 leading-relaxed dark:border-neutral-800"
+	settingsHelp        = adminMuted + " leading-relaxed"
+	settingsFieldLabel  = "text-sm font-medium text-gray-700 dark:text-neutral-200"
+	settingsFieldHeader = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
+)
+
+// overrideToggle is one setting field's "Override env" checkbox. The hidden
+// marker is always submitted; the checkbox itself only when checked, so the
+// server can tell a legacy post (no marker) from an unchecked toggle.
+templ overrideToggle(field string, on bool) {
+	<input type="hidden" name={ field + "_override_present" } value="1"/>
+	<label class={ appFieldLabel + " flex shrink-0 cursor-pointer items-center gap-2" }>
+		<input
+			type="checkbox"
+			name={ field + "_override" }
+			value="1"
+			onchange={ templ.JSUnsafeFuncCall(overrideToggleJS(field)) }
+			if on {
+				checked
+			}
+		/>
+		Override env
+	</label>
+}
+
+// integerSettingField is one settings field: its label and Override env
+// toggle on one row, the input under them, and the toggle help under that.
+// env words the env value for the help line.
+templ integerSettingField(field, label string, on bool, max, value, env string) {
+	<div class="flex flex-col gap-2">
+		<div class={ settingsFieldHeader }>
+			<span class={ settingsFieldLabel }>{ label }</span>
+			@overrideToggle(field, on)
+		</div>
+		<formatted-integer-input
+			name={ field }
+			label=""
+			labelClass={ appFieldLabel }
+			inputClass={ adminInput }
+			max={ max }
+			value={ value }
+			if !on {
+				disabled
+			}
+		></formatted-integer-input>
+		<p class={ settingsHelp }>on: pinned here, env changes stop applying. off: env ({ env }); saving deletes the override.</p>
+	</div>
+}
+
+// settingsSection holds the instance settings an admin can change.
+templ settingsSection(view AppView) {
+	<section class={ settingsCard } id="settings-limits">
+		<div class="flex flex-col gap-1.5">
+			<p class={ adminLabel }>limits</p>
+			<p class={ settingsDesc }>
+				the prompt budget is how many tokens the whole prompt may reach before the room is compacted. the page cap and the room log budget follow from it. a new value applies from the next turn.
+			</p>
+		</div>
+		<dl class={ settingsCurrent } data-limits>
+			<dt class={ adminMuted }>page cap</dt>
+			<dd data-page-cap={ itoa(view.Limits.PageBytes) }>{ humanBytes(view.Limits.PageBytes) + " (" + spaced(view.Limits.PageBytes) + " bytes), css and html together" }</dd>
+			<dt class={ adminMuted }>room log budget</dt>
+			<dd data-log-budget={ itoa(view.Limits.LogRunes) }>{ spaced(view.Limits.LogRunes) + " characters" }</dd>
+		</dl>
+		<form method="post" action="/admin/settings/limits" class="flex flex-col gap-5" data-on:submit="@post('/admin/settings/limits', {contentType: 'form'})">
+			@csrfInput(view.CSRF)
+			<div class="max-w-sm">
+				@integerSettingField("tokens", "prompt budget (tokens)", view.Limits.FromSetting, itoa(view.Limits.MaxTokens), itoa(view.Limits.CompactTokens), spaced(view.Limits.DefaultTokens))
+			</div>
+			<div>
+				<button type="submit" class={ appButton }>save</button>
+			</div>
+		</form>
+		<p class={ settingsFooter }>
+			allowed: { spaced(view.Limits.MinTokens) } to { spaced(view.Limits.MaxTokens) } tokens.
+			if view.Limits.FromSetting {
+				set by an admin; the env value is { spaced(view.Limits.DefaultTokens) }.
+			} else {
+				using the env value ({ spaced(view.Limits.DefaultTokens) }).
+			}
+		</p>
+	</section>
+	@budgetsCard(view)
+	@turnCard(view)
+	@effortCard(view)
+}
+
+templ budgetsCard(view AppView) {
+	<section class={ settingsCard } id="settings-budgets">
+		<div class="flex flex-col gap-1.5">
+			<p class={ adminLabel }>daily token budgets</p>
+			<p class={ settingsDesc }>
+				tokens one identity, and all identities together, may spend in a UTC day. 0 means unlimited. a new value applies to the next post check.
+			</p>
+		</div>
+		<dl class={ settingsCurrent } data-budgets>
+			<dt class={ adminMuted }>per identity</dt>
+			<dd data-budget-identity={ itoa64(view.Budgets.Identity) }>
+				if view.Budgets.Identity == 0 {
+					{ "0 (unlimited)" }
+				} else {
+					{ spaced64(view.Budgets.Identity) + " tokens a day" }
+				}
+			</dd>
+			<dt class={ adminMuted }>all identities</dt>
+			<dd data-budget-global={ itoa64(view.Budgets.Global) }>
+				if view.Budgets.Global == 0 {
+					{ "0 (unlimited)" }
+				} else {
+					{ spaced64(view.Budgets.Global) + " tokens a day" }
+				}
+			</dd>
+		</dl>
+		<form method="post" action="/admin/settings/budgets" class="flex flex-col gap-5" data-on:submit="@post('/admin/settings/budgets', {contentType: 'form'})">
+			@csrfInput(view.CSRF)
+			<div class="grid max-w-2xl gap-x-6 gap-y-5 sm:grid-cols-2">
+				@integerSettingField("identity_tokens", "per identity (tokens)", view.Budgets.IdentityFromSetting, itoa64(view.Budgets.MaxTokens), itoa64(view.Budgets.Identity), budgetWord(view.Budgets.IdentityEnv))
+				@integerSettingField("global_tokens", "all identities (tokens)", view.Budgets.GlobalFromSetting, itoa64(view.Budgets.MaxTokens), itoa64(view.Budgets.Global), budgetWord(view.Budgets.GlobalEnv))
+			</div>
+			<div>
+				<button type="submit" class={ appButton }>save</button>
+			</div>
+		</form>
+		<p class={ settingsFooter }>
+			allowed: 0 (unlimited) or 1 to { spaced64(view.Budgets.MaxTokens) } tokens.
+			if view.Budgets.IdentityFromSetting {
+				per identity set by an admin; the env value is { budgetWord(view.Budgets.IdentityEnv) }.
+			} else {
+				per identity using the env value ({ budgetWord(view.Budgets.IdentityEnv) }).
+			}
+			if view.Budgets.GlobalFromSetting {
+				all identities set by an admin; the env value is { budgetWord(view.Budgets.GlobalEnv) }.
+			} else {
+				all identities using the env value ({ budgetWord(view.Budgets.GlobalEnv) }).
+			}
+		</p>
+	</section>
+}
+
+func budgetWord(n int64) string {
+	if n == 0 {
+		return "0 (unlimited)"
+	}
+	return spaced64(n) + " tokens"
+}
+
+templ turnCard(view AppView) {
+	<section class={ settingsCard } id="settings-turn">
+		<div class="flex flex-col gap-1.5">
+			<p class={ adminLabel }>rounds and output</p>
+			<p class={ settingsDesc }>
+				how many tool rounds one turn may use, and the most tokens one completion may write. a new value applies from the next turn.
+			</p>
+		</div>
+		<dl class={ settingsCurrent } data-turn>
+			<dt class={ adminMuted }>rounds per turn</dt>
+			<dd data-turn-rounds={ itoa(view.Turn.Rounds) }>{ spaced(view.Turn.Rounds) + " rounds" }</dd>
+			<dt class={ adminMuted }>max output tokens</dt>
+			<dd data-output-tokens={ itoa(view.Turn.OutputTokens) }>{ spaced(view.Turn.OutputTokens) + " tokens" }</dd>
+		</dl>
+		<form method="post" action="/admin/settings/turn" class="flex flex-col gap-5" data-on:submit="@post('/admin/settings/turn', {contentType: 'form'})">
+			@csrfInput(view.CSRF)
+			<div class="grid max-w-2xl gap-x-6 gap-y-5 sm:grid-cols-2">
+				@integerSettingField("rounds", "rounds per turn", view.Turn.RoundsFromSetting, itoa(view.Turn.MaxRounds), itoa(view.Turn.Rounds), spaced(view.Turn.RoundsEnv))
+				@integerSettingField("output_tokens", "max output (tokens)", view.Turn.OutputFromSetting, itoa(view.Turn.MaxOutputTokens), itoa(view.Turn.OutputTokens), spaced(view.Turn.OutputEnv))
+			</div>
+			<div>
+				<button type="submit" class={ appButton }>save</button>
+			</div>
+		</form>
+		<p class={ settingsFooter }>
+			allowed: { spaced(view.Turn.MinRounds) } to { spaced(view.Turn.MaxRounds) } rounds, { spaced(view.Turn.MinOutputTokens) } to { spaced(view.Turn.MaxOutputTokens) } output tokens.
+			if view.Turn.RoundsFromSetting {
+				rounds set by an admin; the env value is { spaced(view.Turn.RoundsEnv) }.
+			} else {
+				rounds using the env value ({ spaced(view.Turn.RoundsEnv) }).
+			}
+			if view.Turn.OutputFromSetting {
+				output tokens set by an admin; the env value is { spaced(view.Turn.OutputEnv) }.
+			} else {
+				output tokens using the env value ({ spaced(view.Turn.OutputEnv) }).
+			}
+		</p>
+	</section>
+}
+
+templ effortCard(view AppView) {
+	<section class={ settingsCard } id="settings-effort">
+		<div class="flex flex-col gap-1.5">
+			<p class={ adminLabel }>reasoning effort</p>
+			<p class={ settingsDesc }>
+				how hard the model thinks before it answers. a new value applies from the next turn.
+			</p>
+		</div>
+		<dl class={ settingsCurrent }>
+			<dt class={ adminMuted }>model</dt>
+			<dd data-model-name={ view.ModelName }>{ view.ModelName }</dd>
+			<dt class={ adminMuted }>current effort</dt>
+			<dd data-effort={ view.Effort.Value }>{ EffortWord(view.Effort.Value) }</dd>
+		</dl>
+		<form method="post" action="/admin/settings/effort" class="flex flex-col gap-5" data-on:submit="@post('/admin/settings/effort', {contentType: 'form'})">
+			@csrfInput(view.CSRF)
+			<div class="flex max-w-sm flex-col gap-2">
+				<div class={ settingsFieldHeader }>
+					<label class={ settingsFieldLabel } for="effort">reasoning effort</label>
+					@overrideToggle("effort", view.Effort.FromSetting)
+				</div>
+				<select
+					id="effort"
+					name="effort"
+					class={ adminInput }
+					if !view.Effort.FromSetting {
+						disabled
+					}
+				>
+					for _, opt := range view.Effort.Options {
+						<option
+							value={ opt.Value }
+							if opt.Selected {
+								selected
+							}
+						>{ opt.Label }</option>
+					}
+				</select>
+				<p class={ settingsHelp }>on: pinned here, env changes stop applying. off: env ({ EffortWord(view.Effort.Env) }); saving deletes the override.</p>
+			</div>
+			<div>
+				<button type="submit" class={ appButton }>save</button>
+			</div>
+		</form>
+		<p class={ settingsFooter }>
+			if view.Effort.FromSetting {
+				set by an admin; the env value is { EffortWord(view.Effort.Env) }.
+			} else {
+				using the env value ({ EffortWord(view.Effort.Env) }).
+			}
+		</p>
+	</section>
+}

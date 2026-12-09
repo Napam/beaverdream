@@ -72,30 +72,92 @@ prefer simple, readable code over production hardening.
   owns the world files: creation in three steps, open with `mode=rw`, migration
   on every open, lazy load and idle unload, deletion, and the crash cleanup for
   `creating` and `deleting` rows.
-- `lib/webmaster` owns the model contract: `site.go` (types, base CSS, rendering),
-  `live_script.go` (the browser stream script), `room.go` (the turn type, the
-  room log and the change summary), `play_report.go` (the play report lines),
-  `tools.go` (tool dispatch), `edit.go` (the page edit engine and size checks),
-  `state_schema.go` (visitor counters, recipes and their prices),
-  `journal_schema.go` and `journal_runtime.go` (the journal schema and its
-  browser runtime), `changeset.go` (the loop), `prompt.go` (the system prompt),
-  `user_prompt.go` (the user prompt and its sections), `tool_schema.go` (the
-  tool schemas), `stream.go` (one streamed round and its drafts).
+- `lib/webmaster` owns the model contract and the play page, in one package.
+  The model loop: `changeset.go` (the loop), `stream.go` (one streamed round
+  and its drafts), `trace.go` (`IdleLimits`, the stall watchdog, the admin
+  trace), `tools.go` (tool dispatch), `tool_schema.go` (the tool schemas and
+  the `Tools` list the admin reads), `edit.go` (the page edit engine and size
+  checks), `prompt.go` (the system prompt), `user_prompt.go` (the user prompt
+  and its sections), `page_moves.go` (the check behind the keys hint),
+  `room.go` (the turn type, the room log and the change summary),
+  `summarize.go` (the compaction summary), `play_report.go` (the play report
+  lines), `constants.go` (caps, and `LimitsFor`), `identity.go`
+  (`CleanIdentity`). Both halves read `state_schema.go` (visitor counters,
+  recipes and their prices) and `journal_schema.go`. The play page: `site.go`
+  (`Site`, `Post`, base CSS, the post list, the live mount and `SiteDoc`),
+  `progress_popup.go` (the busy spinner and the progress button and panel),
+  `live_script.go` (the browser stream script), `journal_runtime.go` (the
+  code-owned `bd` runtime: journal, `bd.state` and `bd.save`), `localtime.go`,
+  `pagecheck.go` (`CheckPage`) and `swallow.go` (`PostsSwallowedBy`).
   `lib/webmaster/skills` holds the skills and their registry;
   `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun.
-- `cmd/serve/handlers` owns HTTP: `live.go` (the stream and its projection),
-  `hub.go` (topics and subscribers), `pages.go` (play, post, version),
-  `versions.go` (version writes, carry forward), `admin.go` (auth, pages,
-  restore), `admin_live.go` (the admin streams), `state.go` (shared
-  state), `journal.go` (feeds), `handlers.go` (the `Handlers` type, config,
-  world wiring), `turn.go` (the changeset run path), `run_state.go` (the
-  running turn's state and its drafts), `queue.go` (queued posts, the worker
-  and stop/resume), `compact.go` (room compaction and summaries), `posts.go`
-  (author names and post rows), `budget.go` (daily token charges), `earn.go`
-  and `holdings.go` (visitor counters and trades), `play_economy.go` (the
-  economy lines of the play report).
+- `cmd/serve/handlers` owns HTTP. Two receivers share the package: `*App`
+  owns the registry and the loaded worlds and serves every cross-world route
+  (sign-in, lobby, account, the instance back office), and `*Handlers` is one
+  loaded world, reached from the router through `worldPlay` and `worldAdmin`.
+  `admin_*` files are one world's admin; `app_admin_*` files are the instance
+  back office, like `AppAdmin` in `web/pages`.
+  - `*App`: `app.go` (the `App` type), `routes.go` (both routers, the world
+    adapters, the trailing-slash redirects and the app page writer),
+    `world_runtime.go` (world load, idle unload, drain, rename in place),
+    `auth.go` (cookies, sessions, bearer tokens, CSRF, security headers,
+    stream cancels), `principal.go` (the request's identity), `login.go`
+    (sign-in, sign-out, reset links, invite redemption), `lobby.go`,
+    `handoff.go` (play code mint and exchange), `account.go` (name, password,
+    logout everywhere, API tokens), `app_admin.go` (the back office tabs and
+    their shared view), `app_admin_worlds.go` (world creation from the lobby
+    and the admin, the creation policy, delete, rename),
+    `app_admin_accounts.go` (invites, roles, reset links, disable),
+    `app_admin_settings.go` (the settings tab's saves), `world_health.go`
+    (the health card), `urls.go`.
+  - `*Handlers`: `handlers.go` (the `Handlers` type, config, world wiring),
+    `pages.go` (play, post, version), `live.go` (the stream and its
+    projection), `hub.go` (topics and subscribers), `versions.go` (version
+    writes, carry forward), `state.go` (shared state), `earn.go` and
+    `holdings.go` (visitor counters and trades), `journal.go` (feeds),
+    `client_errors.go` (the error beacon), `turn.go` (the changeset run path),
+    `run_state.go` (the running turn's state and its drafts), `queue.go`
+    (queued posts, the worker and stop/resume), `compact.go` (room compaction
+    and summaries), `posts.go` (author names and post rows), `budget.go` (the
+    daily budget: its limit, refusal, charge and read route), `settings.go`
+    (the compaction limits and turn model a turn runs under), `progress.go`
+    (the progress popup's data and redaction), `retry.go` (admin and player
+    retry of a failed turn), `play_economy.go` (the economy lines of the play
+    report), `admin.go` (the world admin pages), `admin_actions.go`
+    (instruction, stop, undo, heal, restore), `reset.go`, `admin_live.go` (the
+    admin streams), `admin_journal.go` and `admin_holdings.go` (the data
+    page).
+  - Tests sit beside the file they test (`retry.go`, `retry_test.go`);
+    `*_internal_test.go` are in-package. Fixtures: `handlers_test.go` (one
+    world), `app_acceptance_test.go` (a whole instance and a browser) and
+    `export_test.go`.
+- `web/pages` holds the templ views beside their view models: `app.templ`
+  (the shells and header), `login.templ` (signed-out pages), `lobby.templ`,
+  `account.templ`, `app_admin.templ` and `app_admin_settings.templ` (the
+  instance back office, view model `app_view.go`), `admin.templ` and
+  `admin_journal.templ` (one world's admin, view models `admin_view.go` and
+  `admin_journal_view.go`).
 - GET requests never call the model. Only a post or an admin instruction
   changes the site.
+
+### Where to find
+
+| question | where |
+|---|---|
+| which handler serves a path | `cmd/serve/handlers/routes.go` |
+| a back office tab | view data `app_admin.go`; saves `app_admin_worlds.go`, `app_admin_accounts.go` (invites too), `app_admin_settings.go`; markup `web/pages/app_admin*.templ` |
+| a setting's save, and the value a turn uses | `app_admin_settings.go`, then `settings.go` or `budget.go`; storage `lib/registry/settings.go` |
+| the daily budget | `handlers/budget.go`; storage `lib/registry/usage.go` |
+| sign-in, invites, handoff | `login.go`, `app_admin_accounts.go`, `handoff.go`; cookies in `auth.go` |
+| world load, unload, delete | `handlers/world_runtime.go`, `app_admin_worlds.go`; files `lib/worlds` |
+| the progress popup | data `handlers/progress.go`, markup `lib/webmaster/progress_popup.go` |
+| retry of a failed turn | `handlers/retry.go` |
+| the live stream | `handlers/live.go` and `hub.go`; browser side `lib/webmaster/live_script.go` |
+| the play page document | `lib/webmaster/site.go` (`SiteDoc`) |
+| `bd.journal`, `bd.state`, `bd.save` | `lib/webmaster/journal_runtime.go` |
+| the model loop and its prompt | `lib/webmaster/changeset.go`, `prompt.go`, `user_prompt.go`, `tools.go` |
+| a skill | `lib/webmaster/skills/<name>.go` |
+| a migration | `db/world/migrations` or `db/registry/migrations`, tests in `db/` |
 
 ## Rules that must not break
 
@@ -678,13 +740,15 @@ exception, only where the browser has to do the work itself. Before writing a
 script, ask whether the server can render it and an attribute can trigger it.
 
 The play page is assembled in Go (`lib/webmaster/site.go`), not templ. The
-admin page is templ with tailwind classes; `web/pages/admin_view.go` turns
+app pages and both admins are templ with tailwind classes (the files are in
+the `web/pages` line of the map above); `web/pages/admin_view.go` turns
 stored turns into what it shows. The user message in `turns.messages`
 carries `sections`, byte offsets that tile the prompt, written by the same
 builder that writes the prompt, so the inspector shows each part exactly as
-the model read it. Charts are plain CSS bars. No TypeScript page script exists
-yet; `web/build.ts` bundles any `.ts` file in a `web/` subdirectory into
-`static/page-files/` once one is added. `web/pages/*.templ` is the place for
+the model read it. Charts are plain CSS bars. `web/build.ts` bundles every
+`.ts` file in a `web/` subdirectory into `static/page-files/`;
+`web/components/formatted-integer-input.ts` is one, loaded by the back
+office shell in `web/pages/app.templ`. `web/pages/*.templ` is the place for
 code-owned UI. Times render server-side in UTC inside
 `<time data-bd-time datetime>`, and a code-owned script
 (`lib/webmaster/localtime.go`, in every shell and in `SiteDoc`) rewrites the

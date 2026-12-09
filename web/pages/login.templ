@@ -1,0 +1,177 @@
+package pages
+
+// AppLogin is the app sign-in page. next is where a success returns.
+templ AppLogin(next string, failed string, notice string, action string, datastar string) {
+	@authShell("sign in · beaverdream", loginCard(next, failed, notice, action))
+}
+
+templ loginCard(next string, failed string, notice string, action string) {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">welcome back</h1>
+		<p class={ appUserMuted + " mt-1" }>sign in with your account, or open your invite link.</p>
+		<form method="post" action={ templ.SafeURL(action) } class="mt-5 flex flex-col gap-3">
+			<input type="hidden" name="next" value={ next }/>
+			<div>
+				<label class={ appUserField } for="username">username</label>
+				<input id="username" name="username" autocomplete="username" required class={ appUserInput + " mt-1" }/>
+			</div>
+			<div>
+				<label class={ appUserField } for="password">password</label>
+				<input id="password" name="password" type="password" autocomplete="current-password" required class={ appUserInput + " mt-1" }/>
+			</div>
+			if notice != "" {
+				<p class="text-sm text-emerald-700 dark:text-emerald-400">{ notice }</p>
+			}
+			if failed != "" {
+				<p class="text-sm text-red-600 dark:text-red-400">{ failed }</p>
+			}
+			<button type="submit" class={ appUserButton + " mt-1 w-full" }>sign in</button>
+		</form>
+		<p class={ appUserMuted + " mt-4 text-xs" }>forgot your password? ask an admin for a reset link.</p>
+	</section>
+}
+
+// AppGate is the play plane's anonymous page. notice explains a refusal when
+// the gate follows one; the ordinary anonymous gate passes "".
+templ AppGate(login string, notice string) {
+	@authShell("world gate · beaverdream", gateCard(login, notice))
+}
+
+templ gateCard(login string, notice string) {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">this world opens in the app</h1>
+		<p class={ appUserMuted + " mt-2" }>sign in there, then press enter. the world keeps the app's account.</p>
+		if notice != "" {
+			<p class={ appUserMuted + " mt-2" }>{ notice }</p>
+		}
+		<a class={ appUserButton + " mt-5 w-full" } href={ templ.SafeURL(login) }>go to the app</a>
+	</section>
+}
+
+// AppSignedIn is what a signed-in browser gets on the sign-in and invite
+// routes. Its one action is to sign out; the note covers a cookie the form
+// cannot reach.
+templ AppSignedIn(name string, csrf string) {
+	@authShell("signed in · beaverdream", signedInCard(name, csrf))
+}
+
+templ signedInCard(name string, csrf string) {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">signed in as { name }</h1>
+		<p class={ appUserMuted + " mt-2" }>this browser already has an account open.</p>
+		<form method="post" action="/logout" class="mt-5">
+			@csrfInput(csrf)
+			<button type="submit" class={ appUserButton + " w-full" }>sign out</button>
+		</form>
+		<p class={ appUserMuted + " mt-4 text-xs" }>when signing out is not enough, clear this site's cookies in your browser and open the link again.</p>
+	</section>
+}
+
+// AppInviteRow is the redemption form. A GET only shows the form. A failed
+// POST keeps what was typed, so a retry does not start over.
+templ AppInvite(err string, username string, displayName string) {
+	@authShell("join · beaverdream", inviteCard(err, username, displayName))
+}
+
+templ inviteCard(err string, username string, displayName string) {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">join beaverdream</h1>
+		<p class={ appUserMuted + " mt-1" }>pick a username, a password and the name other people see.</p>
+		<form method="post" action="" class="mt-5 flex flex-col gap-3">
+			<div>
+				<label class={ appUserField } for="username">username</label>
+				<input
+					id="username"
+					name="username"
+					autocomplete="username"
+					value={ username }
+					minlength="3"
+					maxlength="32"
+					pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}"
+					required
+					class={ appUserInput + " mt-1" }
+				/>
+				<p class={ appUserMuted + " mt-1 text-xs" }>3 to 32 characters, starting with a letter or digit.</p>
+			</div>
+			<div>
+				<label class={ appUserField } for="password">password</label>
+				<input
+					id="password"
+					name="password"
+					type="password"
+					autocomplete="new-password"
+					minlength="8"
+					required
+					class={ appUserInput + " mt-1" }
+				/>
+				<p class={ appUserMuted + " mt-1 text-xs" }>at least 8 characters.</p>
+			</div>
+			<div>
+				<label class={ appUserField } for="display_name">display name</label>
+				<input id="display_name" name="display_name" value={ displayName } class={ appUserInput + " mt-1" }/>
+			</div>
+			if err != "" {
+				<p class="text-sm text-red-600 dark:text-red-400">{ err }</p>
+			}
+			<button type="submit" class={ appUserButton + " mt-1 w-full" }>create account</button>
+		</form>
+	</section>
+}
+
+// AppResetPassword is the form a one-time reset link opens. The action keeps
+// the code in the URL, so the form itself carries no secret field.
+templ AppResetPassword(code string, err string) {
+	@authShell("reset password · beaverdream", resetPasswordCard(code, err))
+}
+
+templ resetPasswordCard(code string, err string) {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">choose a new password</h1>
+		<p class={ appUserMuted + " mt-1" }>this link expires one hour after it was created. using it signs out every device that is signed in to the account.</p>
+		<form method="post" action={ templ.SafeURL(ResetPath(code)) } class="mt-5 flex flex-col gap-3">
+			<div>
+				<label class={ appUserField } for="password">new password</label>
+				<input
+					id="password"
+					name="password"
+					type="password"
+					autocomplete="new-password"
+					minlength="8"
+					required
+					class={ appUserInput + " mt-1" }
+				/>
+				<p class={ appUserMuted + " mt-1 text-xs" }>at least 8 characters.</p>
+			</div>
+			<div>
+				<label class={ appUserField } for="confirm">confirm password</label>
+				<input
+					id="confirm"
+					name="confirm"
+					type="password"
+					autocomplete="new-password"
+					minlength="8"
+					required
+					class={ appUserInput + " mt-1" }
+				/>
+			</div>
+			if err != "" {
+				<p class="text-sm text-red-600 dark:text-red-400">{ err }</p>
+			}
+			<button type="submit" class={ appUserButton + " mt-1 w-full" }>set new password</button>
+		</form>
+	</section>
+}
+
+// AppResetInvalid is one answer for unknown, expired, used and ineligible
+// links, so a visitor cannot tell them apart.
+templ AppResetInvalid() {
+	@authShell("reset link · beaverdream", resetInvalidCard())
+}
+
+templ resetInvalidCard() {
+	<section class={ appUserCard + " p-6" }>
+		<h1 class="text-xl font-semibold tracking-tight">this reset link is not valid</h1>
+		<p class={ appUserMuted + " mt-2" }>ask an admin for a new link, or sign in if you remember the password.</p>
+		<a class={ appUserButton + " mt-5 w-full" } href="/login">go to sign in</a>
+	</section>
+}

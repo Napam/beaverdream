@@ -3,16 +3,12 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Napam/beaverdream/lib/registry"
 	"github.com/Napam/beaverdream/lib/webmaster"
 	"github.com/Napam/beaverdream/web/pages"
 	"github.com/starfederation/datastar-go/datastar"
@@ -147,75 +143,6 @@ func (h *Handlers) Progress(w http.ResponseWriter, r *http.Request) {
 			tick, tickC = nil, nil
 		}
 	}
-}
-
-// RetryProgress runs the newest failed turn again for a player who pressed
-// Retry in the popup. It puts the posts the turn answered back in the queue,
-// so the worker runs them as a new turn under the same lock, model concurrency
-// and daily budget as any post. It refuses unless the newest finished turn is a
-// failed post turn and nothing runs or waits, so two clicks start one retry,
-// and it never retries an admin instruction, whose text players cannot see.
-// The posters' budgets are checked, since they are the ones charged.
-func (h *Handlers) RetryProgress(w http.ResponseWriter, r *http.Request) {
-	p := principalFrom(r)
-	if p == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	rows, err := h.queries.ListRecentTurns(r.Context(), 1)
-	if err != nil {
-		h.logger.Error("Failed to load the newest turn", slog.Any("error", err))
-		writeStateError(w, http.StatusInternalServerError, "could not retry")
-		return
-	}
-	if len(rows) == 0 || rows[0].Status != "failed" {
-		writeStateError(w, http.StatusConflict, "nothing to retry")
-		return
-	}
-	// The button names the failure it was drawn for. A click for an older
-	// one must not retry a newer failure.
-	if want := r.URL.Query().Get("turn"); want != "" && want != strconv.FormatInt(rows[0].ID, 10) {
-		writeStateError(w, http.StatusConflict, "nothing to retry")
-		return
-	}
-	origin, _, triggers, refusal, err := h.retryPlan(r.Context(), rows[0].ID)
-	switch {
-	case err != nil:
-		h.logger.Error("Failed to read the failed turn", slog.Any("error", err))
-		writeStateError(w, http.StatusInternalServerError, "could not retry")
-		return
-	case refusal != "":
-		writeStateError(w, http.StatusConflict, "nothing to retry")
-		return
-	case origin == "admin":
-		writeStateError(w, http.StatusForbidden, "only an admin can retry that")
-		return
-	}
-	// The posters pay for the retry, so their budgets are the ones checked.
-	if h.reg != nil {
-		for _, id := range postAuthorIDs(triggers) {
-			if err := h.reg.CheckBudget(
-				r.Context(),
-				id,
-				h.effectiveBudget(r.Context()),
-			); errors.Is(
-				err,
-				registry.ErrBudget,
-			) {
-				h.budgetRefused(w, r, "")
-				return
-			}
-		}
-	}
-	if !h.queuePostsIfIdle(r.Context(), rows[0].ID, triggers...) {
-		writeStateError(
-			w,
-			http.StatusConflict,
-			"a turn is already running or nothing is left to retry",
-		)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // publicPhase is the coarse phase the players see. It names no tool and

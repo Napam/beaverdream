@@ -3,11 +3,14 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
+	"github.com/Napam/beaverdream/lib/registry"
 	"github.com/Napam/beaverdream/lib/webmaster"
 )
 
@@ -124,4 +127,59 @@ func (c promptCharge) tokensFor(runes int64) (int64, string) {
 // utcDayStart is the timestamp the "today" changeset count starts from.
 func utcDayStart() string {
 	return time.Now().UTC().Format("2006-01-02T00:00:00.000Z")
+}
+
+// effectiveBudget returns the daily budgets a check runs under: a stored
+// setting wins (including a stored 0, unlimited), else the configured env
+// budget. A failed read is logged and falls back to the configured budget.
+func (h *Handlers) effectiveBudget(ctx context.Context) registry.Budget {
+	budget := h.budget
+	if h.reg == nil {
+		return budget
+	}
+	if v, ok, err := h.reg.DailyTokensIdentity(ctx); err != nil {
+		h.logger.Error("Failed to read the per-identity budget", slog.Any("error", err))
+	} else if ok {
+		budget.Identity = v
+	}
+	if v, ok, err := h.reg.DailyTokensGlobal(ctx); err != nil {
+		h.logger.Error("Failed to read the global budget", slog.Any("error", err))
+	} else if ok {
+		budget.Global = v
+	}
+	return budget
+}
+
+// budgetRefused answers an over-budget post. Datastar and JSON callers get a
+// 429 with reason budget; a plain form gets the typed text back in a small
+// app-owned page, without a world render, so a reload does not lose it.
+func (h *Handlers) budgetRefused(w http.ResponseWriter, r *http.Request, body string) {
+	if isDatastar(r) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "reason": "budget", "error": "no tokens left today",
+		})
+		return
+	}
+	if wantsHTML(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusTooManyRequests)
+		action := h.basePath() + "/posts"
+		_, _ = fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>out of tokens</title>
+<main style="max-width:48rem;margin:2rem auto;font:16px system-ui;padding:0 1rem">
+<p>No tokens are left for today. Your message was not posted.</p>
+<form method="post" action="%s"><textarea name="body" rows="4" style="width:100%%">%s</textarea>
+<p><button type="submit">try again</button></p></form>
+<p><a href="%s/">back to the world</a></p></main>`,
+			html.EscapeString(action), html.EscapeString(body),
+			html.EscapeString(h.basePath()))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok": false, "reason": "budget", "error": "no tokens left today",
+	})
 }

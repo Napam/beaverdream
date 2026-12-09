@@ -1,0 +1,114 @@
+package pages
+
+// AppAccount edits the display name and mints script tokens.
+templ AppAccount(view AppView) {
+	@userShell("account · beaverdream", accountBody(view))
+}
+
+templ accountBody(view AppView) {
+	<div class="flex min-h-dvh flex-col">
+		@appHeader(view, "account")
+		<main class="mx-auto w-full max-w-2xl px-4 pb-16 sm:px-6">
+			<div class="pt-10 sm:pt-14">
+				<h1 class="text-3xl font-semibold tracking-tight">account</h1>
+				<p class={ appUserMuted + " mt-2" }>signed in as { view.Name }.</p>
+			</div>
+			if view.NewAPIToken != "" {
+				<div class="mt-6">
+					@adminFlash("api token · shown once", view.NewAPIToken, "")
+				</div>
+			}
+			if view.Notice != "" {
+				<div id="password-notice" class="mt-6 scroll-mt-24">@userNotice(view.Notice)</div>
+			}
+			<div class="mt-8 flex flex-col gap-4">
+				<section class={ appUserCard + " p-5" }>
+					<div class="flex items-center gap-3">
+						<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f3ddc4] text-sm font-semibold text-[#8a4a1c] dark:bg-[#33251a] dark:text-[#f0c9a4]">{ avatarInitial(view.Name) }</span>
+						<p class={ appUserLabel }>profile</p>
+					</div>
+					<form method="post" action="/account/name" class="mt-4 flex flex-col gap-3">
+						@csrfInput(view.CSRF)
+						<div>
+							<label class={ appUserField } for="display_name">display name</label>
+							<input id="display_name" name="display_name" value={ view.Name } class={ appUserInput + " mt-1" }/>
+						</div>
+						<div>
+							<button type="submit" class={ appUserButton }>save name</button>
+						</div>
+					</form>
+				</section>
+				@passwordCard(view)
+				<section class={ appUserCard + " p-5" }>
+					<p class={ appUserLabel }>sessions</p>
+					<p class={ appUserMuted + " mt-1" }>sign out ends this browser. sign out everywhere closes every browser.</p>
+					<div class="mt-4 flex flex-wrap items-center gap-2">
+						<form method="post" action="/logout">
+							@csrfInput(view.CSRF)
+							<button type="submit" class={ appUserQuiet }>sign out</button>
+						</form>
+						<form method="post" action="/account/logout-all">
+							@csrfInput(view.CSRF)
+							<button type="submit" class={ appUserWarn }>sign out everywhere</button>
+						</form>
+					</div>
+				</section>
+				if view.Admin {
+					<section class={ appUserCard + " p-5" }>
+						<p class={ appUserLabel }>api token</p>
+						<p class={ appUserMuted + " mt-1" }>a script token is shown once. send it as an Authorization: Bearer header on the app port.</p>
+						<form method="post" action="/account/tokens" class="mt-4">
+							@csrfInput(view.CSRF)
+							<button type="submit" class={ appUserButton }>create a token</button>
+						</form>
+						<form method="post" action="/account/tokens/revoke" class="mt-5 flex flex-col gap-2 border-t border-[#eadbc8] pt-4 dark:border-[#2e241c]">
+							@csrfInput(view.CSRF)
+							<label class={ appUserField } for="token">revoke a token</label>
+							<input id="token" name="token" placeholder="paste the token" class={ appUserInput }/>
+							<div>
+								<button type="submit" class={ appUserQuiet }>revoke</button>
+							</div>
+						</form>
+					</section>
+				}
+			</div>
+		</main>
+	</div>
+}
+
+templ passwordCard(view AppView) {
+	<section id="password" class={ appUserCard + " scroll-mt-24 p-5" }>
+		<h2 class={ appUserLabel }>password</h2>
+		if view.PasswordEditable {
+			<p class={ appUserMuted + " mt-1" }>this signs you out on every other browser and device. worlds open in this browser stop updating; go back to the <a href="/" class="underline">lobby</a> and press enter.</p>
+			if view.Admin {
+				<p class={ appUserMuted + " mt-1" }>it also revokes your api tokens.</p>
+			}
+			<form method="post" action="/account/password#password" class="mt-4 flex flex-col gap-3">
+				@csrfInput(view.CSRF)
+				<input type="text" hidden name="username" autocomplete="username" value={ view.Username }/>
+				<div>
+					<label class={ appUserField } for="current_password">current password</label>
+					<input id="current_password" name="current_password" type="password" autocomplete="current-password" required class={ appUserInput + " mt-1" }/>
+				</div>
+				<div>
+					<label class={ appUserField } for="new_password">new password</label>
+					<input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="password-help" class={ appUserInput + " mt-1" }/>
+					<p id="password-help" class={ appUserMuted + " mt-1 text-xs" }>at least 8 characters.</p>
+				</div>
+				<div>
+					<label class={ appUserField } for="confirm_password">confirm new password</label>
+					<input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required class={ appUserInput + " mt-1" }/>
+				</div>
+				if view.PasswordError != "" {
+					<p role="alert" class="text-sm text-red-600 dark:text-red-400">{ view.PasswordError }</p>
+				}
+				<div><button type="submit" class={ appUserButton }>change password</button></div>
+			</form>
+		} else if view.PasswordSystemAdmin {
+			<p class={ appUserMuted + " mt-1" }>the system admin password comes from <span class="font-mono">ADMIN_PASSWORD</span>. change it there and restart the server.</p>
+		} else {
+			<p class={ appUserMuted + " mt-1" }>{ view.PasswordNote }</p>
+		}
+	</section>
+}

@@ -30,7 +30,7 @@ func newSecureApp(t *testing.T, in *instance) *handlers.App {
 		in.reg,
 		in.worlds,
 		func() *webmaster.ChangesetRunner {
-			return webmaster.New(openAIForReview(in), "mock-model", 3, "")
+			return webmaster.New(mockOpenAI(in), "mock-model", 3, "")
 		},
 		handlers.AppConfig{Config: handlers.Config{
 			SecureCookies:  true,
@@ -576,7 +576,7 @@ func TestInviteRefusalLogOmitsTheCode(t *testing.T) {
 				in.reg,
 				in.worlds,
 				func() *webmaster.ChangesetRunner {
-					return webmaster.New(openAIForReview(in), "mock-model", 3, "")
+					return webmaster.New(mockOpenAI(in), "mock-model", 3, "")
 				},
 				handlers.AppConfig{Config: handlers.Config{
 					AppURL:        in.appURL,

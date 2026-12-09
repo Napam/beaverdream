@@ -216,9 +216,8 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 		openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
 			Name: "say",
 			Description: openai.String(
-				"Post a quick message in the room right now, before the turn ends, " +
-					"signed Naps. Use it to answer a request before you work on it. " +
-					"Once per turn.",
+				"Post a short message in the room right now, signed Naps. " +
+					"Use it once, before you start work; your final answer goes in done's reply.",
 			),
 			Parameters: shared.FunctionParameters{
 				"type": "object",

@@ -438,9 +438,9 @@ func TestDoneKeepsTheFirstReply(t *testing.T) {
 	}
 }
 
-// say posts once per turn, trimmed and capped. An empty say or a failed post
-// is rejected, and a failed post leaves room for another try.
-func TestSayPostsOncePerTurn(t *testing.T) {
+// say posts every time it is called, trimmed and capped. An empty say or a
+// failed post is rejected, and neither stops a later say from posting.
+func TestSayPostsEveryTime(t *testing.T) {
 	ed := newEditor(Site{})
 	var said []string
 	fail := true
@@ -465,13 +465,21 @@ func TestSayPostsOncePerTurn(t *testing.T) {
 	if got := say(" " + strings.Repeat("x", MaxSayLen+20)); strings.HasPrefix(got, "rejected:") {
 		t.Fatalf("say = %q", got)
 	}
-	if got := say("again"); !strings.HasPrefix(got, "rejected:") {
-		t.Fatalf("second say = %q", got)
+	if got := say("again"); strings.HasPrefix(got, "rejected:") {
+		t.Fatalf("second say = %q, want it posted too", got)
 	}
-	if len(said) != 1 || len([]rune(said[0])) != MaxSayLen {
-		t.Fatalf("said = %q, want one line cut to %d runes", said, MaxSayLen)
+	if got := say("and again"); strings.HasPrefix(got, "rejected:") {
+		t.Fatalf("third say = %q, want it posted too", got)
 	}
-	if ed.rejected != 3 || ed.done {
+	if len(said) != 3 || len([]rune(said[0])) != MaxSayLen || said[1] != "again" ||
+		said[2] != "and again" {
+		t.Fatalf(
+			"said = %q, want the long line cut to %d runes, then both short ones whole",
+			said,
+			MaxSayLen,
+		)
+	}
+	if ed.rejected != 2 || ed.done {
 		t.Fatalf("rejected = %d, done = %v", ed.rejected, ed.done)
 	}
 }

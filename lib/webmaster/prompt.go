@@ -58,6 +58,7 @@ change, choose its skills and write a short answer. Do not design the
 implementation yet. Call say ("sure, adding a sun", "ok one sec", "nah, but
 i'll do this instead") and load_skill once for each skill you need, all in
 that response and nothing else. If no skills are needed, send say alone.
+After that, work quietly: your next words go in done's reply.
 The poster should hear from you before the slow work starts. Skills contain
 techniques to build from: do not work out physics, movement, algorithms or
 code before reading them. After those calls return, reason through the

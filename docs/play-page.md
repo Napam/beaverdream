@@ -1,0 +1,324 @@
+# The play page
+
+What the browser gets: the document shell, posts, the live stream, the
+progress popup, shared state, visitor counters, the journal, browser saves and
+the error beacon. The document is built in `lib/webmaster/site.go`; see
+[architecture.md](architecture.md) for the rest of the file map.
+
+## The document
+
+- There is no sandbox. `webmaster.SiteDoc` is the document: the model's HTML,
+  CSS and JavaScript run as the page. Do not reintroduce an iframe or strip
+  scripts; sabotage is the point. Post bodies stay escaped.
+- The only fixed markup is the document shell, the import map that gives
+  `three` and `three/addons` to three.js 0.187 and `zzfx` to ZzFX 1.4.0
+  (vendored in `web/vendor`, so pages need no CDN), Datastar and the live
+  stream mount, the live script, the `bd-posts` container, the `bd-state` JSON
+  tag, the small account link, and the busy spinner.
+- The spinner is inline-styled and patched by the stream while a rewrite is
+  queued or running, so a model stylesheet cannot move or hide it.
+- `BaseCSS` styles only code-owned markup (posts, the account link) and the
+  color variables; the seed's layout lives in the seed's own stylesheet.
+- The server replaces `{{name}}` in the model's html with the escaped display
+  name, and puts the same name on `<html data-name="...">` so model scripts can
+  personalize in the browser.
+- The post form is model markup: the system prompt gives it the exact method,
+  action and field names. Do not reintroduce a code-owned composer; a broken
+  form is a valid outcome.
+- Everyone sees the same page. Personalization happens in the browser: the
+  server fills `{{name}}` and `<html data-name>` from the play session's
+  identity, and the prompt tells the model to branch on
+  `document.documentElement.dataset.name` in a script. The page is one shared
+  document; only holdings, `$mine` and journal rows are per identity.
+
+### The seed page
+
+The seed page reads like a plain light page with a post form. Do not mention
+rewriting, AI, or the gimmick in its header, form or footer; the first post is
+the reveal. Keep the seed in the world's `000001_init.sql` and the form example
+in the system prompt in sync.
+
+## Posts
+
+- Posts stay server markup; the model places them, it does not render them.
+  Each `article.post` carries escaped `data-id`, `data-kind`,
+  `data-author-id` and `data-when` for page scripts. `data-author-id` holds the
+  identity id; `data-author` is emitted beside it for one release, so a page
+  cached before the rename keeps working, then it goes.
+- A reply gets `data-kind="reply"` and the class `post-webmaster` from its
+  kind, never from its author name, since a visitor may call themselves
+  webmaster.
+- The prompt tells the model to position the articles inside `#bd-posts` (it
+  has `display:contents`), never move them out or rebuild them, and never put
+  visitor text through `innerHTML`.
+- Do not add a parallel post data API: it would be a second source of truth
+  and its copies would repeat the `#pN` ids.
+
+## The live stream
+
+- The read side is one Datastar stream per open page,
+  `GET /worlds/{slug}/live`. Commands (`POST /worlds/{slug}/posts`,
+  `/worlds/{slug}/state/{key}`, `/worlds/{slug}/journal/{key}`, every admin
+  action, the worker) write the world file and then publish a topic.
+- Topics are a bitmask: posts, site, busy, state, journal, and turns for the
+  admin panel. Every stream re-reads the parts its page is missing and pushes
+  them; a subscriber coalesces a burst into one sync, so the hub never blocks
+  and never drops.
+- The page holds its cursor as the `_bd` signal (`version`, `post`, `journal`)
+  and the stream patches it as it pushes, so a reconnect resumes from what the
+  page already shows and gets nothing twice.
+- New posts are patched into `#bd-posts`: a prepend, or an inner replace when
+  the page is more than one batch behind or a reset rewound the ids. A new
+  post never reloads the page. The client drops a post id the page already
+  shows, so a reconnect cannot double a prepend. `bdLive.posts` emits
+  `beaverdream:post` with `mode` (`prepend` or `replace`) and the patched
+  `ids`, so a script that places posts knows which ones to place.
+- A stylesheet-only change patches `<style id="bd-css">` and calls
+  `bdLive.css`; anything else calls `bdLive.reload`, which waits until the
+  visitor stops typing or pressing keys (a 1.5 s quiet window, capped at 15 s
+  from the first wait), then saves the draft and reading position first.
+- Shared state arrives as the `$shared` signal, journal rows through
+  `bd._rows`, the spinner through `#bd-busy`, and the cursor is patched last.
+  A markup reload leaves the version cursor old until the page navigates, so a
+  stream that dies during the typing wait asks for the reload again.
+- A cursor version of 0 adopts the current version instead of reloading, or a
+  page that connected without one would reload forever.
+- A stream without a name answers 204, which tells Datastar to stop retrying.
+  Datastar commands answer 204 and never a redirect, because Datastar follows
+  a redirect and would patch the page into the document. A plain form post
+  still gets 303.
+- `/version` stays as a plain JSON read for tools and tests; nothing polls it.
+
+## Progress popup
+
+- Progress never rides the live stream. The popup is code-owned in `site.go`
+  (markup in `progress_popup.go`): a button that is always visible (the
+  spinner turns in it while a rewrite runs, a checkmark when idle, a muted
+  cross after a failed turn), one dark look whatever the color scheme, and a
+  panel with the running turn's rounds and the last few finished turns.
+- Model CSS must not be able to hide or move the spinner, the button or the
+  panel: their colors and pointer events are inline literals, not custom
+  properties a page can set.
+- Opening is the only way a page learns anything about a turn: a closed popup
+  means no request, no subscription and no ticker, and the open stream sends
+  only its own flag.
+- An open popup stays open until the player closes it (button, Escape, outside
+  click): a finished turn, a reload or form post (the flag is kept in the
+  tab's sessionStorage and reopens the panel at load) and a button patch never
+  close it.
+
+### What the popup may show
+
+A coarse phase, the poster names, the queue size, the `say` text and the
+`done` reply, the tail of the live round's reasoning (in-memory draft only,
+never from a finished round), and, when a finished non-admin turn is opened,
+its stored error else the `said` line of a changed or kept turn. Links and
+key-like tokens are replaced (the live reasoning gets the same), whitespace
+collapsed and the length capped.
+
+Never notes, page source, tool arguments, results or waiting instruction text.
+An admin viewer's panel also links the world's admin page; nobody else's does.
+An admin turn shows its phase only: no names, reasoning or reason, and its row
+cannot open. A stop shows its label only.
+
+### Retry from the popup
+
+After a failed post turn the popup offers Retry. It requeues the failed turn's
+stored trigger posts through the same path as the admin retry, so the worker,
+`MODEL_CONCURRENCY` and the daily budget apply.
+
+- It acts only when the newest finished turn failed and nothing runs or waits,
+  checked in the same lock as the queueing (a second click gets 409).
+- It refuses a click for an older failure than the button was drawn for (that
+  check is in the same lock too).
+- It counts an admin retry as work from the moment it waits for the changeset
+  lock.
+- It refuses a failed admin instruction with 403.
+- It checks the budget of the turn's posters, who are the ones charged, and
+  never posts to the room.
+
+## Shared state
+
+Shared state is model-declared and server-applied. Only keys in the current
+version's `state_schema` are writable, values pass through `CleanStateValue`,
+and the ops are fixed (counter, list, choice). Writes are serialized and
+cooled down per identity and key (the play session's identity, never a fresh
+id). Do not let visitors create keys or store raw HTML. Reset and heal clear
+the shared values; restores keep them and take the old schema.
+
+## Visitor counters and recipes
+
+- A counter with `scope: "visitor"` is a whole-number count each visitor owns,
+  and a `recipe` entry in the same schema map trades visitor counts. Keys and
+  recipes share `maxStateKeys`.
+- `SetState` branches on the current schema: a global key takes its op, a
+  visitor counter takes `add=N` or `spend=N` and never the global +1, and a
+  recipe trades.
+- A visitor op runs in one transaction under `stateMu`: costs must be held,
+  gains stay under `max` and the rolling-hour `per_hour`, and any miss rolls
+  back everything and stores nothing. A visitor op without a play session is
+  refused.
+- Refusals carry a reason (`short`, `full`, `cap`, `slow`, `gone`, `bad`) and
+  keep their real status; Datastar only patches a 200, so success is 204 to
+  Datastar and JSON to a fetch.
+- Cheating is accepted: the server keeps counts valid, not honest, and the
+  prompt says so, because the page decides what earns.
+- Holdings and one op go up to 1e12 (`MaxVisitorHolding`, `MaxVisitorAmount`,
+  `MaxVisitorPerHour`). An omitted `per_hour` means no hour cap.
+
+### Earn
+
+- A visitor counter takes `earn`: producer counters to whole units per second
+  for each unit held (up to 8 producers, rate 1 to 1e9), and `earn_hours`, the
+  window of income an absent visitor is credited (default 8, at most 24).
+- Income is integrated from the declared rates and
+  `state_holdings.settled_at`, and capped by the key's `max`. Every visitor op
+  settles first, inside its transaction, so buying a producer pays the old
+  rate up to that moment and the new rate only after it. A key with no row
+  gets a zero-amount row at the first op, so a producer bought in that op
+  earns from its purchase.
+- Settled income is logged as a `state_ops` row with op `earn`, which
+  `per_hour` ignores, so passive income never counts against the hour cap.
+- Reads (`$mine`, `$tops`, the admin data page) compute the effective amount
+  from the same formula and never write. Earn top lists are cached for one
+  second.
+
+### Growth and trades
+
+- A recipe takes `growth` (1.0 to 2.0): the price of each unit is
+  `ceil(base * growth^held)`, clamped to the holding limit, where `held` is the
+  visitor's holding of the recipe's one gain key (`RecipePrice`,
+  `RecipeTotal`). A recipe with `growth` must gain exactly 1 of that key, so
+  unit i of a trade costs the price at `held + i`.
+- That key cannot have `earn`: the page's live count moves with income between
+  pushes while the server prices from the settled holding, so the schema is
+  rejected.
+- `POST /worlds/{slug}/state/{recipe}?n=1..100` runs the trade n times, all or
+  nothing.
+- The schema is rejected when a recipe's base cost is above a key's `max`, or
+  above its `per_hour` when that key has no `earn`, because nobody could ever
+  afford it.
+- Each page also gets `$mineAt` (server unix ms when `$mine` was computed) and
+  `$rates` (units per second of each earn key), pushed with `$mine`, so the
+  page can show a count that moves between pushes.
+
+### Holdings
+
+- Holdings belong to the key's name, not to a schema. They survive every
+  rewrite, heal and restore; a schema that omits a key hides it, and declaring
+  the name again as a visitor counter brings it back. The current schema
+  always wins, so a hidden name reused as a shared counter is just that.
+- Only reset and the admin's clear key delete holdings, and a clear is a
+  `state` event turn.
+- Visitor counters stay out of `$shared`, `bd-state` and
+  `GET /worlds/{slug}/state`. Each page gets its own `$mine` and everyone's
+  `$tops` (top 10, `id` = `publicVisitor`, the page's `bd.visitor`, the
+  identity id), seeded on the first render and pushed by its stream, which
+  reads the play session's identity without drawing a cookie.
+- Only the stream writes `$mine` and `$tops`: an op's answer can be older than
+  a push from another tab. A push sends `null` for a key the schema dropped,
+  since Datastar merges patches, and a new version pushes the state signals
+  too. The top lists are cached per holdings write, so a burst of ops runs the
+  query once, not once per stream.
+
+### `bd.state`
+
+- `bd.state` in the code-owned runtime keeps a FIFO queue with one request in
+  flight, spaced 260 ms apart per key, just above the server's 250 ms
+  cooldown, so a burst of clicks does not turn into `slow` refusals.
+- Waiting `add`s to one key merge into one request (nothing that touches the
+  key may stand between them), and `add(n)` with n below 1 resolves ok with no
+  request.
+- Each call resolves `{ok, mine}` or `{ok: false, reason}`, aborts after 10 s
+  as `slow`, and never sends a refusal to the error beacon.
+- `bd.state.live(key)` is the last pushed count plus the income since
+  `$mineAt`, on the server's clock; `price(recipe, n)` is the cost of n trades
+  from live holdings, the same sum as `RecipeTotal`, and `trade(recipe, n)`
+  sends `?n=`. The config carries the `recipes` so the runtime can price them.
+
+## Journal
+
+- The journal is the model's one flexible store and the server never reads a
+  payload. Rows are append-only, grouped by a model-declared key, and carry
+  the browser's opaque visitor id plus the match and rules numbers.
+- A `latest` key replaces the visitor's earlier row of the same match inside
+  the append's transaction, so each visitor keeps one row there.
+- Only keys in the current version's `journal_schema` are writable; visitors
+  cannot create keys. Every declared key must be opened by a
+  `bd.journal("key")` call in the page (the bare word in prose does not
+  count), and a `done` whose page drops one is deferred, because its rows
+  would be unreachable.
+- A rules number belongs to the reducer that wrote rows under it: the page
+  holds the rules its code was written for and sends them with every append,
+  the server refuses a mismatch with 409, and a mismatch anywhere reloads the
+  page, never just the feed. A rules bump in `set_journal_schema` skips past
+  every number stored rows carry, declared key or not.
+- A feed reads its rows once, and retries a failed first read once. The
+  runtime starts that read at load and `start()` uses it, then the stream
+  pushes every new row after that, so nothing polls.
+- The feed keeps the same newest `max` rows the server trims to, so a reloaded
+  tab and a long-open tab fold the same history, and it folds a burst once per
+  frame. A hidden tab renders on a timer, because it parks animation frames.
+- The client runtime is code-owned: it owns the append, the fold, the row
+  window, the match and rules handling and the error reports. The model writes
+  `reduce`, `render`, its send cadence and when to offer the next match, so
+  those are the parts a bad page can get wrong.
+- The motion example restores the visitor from their own newest row on the
+  first render and sends nothing before that, because a reload restarts the
+  page script at the spawn point.
+- The log is public, so the reducer, not the server, rejects illegal rows.
+
+### Clearing a key
+
+Clearing a key (`POST /admin/worlds/{slug}/journal/{key}/clear`) deletes its
+rows and records a `journal` event turn in one transaction, under `stateMu`
+like an append, never `mu`, and it never calls the model. The key falls back
+to match 1; rules belong to the schema and do not change, and the id sequence
+is left alone so cursors stay monotonic. A clear bumps `journalClears`, and
+each stream that has seen fewer sends `bd._resync()`, because a clear can leave
+the newest row id where it was. The client reads the feed again on a pushed
+row from an older match it has not read, which covers a stream that was down.
+
+## Browser saves
+
+- `bd.save(name, value)` and `bd.load(name, fallback)` in the code-owned
+  runtime are the browser store: JSON under `bd:<world-id>:save:` in
+  localStorage, at most `maxSaveLen` characters a name.
+- A save lands in memory at once and reaches storage on a 500 ms timer and on
+  `pagehide` or a hidden tab, so a page can save every frame.
+- They never throw: storage that throws keeps the memory copy, a stored value
+  that does not parse loads as the fallback, and a value that is not JSON or
+  is too long is refused and reported once per name.
+- The prompt has the model save what a reload would lose (position, camera,
+  picks, settings) and restore it, unasked; it forbids touching localStorage
+  directly. The motion example restores from the viewer's newest row, then the
+  save, then the spawn, because the feed keeps only seconds of motion.
+- Save names are namespaced by the world id, not the slug, so a reused slug
+  does not load a deleted world's saves. Saves outlive world reset; pages
+  check what they load.
+
+## Error beacon
+
+A browser error is a turn, not a console line. `/worlds/{slug}/errors` records
+one `alert` turn per message per stretch, labelled as visitor-reported, and
+never triggers a turn, or a script that throws again would loop forever. The
+beacon carries the page's version; an error from a page that is no longer
+current is dropped. Refusals the page did not cause (closed match, 409, 429,
+401) resolve `append` with null and never reach the beacon.
+
+## Admin data page
+
+The admin data page (`/admin/worlds/{slug}/journal`, labelled "data") shows the
+shared state first, then every visitor counter, declared or hidden, with its
+holders and the picked visitor's state ops, then lists every declared journal
+key and any undeclared key that still has rows, with stats from one aggregate
+query, and browses one key's rows newest first. Payloads are shown as text
+only.
+
+The selection (`key`, `match`, `visitor`, `before`) is in the URL, and the
+page's stream renders the same selection, so a patch never resets what the
+admin picked. The stream waits a second after each patch, because every append
+publishes and the stats scan every key.
+
+The site tab holds only versions and the reset; the overview shows the room
+summary and the latest notes.

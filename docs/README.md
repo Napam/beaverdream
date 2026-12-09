@@ -12,8 +12,19 @@ Start with the [README](../README.md). These pages go deeper.
 - [Real models](real-models.md): OpenAI-compatible endpoints, reasoning effort
   and the cost.
 - [Docker](docker.md): build and run the production image.
-- [Development](development.md): the `task` commands, tests, the git hook and the
-  code layout.
+- [Development](development.md): the `task` commands, tests, logs, the mock
+  model and the git hook.
+
+## Internals
+
+- [Architecture](architecture.md): the code map, where to find things, storage,
+  migrations, the world lifecycle and the frontend stack.
+- [The model loop](model-loop.md): turns, the prompt, edits, streaming,
+  compaction, skills, the queue, retries and the daily budget.
+- [The play page](play-page.md): the document, posts, the live stream, the
+  progress popup, state, visitor counters, the journal and browser saves.
+- [Auth](auth.md): identities, sessions, the play handoff, the admin identity,
+  CSRF, API tokens and invite redemption.
 
 ## Analysis
 

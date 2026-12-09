@@ -44,6 +44,24 @@ stderr through the pipe too:
 
 `hl -l warn` shows only warnings and errors. `hl --help` lists the other flags.
 
+### Changeset logs
+
+- Each changeset round logs `Changeset round finished` with its time, time to
+  the first token, prompt, cached and completion tokens, the size of the reply
+  and the reasoning, its `finish_reason`, the tools it called, how many were
+  rejected, one clipped `outcome` line per call, and the `done_deferred` reason
+  when a done was pushed back. The same stats are stored on each assistant
+  message in `turns.messages`.
+- `Changeset finished` sums the changeset: rounds, the done round, whether done
+  was called at all, a done-only last round, rejections, truncated rounds, the
+  cached ratio, the summary, notes, log and page sizes in runes, compaction
+  time, and for posts the queue wait and the time from post to version.
+- A changeset that runs out of rounds without done logs
+  `Changeset ended without done` with the round budget, the reason and the
+  last round's outcomes. The reason names what actually stopped the loop: the
+  output cap, a round with no tool call, an empty choice list, or the round
+  budget.
+
 ## Tests
 
 `go test ./...` runs the Go tests. They use `lib/mockllm` in place of a real
@@ -53,10 +71,12 @@ There is no `task test` target.
 
 ### Model prompts and examples
 
-`lib/webmaster/changeset.go` holds the static system prompt, tool descriptions
-and per-turn prompt builders. Tool descriptions explain arguments; the system
-prompt explains when to use them. `summarize.go` holds the compaction prompt.
-Skill descriptions and executable references live in `lib/webmaster/skills/`.
+`lib/webmaster/prompt.go` holds the static system prompt, `tool_schema.go` the
+tool descriptions, and `user_prompt.go` the per-turn prompt builders. Tool
+descriptions explain arguments; the system prompt explains when to use them.
+`summarize.go` holds the compaction prompt. Skill descriptions and executable
+references live in `lib/webmaster/skills/`. How the prompt is ordered and why
+is in [model-loop.md](model-loop.md#the-prompt).
 
 Keep the opening acknowledgment and skill loads ahead of implementation
 planning. Keep contextual hints after the new posts so they do not shift the
@@ -75,30 +95,42 @@ behavioral tests with the examples, then run `task check.go` and
 
 ## Mock model
 
-`task dev.mock-llm` answers with canned replies. Keywords in the prompt pick
-the reply:
+`task dev.mock-llm` answers with canned replies on `localhost:6701`, model id
+`mock-model`. Keywords in the prompt pick the reply:
 
 - `matrix`, `pink` or `cute`, `brutalist` or `concrete`, and `chaos`,
   `sabotage` or `prank`: themes. The last group writes a script that sabotages
   the page.
 - `mocknoop`: leaves the site alone.
 - `mockfail`: answers with HTTP 500.
-- `mockedit`, `mockpatch`, `mockbadedit`: a small edit, a patch to the default
-  theme's accent, and an edit that misses. The last one shows the retry.
+- `mockedit`, `mockpatch`, `mockbadedit`: `mockedit` appends one CSS rule,
+  `mockpatch` replaces the default theme's accent, and `mockbadedit` sends an
+  edit that misses, so the `done` next to it is deferred. Each sends the edit
+  and `done` in one response.
 - `mockprose`: replies in words with no tool call.
 - `mockgame`: ships a small game script.
-- `mockwallet`: declares visitor counters and a recipe, and ships a purse page.
-- `mockreply` and `mocksay`: reply in the room, with or without a line first.
+- `mockskill`: loads the controls skill in its first round.
+- `mockwallet`: declares two visitor counters and a recipe, and ships a purse
+  page that earns, trades and lists the top holders.
+- `mockreply`: keeps the page and posts a reply in the room.
+- `mocksay`: says a line first, then appends a CSS rule and replies again.
 
-The mock takes a `-delay` flag (default `15ms`) that pauses before each streamed
-chunk. Run it with `go run ./cmd/mockllm -addr localhost:6701 -delay 0` to skip
-the pause.
+A streamed request gets the same reply cut into small chunks with a short line
+of reasoning first (`mockllm.Streamed`; test fakes that write a whole
+completion wrap themselves in it). The mock takes a `-delay` flag (default
+`15ms`) that pauses before each streamed chunk, so a turn is slow enough to
+watch; tests use no pause. Run it with
+`go run ./cmd/mockllm -addr localhost:6701 -delay 0` to skip the pause.
+
+The mock reports rough usage, four request bytes per prompt token with the
+system message counted as cached, so the admin charts have numbers.
 
 ## Layout
 
-The file map lives in one place: the "Shape of the app" section of
-[AGENTS.md](../AGENTS.md#shape-of-the-app), with a "Where to find" table for
-the common questions. The top level:
+The file map lives in one place: the code map in
+[architecture.md](architecture.md#code-map), with a
+[where to find](architecture.md#where-to-find) table for the common
+questions. The top level:
 
 - `cmd/serve`: the server and its HTTP handlers. `cmd/mockllm`: the fake model.
 - `lib/`: the registry, the world files, the model loop and play page

@@ -1,0 +1,289 @@
+# The model loop
+
+How a changeset turn runs: reservation, the prompt, tools, streaming, the
+room log, compaction, retries and the queue. The code is in `lib/webmaster`
+(the loop and prompt) and `cmd/serve/handlers` (the run path, queue and
+budget); see [architecture.md](architecture.md) for the file map.
+
+## Turn lifecycle
+
+- The changeset turn is reserved before its prompt is built, with
+  `status = 'running'`. That id separates what the turn saw from posts that
+  arrived while it ran: those get higher ids and appear after it in the next
+  log.
+- When the turn finishes, the version (if any) and the finished turn are
+  written in one transaction.
+- A crash leaves a running turn; `New` marks it as an error so it is never read
+  back. While it runs, the prompt and each finished round are saved to its
+  `messages`, and failing a turn keeps them, so the admin sees what a crashed
+  turn read and did. A failed turn with no saved prompt shows the posts it
+  answered, read back from `turns` the way a retry reads them.
+- Keeping the page is a real turn. `done` with no edits writes no version and
+  records `status = 'kept'`; no `done` at all records `silent`. Do not reject
+  a no-op: the plain-world rule lives in the prompt, not in code.
+- A model error leaves the current version alone. `Changed` is forced false
+  and no version row is written, but the turn is still recorded with its
+  error.
+- Out-of-band changes are turns, not silent edits. Heal, undo and restore each
+  record an event turn in the same transaction as the version they carry. The
+  webmaster's notes survive heal and failed turns; reset deletes them with the
+  room.
+- Stop turn cancels the running turn with the cause `errAdminStop`. It names
+  the turn id, so a late click cannot stop the next turn, and it never takes
+  `h.mu`. The turn is stored as an error labeled "stopped by admin".
+
+## Talking in the room
+
+- The webmaster answers in the room through `done`'s optional `reply`
+  (`MaxReplyLen`). `reason` stays the short log line, stored as `said`;
+  players can read it in the progress popup once the turn is finished (not a
+  silent turn's, which is raw prose). Naps is the model's name; webmaster
+  stays the role.
+- A turn that did not fail and has a reply inserts one `kind = 'reply'`,
+  author `Naps` row as the last write of its finish transaction, so the reply
+  takes the newest id and the stream's post cursor cannot have passed it, then
+  publishes `topicPosts`. Old replies keep author `webmaster` and render fine,
+  because the page tells a reply by its kind, not its author.
+- A `silent` turn posts the reply of a deferred `done`; error and stopped
+  turns post nothing. A later `done` without a reply keeps the one already
+  given, so a deferred `done` does not lose it.
+- `SummaryStats` counts a reply whole, as the log shows it. A reply is never a
+  trigger: `ListPostsForTurn` reads `kind = 'post'` only.
+- `say(text)` lets the webmaster speak before the work: it inserts a `reply`
+  row at once through `ChangesetRunner.OnSay`, while the turn runs under
+  `h.mu`, and publishes `topicPosts`, the same path as a visitor post. There is
+  no once-per-turn limit in code. The prompt and tool description steer to one
+  quick say up front (sent alone, with any skill loads, before the edit round),
+  quiet while working, and the final word through `done`. Each say is capped at
+  `MaxSayLen`. A say stays posted even if the turn later fails.
+
+## The room log
+
+The room log is words and field names only: `#id author: body`, one line per
+changeset turn with its `said` and `changes`, one `#id you replied: "..."` line
+per reply, kept whole, and one line per server event. Never put markup, notes,
+tool calls or a render in it. The current page is already in the prompt, and
+replaying historical tool calls would change the world again. The trigger
+posts are skipped in the log because NEW POST shows them whole.
+
+## Compaction
+
+- Compaction is one-way. When the whole prompt reaches the configured budget,
+  or a 10k-turn backstop, the server replaces the uncompacted history with one
+  summary message and starts a fresh log after that point.
+- The budget is 500k tokens by default. The first decision takes the prompt
+  tokens the provider reported for the finished turn's first round, and later
+  chunks are measured with the ratio that count implies; four runes per token
+  when no usage came back.
+- The thresholds are `Config.CompactAfterTokens` and
+  `Config.CompactAfterTurns`; tests set them low. The token budget is also an
+  admin setting (`compact_after_tokens`, settings tab) that overrides the
+  Config and env default and is read once per turn, so it applies from the
+  next turn. The page cap and room log budget are derived from it by
+  `webmaster.LimitsFor`, never set.
+- The summary chains from the previous one, so old detail fades by design.
+  Never summarize a running or failed turn, never put markup in the summary,
+  and never let a failed summary block the changeset: the same turns are
+  retried next time.
+- Compaction runs after the finish transaction, still under `h.mu`, on turns
+  before the finished one and before any queued post; the finished turn stays
+  in the next log. The log query reads at least `CompactAfterTurns` turns, so
+  its start never slides before compaction.
+
+## Turn settings
+
+Rounds per turn, max output tokens and reasoning effort are admin settings on
+the same tab as the token budget, read once per turn with it. A stored
+provider-default effort wins over a nonempty env value. Each field has an
+Override env toggle: off uses the env value and clears its row on save, and
+only the env value applies while it is off. See
+[configuration.md](configuration.md) for the env variables.
+
+## The prompt
+
+- The user prompt is ordered for the prompt cache: compacted history, then the
+  page, then the notes, then the room log, then the new post. The page is the
+  big stable block and the log changes every turn, so the page goes first.
+- A page that already moves something with keys gets a short hint after the
+  new post, so it never shifts the cached prefix. The hint reminds the model
+  to load relevant skills before planning; the tool catalog describes them.
+- A page with a journal schema gets a second hint after that one: keep what
+  the other visitors see of a player in step with every change, through one
+  renderer for both.
+- A version that has played gets a play report after the hints, last in the
+  prompt: loads, visitors, journal and state counts, and script errors, for the
+  version the page is running. It never moves the cached prefix through the
+  new post. Each earn counter gets one economy line: holders, the top and
+  median rate per second, and for each recipe that costs it (four at most) the
+  time to afford it at those rates, how many were bought, and flags: nobody has
+  bought it, the median holder cannot reach it within the income window, and
+  the page adds more than 6 a minute on the key, which means it ticks a timer
+  on top of the passive income and earns twice. The report is capped at ten
+  lines and the economy lines are the last the cap drops.
+- The system prompt is one string, stable until an admin changes the budget
+  (it states the page cap), and includes `BaseCSS` and a sample post rendered
+  by `RenderPosts`.
+
+## Page edits
+
+- A version is two model fields: `css` and `html` (everything inside body).
+  Enforce only what keeps the site working as an ever-changing page: the
+  `{{posts}}` placeholder, the form contract in the prompt, the size caps and
+  the code-owned shell. Do not add regions, required elements or layout rules.
+- The model changes the page with `edit` (replace one exact, unique piece of
+  the stylesheet or the html, or append when `old` is empty) and `set_site`
+  (whole fields, for a restyle or a different kind of page). Output tokens are
+  the latency, so the prompt steers small changes to `edit`.
+- An edit result goes through the same `cleanCSS` / `cleanHTML` as a whole
+  write, and a rejected edit leaves the field alone. `set_site` cleans every
+  field before it assigns any, and a write that changes nothing is "ok (no
+  change)".
+- Matching for `old` tries exact text, then loose whitespace between words,
+  then loose whitespace around `{}:;,>`, and stops at the first step that
+  finds anything.
+- The html must keep the literal `{{posts}}` placeholder exactly once; the
+  server substitutes the escaped post list. `cleanHTML` rejects html without
+  it or with a second copy, for `set_site` and `edit` alike, because a second
+  list would repeat the post ids and the stream patches only the first.
+  `SiteDoc` still appends the posts if a stored page lacks it. Never let posts
+  be stored inside model-controlled HTML.
+
+### Deferred done
+
+- When a response calls `done` next to a rejected call and rounds remain, the
+  loop defers that `done` so the model can fix the call; its reason and notes
+  stay as the fallback.
+- `PostsSwallowedBy` reads the html before `{{posts}}` as the browser would and
+  names an unclosed comment, raw-text element or tag that hides `{{posts}}`.
+  When this turn's edits caused it and rounds remain, `done` is deferred once
+  with the reason; calling `done` again keeps the page. It never rewrites
+  markup.
+- `CheckPage` parses the page's scripts the way a browser would. When this
+  turn's edits broke one, `done` is deferred once with the errors, so the
+  model can repair it; calling `done` again keeps the page.
+- Every declared journal key must be opened by a `bd.journal("key")` call in
+  the page, and a `done` whose page drops one is deferred (see
+  [play-page.md](play-page.md#journal)).
+
+## Requests and streaming
+
+- Every completion sends `tool_choice: required`; `done` is the only way to
+  end a turn with words. A provider that rejects `required` over `tool_choice`
+  itself (some accept only `auto`, muse-ember included) gets that round resent
+  once with `auto`, and the rest of the turn stays on `auto`.
+- Every round streams, with `include_usage`, or the stream reports no tokens.
+  The loop still acts only on the whole reply; the chunks exist so the admin
+  can watch. The summarizer does not stream.
+- A round whose tool arguments are not JSON, or carry the provider's own tool
+  markup, is a broken sample, not an edit to fix. It is resampled without
+  being appended to the conversation, because replaying the markup puts it
+  back in the prompt and the model copies it; five such rounds end the turn.
+  Valid JSON of the wrong shape is an ordinary rejection.
+- A provider that returns `reasoning_content` gets it back with every
+  assistant tool call, since its thinking mode requires it; without it the
+  model loses the tool format.
+
+### Stalls
+
+- A round whose stream goes quiet is dropped and sent again, never acted on.
+  `IdleLimits` (3 min before the first event and while thinking, 2 min once a
+  tool call's name has arrived) reset on every chunk that adds text, reasoning
+  or call bytes, so a slow stream that keeps moving is never cut. A stream that
+  closes with no finish reason and no usable call is treated the same way.
+- A retry sends the identical request after a short pause, keeps nothing of
+  the dropped round (its reasoning must not go back to the provider), and
+  counts toward a streak of three, which ends the turn as an error with the
+  page untouched.
+- Stalled and resampled rounds do not use up `maxRounds`. A call cut off by
+  `finish_reason: length` is rejected with a message, not resampled.
+- Never put raw stream text in `Message.Content` or `Message.Reasoning`: the
+  first goes back to the provider and the second can become the turn's reason.
+  It lives in `RoundStats.Trace`, which only the admin reads.
+
+## Skills
+
+Skills are how-tos the model reads with `load_skill(name)`, registered in
+`skills/skills.go`. A body is only ever a tool result: never in the room log,
+the page or the system prompt. A turn loads each skill once; a second load
+points back at the first result. A skill load is not an edit and does not end
+the turn, so the system prompt has the model send its loads in one response of
+their own, then edit.
+
+The skills are `controls`, `feel`, `audio`, `space`, `entities`, `paths`,
+`random`, `canvas`, `characters` and `economy` (ten in all); each teaches
+general technique, never one world's game. Each holds one script block that
+its `*_test.go` runs; change both together.
+
+## Queue and worker
+
+- Changesets from posts run in the background through each world's worker,
+  which coalesces a burst into one rewrite; admin changesets stay synchronous
+  so the flash message works.
+- The world's `h.mu` serializes both, the worker takes it before draining
+  pending, and the timeout starts after the lock. Reset therefore cannot run a
+  batch of posts it just deleted.
+- `MODEL_CONCURRENCY` caps turns running at once across every loaded world.
+  Tests wait for the version or run to land.
+- The pending queue is kept in post id order, because a request stores its
+  post before it queues it and two can arrive crossed; the batch cap keeps the
+  newest `maxBatchPosts` ids. Posts beyond the cap are not triggers, but they
+  stay in the room log, so the model still reads them, clipped.
+- A post is never throttled: the worker coalesces a burst into one turn, and
+  the daily token budget limits the cost.
+
+## Retry
+
+- A retry of an errored turn is a new turn, never an edit of the failed row.
+  An admin instruction is retried from its stored `body`; a post-triggered
+  turn retries the posts in `turn_triggers`, the ids stored when the turn was
+  reserved, in the same transaction as the turn.
+- The range of ids between two turns proves nothing: an admin turn can take
+  the lock between a post and the turn that answers it. A retry stores the
+  same trigger ids, so a retry of a retry reads them directly. A crash can
+  leave no stored prompt, so the posts are read back from the table rather
+  than parsed out of the messages.
+- The player Retry button in the progress popup is described in
+  [play-page.md](play-page.md#retry-from-the-popup).
+
+## Daily budget
+
+- The daily token budget is charged in model tokens per UTC day. `usage` lives
+  in the registry and is written after the world commit, not in the world
+  finish transaction, because one transaction cannot span two SQLite files.
+- The post check refuses over-budget posts with 429 reason `budget` and stores
+  nothing. A budget refusal never goes to the error beacon.
+- A batch splits its tokens evenly across its distinct identities; the global
+  total takes the whole amount. Admin turns are never charged or refused. A
+  running turn may overshoot by one turn per running world.
+- `GET /worlds/{slug}/budget` reports `{used, limit}`.
+- Both budgets are also admin settings (settings tab) that override the env
+  values and are read per post check; a stored 0 is unlimited and wins over a
+  nonzero env value.
+
+## Admin changesets page
+
+- Admin pages and actions answer Datastar with `#admin-body` patched in place
+  (a plain request renders the whole page), so no redirect needs a secret.
+  Each page opens its own stream for its own panels.
+- A turn's conversation is stored whole when it finishes (a running turn saves
+  only the prompt and its rounds, for crashes), so the changesets page shows
+  the running turn from memory: the prompt and every finished round in full as
+  `ChangesetRunner.OnMessage` hears them, and the round being written as
+  `#admin-draft`, which `OnDraft` fills chunk by chunk.
+- A draft publishes `topicDraft` at most every 100 ms and patches only
+  `#admin-draft` and the status card, never the whole inspector; the card
+  names the phase (waiting, thinking, replying, writing a call, running its
+  tools). Play streams do not subscribe to it.
+- The stored turn replaces the live view when it lands, and a held turn that
+  was running gets that one last patch: its mount carries `live=1`, so the
+  patch also lands when the turn finished before the stream connected.
+- `runState` rides on the public `/version` JSON, so its messages and draft
+  never marshal.
+- The changesets table lists every queued post as its own row under one batch
+  row (they run as one turn), marks the ones past the cap `history`, and lists
+  each waiting admin instruction on its own row with the sending admin.
+- A queued post opens a detail under the table through `?queued=<post id>`,
+  which is in the URL so the stream keeps it. The detail is resolved against
+  the world each time: queued, included in a turn (`turn_triggers`), stored
+  but never queued, or gone. It never predicts the prompt, which is built when
+  the turn starts.

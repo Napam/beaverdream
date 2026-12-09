@@ -58,7 +58,7 @@ var All = []Skill{
 	},
 	{
 		Name:    "characters",
-		Summary: "for 3D figures or drawn 2D gaits: body plans, movement-driven animation, seeded looks and actions",
+		Summary: "for 3D figures, creatures and vehicles or drawn 2D gaits: body plans, movement-driven animation, seeded looks and actions",
 		Body:    charactersReference,
 	},
 	{

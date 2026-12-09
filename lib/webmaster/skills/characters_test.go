@@ -67,6 +67,52 @@ function walk(r, speed, seconds, yaw, rec) {
   }
 }
 
+// The skill text's horse and recipes, built as a page would.
+const horse = { plan: 'quadruped', height: 2, leg: 0.38, head: 0.15, eyes: 0.2, snout: 1.3, hoof: true, extras: ['ears', 'tail', 'mane'],
+  colors: { main: '#a0704a', second: '#4b3426', muzzle: '#ead9c4' } }
+const dog = { plan: 'quadruped', height: 0.7, head: 0.27, leg: 0.32, build: 1, snout: 0.55, extras: ['floppy', 'tail'],
+  colors: { main: '#c98b55', second: '#8a5a33', muzzle: '#f7e6cc' } }
+const TAU = Math.PI * 2
+const recipes = {
+  robot: [{ plan: 'biped', build: 0.7, shapes: { head: 'box', torso: 'box', hand: 'ball' }, colors: { main: '#9fb4c7', second: '#5b6b7a', skin: '#d9e2ea', hair: null } }, (r) => {
+    r.add({ on: 'head', kind: 'cyl', size: [r.headR * 0.06, r.headR * 0.5], color: '#5b6b7a', at: [0, r.headR * 2.2, 0] })
+    r.add({ on: 'head', kind: 'ball', size: [r.headR * 0.15], color: '#e5534b', at: [0, r.headR * 2.5, 0] })
+    r.add({ on: 'chest', kind: 'box', size: [r.headR * 0.6, r.headR * 0.45, r.headR * 0.08], color: '#f4c542', at: [0, r.headR * 0.95, r.headR * 0.62] })
+  }],
+  penguin: [{ plan: 'flyer', height: 0.8, head: 0.22, colors: { main: '#2f3140', muzzle: '#f4a63a' } }, (r, H) => {
+    r.scale(r.parts.torso[0], 1, 1.3, 1.15)
+    r.parts.wing.forEach((w) => { w.visible = false })
+    ;[-1, 1].forEach((s) => r.add({ size: [H * 0.16], at: [s * H * 0.24, H * 0.2, 0], scale: [0.25, 1, 0.5], turn: [0, 0, s * 0.3] }))
+    r.add({ size: [H * 0.19], color: '#ffffff', at: [0, H * 0.2, H * 0.19], scale: [1, 1.3, 0.6] })
+  }],
+  crab: [{ plan: 'bug', legs: 6, height: 0.5, leg: 0.55, sideways: true, extras: [], colors: { main: '#ef6b4f', second: '#c94a35' } }, (r, H) => {
+    r.scale(r.parts.torso[0], 1.45, 0.55, 1.15)
+    ;[-1, 1].forEach((s) => {
+      r.add({ size: [H * 0.15], at: [s * H * 0.55, H * 0.3, H * 0.62] })
+      r.add({ size: [H * 0.1], at: [s * H * 0.47, H * 0.38, H * 0.82], scale: [0.8, 0.7, 1.7], turn: [0, -s * 0.5, 0] })
+      r.add({ size: [H * 0.1], at: [s * H * 0.47, H * 0.22, H * 0.82], scale: [0.8, 0.7, 1.7], turn: [0, -s * 0.5, 0] })
+    })
+  }],
+  spider: [{ plan: 'bug', legs: 8, height: 0.6, leg: 1.05, eyes: 0.3, extras: [], colors: { main: '#5a4f6b', second: '#3a3540' } }, (r) => { r.scale(r.parts.torso[0], 1.1, 0.95, 1.1) }],
+  submarine: [{ plan: 'fish', height: 0.9, face: false, colors: { main: '#f4c542', second: '#f08a3c' } }, (r, H) => {
+    ;['fin', 'mouth'].forEach((n) => r.parts[n].forEach((m) => { m.visible = false }))
+    r.add({ kind: 'cap', size: [H * 0.1, H * 0.08], at: [0, H * 0.4, -H * 0.05], scale: [0.8, 1, 1.4] })
+    r.add({ kind: 'cyl', size: [H * 0.02, H * 0.22], color: '#4a4650', at: [0, H * 0.6, 0] })
+    r.add({ kind: 'cyl', size: [H * 0.03, H * 0.08], color: '#4a4650', at: [0, H * 0.7, H * 0.03], turn: [Math.PI / 2, 0, 0] })
+    ;[-1, 1].forEach((s) => r.add({ kind: 'cyl', size: [H * 0.06, H * 0.02], color: '#bfe6f5', at: [s * H * 0.29, 0, -H * 0.12], turn: [0, 0, Math.PI / 2] }))
+    r.add({ kind: 'cyl', size: [H * 0.13, H * 0.03], color: '#f2efe8', at: [0, H * 0.04, H * 0.55], turn: [Math.PI / 2, 0, 0] })
+    r.add({ kind: 'cyl', size: [H * 0.1, H * 0.04], color: '#bfe6f5', at: [0, H * 0.04, H * 0.56], turn: [Math.PI / 2, 0, 0] })
+    r.add({ kind: 'cone', size: [H * 0.06, H * 0.1], color: '#4a4650', at: [0, 0, -H * 0.6], turn: [-Math.PI / 2, 0, 0] })
+    r.add({ name: 'prop', kind: 'box', size: [H * 0.16, H * 0.035, H * 0.02], color: '#4a4650', at: [0, 0, -H * 0.64], spin: ['z', 14] })
+    r.add({ name: 'prop', kind: 'box', size: [H * 0.035, H * 0.16, H * 0.02], color: '#4a4650', at: [0, 0, -H * 0.64], spin: ['z', 14] })
+  }],
+  ufo: [{ plan: 'ghost', height: 1, colors: { main: '#a8f0c6' } }, (r, H) => {
+    ;['skirt', 'hand', 'torso'].forEach((n) => r.parts[n].forEach((m) => { m.visible = false }))
+    r.add({ name: 'saucer', size: [H * 0.34], color: '#9aa3ad', at: [0, H * 0.32, 0], scale: [2.1, 0.32, 2.1] })
+    for (let i = 0; i < 8; i++) r.add({ size: [H * 0.045], color: '#fff3b0', at: [Math.sin(i / 8 * TAU) * H * 0.66, H * 0.3, Math.cos(i / 8 * TAU) * H * 0.66] })
+  }],
+}
+
 // Every plan: the height asked for, standing on the ground, finite.
 out.plans = {}
 for (const plan of kit.plans) {
@@ -78,12 +124,15 @@ for (const plan of kit.plans) {
   r2.root.updateMatrixWorld(true)
   const plain = bounds(r2.root)
   const soles = r.legs.map((l) => world(l.sole).y)
+  // A boat's root is the waterline with the hull below it; a ghost hovers.
+  const line = plan === 'boat' ? plain.min.y < -0.3 && plain.min.y > -0.8
+    : plan === 'ghost' ? plain.min.y > 0.3 : plain.min.y > -0.01 && plain.min.y < 0.05
   out.plans[plan] = [
     plain.max.y > 1.7 && plain.max.y < 2.25,
-    plain.min.y > -0.01 && plain.min.y < 0.05,
+    line,
     soles.length === 0 || Math.abs(Math.min(...soles)) < 0.01,
     finite(r),
-    meshes(r.root) > meshes(r2.root),
+    !r.joints.head || meshes(r.root) > meshes(r2.root),
   ]
 }
 out.ghost = (() => { const g = kit.rig({ plan: 'flyer', legs: 0 }); g.pose(DT); g.root.updateMatrixWorld(true); return bounds(g.root).min.y > 0.2 })()
@@ -91,8 +140,11 @@ out.ghost = (() => { const g = kit.rig({ plan: 'flyer', legs: 0 }); g.pose(DT); 
 // Legged plans walking: the lowest foot is on the ground every frame, no
 // foot goes under it, and a planted foot does not slide.
 out.walk = {}
+// quadruped is the short-legged pet; quadruped tall opts into horse legs.
 const gaits = [['biped', {}, 1.2], ['biped run', {}, 6], ['biped back', {}, -1], ['quadruped', {}, 1.2],
-  ['quadruped run', {}, 7], ['bug', { legs: 8 }, 0.8], ['flyer', {}, 1.2]]
+  ['quadruped run', {}, 7], ['quadruped slow', {}, 0.5], ['quadruped tall', { leg: 0.5, head: 0.14 }, 1.2],
+  ['quadruped tall run', { leg: 0.5, head: 0.14 }, 7], ['quadruped horse', horse, 1.6], ['quadruped horse run', horse, 8],
+  ['bug', { legs: 8 }, 0.8], ['flyer', {}, 1.2]]
 for (const [name, extra, speed] of gaits) {
   const r = kit.rig({ plan: name.split(' ')[0], height: 1.8, ...extra })
   walk(r, 0, 0.5, 0.7)
@@ -249,11 +301,12 @@ function blend(fps) {
 // extras from the list, and seeds differ.
 {
   const pal = ['#111111', '#222222', '#333333', '#444444', '#555555', '#666666', '#777777', '#888888']
-  const opts = { palette: pal, extras: ['cape', 'hat', 'horns'] }
+  const opts = { palette: pal, hairs: ['#aa0000', '#00aa00'], extras: ['cape', 'hat', 'horns'] }
   const same = JSON.stringify(kit.look('ada', opts)) === JSON.stringify(kit.look('ada', opts))
   const looks = Array.from({ length: 40 }, (_, i) => kit.look('visitor-' + i, opts))
   const mains = new Set(looks.map((l) => l.colors.main))
-  const inPal = looks.every((l) => pal.includes(l.colors.main) && pal.includes(l.colors.second) && l.colors.main !== l.colors.second)
+  const inPal = looks.every((l) => pal.includes(l.colors.main) && pal.includes(l.colors.second) && l.colors.main !== l.colors.second &&
+    opts.hairs.includes(l.colors.hair))
   const inList = looks.every((l) => l.extras.every((e) => opts.extras.includes(e)))
   const shapes = new Set(looks.map((l) => l.extras.join()))
   out.look = [same, mains.size >= 6, inPal, inList, shapes.size >= 4]
@@ -364,6 +417,382 @@ function blend(fps) {
   out.arm2d = worst < 0.03
 }
 
+// Leg joints point the right way, at rest and through a walk and a run. A
+// quadruped's front elbow sits behind the line from hip to foot; its hind
+// leg has a stifle in front of the line from hip to hock, and a hock behind
+// the line from stifle to foot. A biped's knee sits in front of hip to foot.
+{
+  // off: how far b sits ahead (+z, in the body's frame) of the line a-c, at b's height.
+  const off = (a, b, c) => b.z - (a.z + (c.z - a.z) * (a.y - b.y) / (a.y - c.y))
+  const bends = (spec, speed) => {
+    const r = kit.rig(spec), front = [-Infinity], stifle = [Infinity], hock = [-Infinity]
+    const rec = () => r.legs.forEach((l) => {
+      const p = (o) => local(r, world(o)), hip = p(l.hip), knee = p(l.knee), sole = p(l.sole)
+      if (!l.stifle) { front[0] = Math.max(front[0], off(hip, knee, sole)); return }
+      const st = p(l.stifle)
+      stifle[0] = Math.min(stifle[0], off(hip, st, knee)); hock[0] = Math.max(hock[0], off(st, knee, sole))
+    })
+    walk(r, 0, 0.5, 0, rec)
+    walk(r, speed, 2, 0, rec)
+    return [front[0] < 0, stifle[0] > 0, hock[0] < 0]
+  }
+  const biped = kit.rig({ plan: 'biped' })
+  let knee = Infinity
+  walk(biped, 0, 0.5, 0)
+  walk(biped, 1.5, 2, 0, () => biped.legs.forEach((l) => {
+    knee = Math.min(knee, local(biped, world(l.knee)).z - (local(biped, world(l.hip)).z + local(biped, world(l.sole)).z) / 2)
+  }))
+  out.bend = {
+    'pet walk': bends({ plan: 'quadruped' }, 1.2), 'pet run': bends({ plan: 'quadruped' }, 5),
+    'dog walk': bends(dog, 1), 'dog run': bends(dog, 4), 'horse walk': bends(horse, 2), 'horse run': bends(horse, 8),
+    'tall horse run': bends({ ...horse, leg: 0.5 }, 8),
+  }
+  out.knee = knee > 0
+}
+
+// Proportions of the built rigs: the default quadruped is a pet with a big
+// head and short legs, leg 0.5 gives tall legs, and the pet still fits its
+// height.
+{
+  const shareOf = (r) => {
+    r.pose(DT, { grounded: true })
+    const all = bounds(r.root), h = all.max.y - all.min.y
+    const head = bounds(r.parts.head[0]), torso = bounds(r.parts.torso[0])
+    return { head: (head.max.y - head.min.y) / h, belly: torso.min.y / h, top: all.max.y }
+  }
+  const pet = shareOf(kit.rig({ plan: 'quadruped', height: 1 }))
+  const plain = shareOf(kit.rig({ plan: 'quadruped', height: 1, extras: [] }))
+  const tall = shareOf(kit.rig({ plan: 'quadruped', height: 1, leg: 0.5, head: 0.14 }))
+  const bird = shareOf(kit.rig({ plan: 'flyer', height: 1 }))
+  out.pet = [pet.head > 0.45, pet.belly < 0.3, plain.top > 0.9 && plain.top < 1.05, tall.belly > 0.4, bird.head > 0.3]
+}
+
+// Eyes are visible from the front and from 20 degrees to either side: rays
+// at each eye hit the eye, its pupil or its glint first, not a snout, beak,
+// hair or ear.
+{
+  const ray = new THREE.Raycaster()
+  const seen = (r) => {
+    r.pose(DT, { grounded: true })
+    r.root.updateMatrixWorld(true)
+    const all = []
+    r.root.traverse((o) => { if (o.isMesh) all.push(o) })
+    return r.eyes.length === 2 && r.eyes.every((e) => {
+      const p = world(e)
+      return [-0.35, 0, 0.35].every((a) => [[0, 0], [0.4, 0.3], [-0.4, 0.3], [0, -0.4]].every(([dx, dy]) => {
+        const at = p.clone().add(new THREE.Vector3(dx, dy, 0).multiplyScalar(r.headR * 0.08))
+        const dir = new THREE.Vector3(Math.sin(a), 0, Math.cos(a))  // the figure faces -z
+        ray.set(at.clone().addScaledVector(dir, -10), dir)
+        const hit = ray.intersectObjects(all, false)[0]
+        let o = hit && hit.object
+        while (o && o !== e) o = o.parent
+        return o === e
+      }))
+    })
+  }
+  // onHead: from outside each eye, looking back at the head's center, the
+  // head or body surface is right behind the eye, so no eye floats off it.
+  const onHead = (r) => {
+    r.pose(DT, { grounded: true })
+    r.root.updateMatrixWorld(true)
+    const body = []
+    r.root.traverse((o) => { if (o.isMesh && o.material.side !== THREE.BackSide && !r.eyes.some((e) => e === o || e === o.parent || e === o.parent.parent)) body.push(o) })
+    const center = r.joints.head.localToWorld(new THREE.Vector3(...r.headC))
+    return r.eyes.every((e) => {
+      const p = world(e), es = e.geometry.parameters.radius, n = p.clone().sub(center).normalize()
+      ray.set(p.clone().addScaledVector(n, 2 * es), n.clone().negate())
+      const hit = ray.intersectObjects(body, false)[0]
+      return !!hit && hit.distance < 2.5 * es
+    })
+  }
+  const faces = [{ plan: 'biped' }, { plan: 'quadruped' }, { plan: 'quadruped', leg: 0.5, head: 0.14, eyes: 0.22 }, horse,
+    { plan: 'flyer' }, { plan: 'blob', extras: ['ears'] }, { plan: 'fish' }, { plan: 'ghost' }, { plan: 'serpent' }, { plan: 'bug' }, recipes.robot[0]]
+  out.eyes = faces.map((spec) => seen(kit.rig(spec)))
+  out.eyesOn = faces.map((spec) => onHead(kit.rig(spec)))
+}
+
+// Serpent: the body lies on the ground without sinking into it while it
+// slithers, it swings side to side, and each part passes the same ground
+// point at the same sideways offset, so nothing slides.
+{
+  const r = kit.rig({ plan: 'serpent', height: 1 }), balls = r.parts.torso, track = balls.map(() => [])
+  let under = 0, lowest = 0, swing = 0
+  walk(r, 1, 1, 0)
+  walk(r, 1, 3, 0, () => {
+    const lows = balls.map((b) => world(b).y - b.geometry.parameters.radius)
+    under = Math.min(under, ...lows)
+    lowest = Math.max(lowest, Math.abs(Math.min(...lows.slice(2))))
+    balls.forEach((b, i) => { const p = world(b); track[i].push([p.z, local(r, p).x]) })
+    swing = Math.max(swing, Math.abs(local(r, world(balls[6])).x))
+  })
+  // world x where ball 4 was, when ball 9 reaches the same z
+  let slip = 0
+  for (const [z, x] of track[9]) {
+    let best = null
+    for (const [z2, x2] of track[4]) if (!best || Math.abs(z2 - z) < Math.abs(best[0] - z)) best = [z2, x2]
+    if (Math.abs(best[0] - z) < 0.01) slip = Math.max(slip, Math.abs(best[1] - x))
+  }
+  out.serpent = [under > -0.005, lowest < 0.005, swing > 0.05, slip < 0.03, finite(r)]
+}
+
+// Fish: resting on the floor it touches it; its tail beats faster when it
+// swims than when it idles.
+{
+  const r = kit.rig({ plan: 'fish', height: 1 })
+  const beats = (speed) => {
+    let n = 0, last = r.joints.tail.rotation.y
+    walk(r, speed, 2, 0, () => { const y = r.joints.tail.rotation.y; if ((y > 0) !== (last > 0)) n++; last = y })
+    return n
+  }
+  walk(r, 0, 0.5, 0)
+  const rest = bounds(r.root).min.y, idle = beats(0), swim = beats(1.5)
+  out.fish = [rest > -0.01 && rest < 0.05, swim > idle + 2, idle > 1, finite(r)]
+}
+
+// Ghost: it hovers well clear of the ground, bobs a little, and its hem ripples.
+{
+  const r = kit.rig({ plan: 'ghost', height: 1 })
+  let lo = 9, hi = -9, ripple = 0
+  walk(r, 0.6, 4, 0, () => {
+    const y = bounds(r.root).min.y
+    lo = Math.min(lo, y); hi = Math.max(hi, y)
+    const ys = r.parts.skirt.map((h) => h.position.y)
+    ripple = Math.max(ripple, Math.max(...ys) - Math.min(...ys))
+  })
+  out.ghostly = [lo > 0.15, hi - lo > 0.04 && hi - lo < 0.2, ripple > 0.02]
+}
+
+// Machines. wheelsDown: every wheel touches the ground.
+const wheelsDown = (r) => { r.root.updateMatrixWorld(true); return r.parts.wheel.every((w) => Math.abs(bounds(w).min.y) < 0.01) }
+// tip records a point on a spinning part in the chest's frame; spread is
+// how far it moves along each axis.
+const tip = (r, mesh, p) => r.joints.chest.worldToLocal(mesh.localToWorld(p.clone()))
+const spread = (pts) => ['x', 'y', 'z'].map((k) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k])))
+{
+  const car = kit.rig({ plan: 'vehicle' })
+  car.pose(DT, { grounded: true })
+  const train = kit.rig({ plan: 'train' })
+  train.pose(DT, { grounded: true })
+  const down = wheelsDown(car) && wheelsDown(train)
+  walk(train, 2, 2, 0)
+  const w = train.wheels[0]
+  out.rolling = [down, train.wheels.length === 6, Math.abs(w.pivot.rotation.x * w.r + train.root.position.z) < 0.15, car.wheels.length === 4]
+}
+{
+  // Plane: on the ground on its wheels; the propeller turns about the
+  // nose axis and faster in flight; it banks into a turn and lifts its nose
+  // to climb.
+  const r = kit.rig({ plan: 'plane', height: 1.4 })
+  r.pose(DT, { grounded: true })
+  const down = wheelsDown(r), blade = r.parts.propeller[0], pts = [], prop = blade.parent
+  let a0 = prop.rotation.z
+  for (let i = 0; i < 60; i++) { r.pose(DT, { grounded: true }); pts.push(tip(r, blade, new THREE.Vector3(0.6, 0, 0))) }
+  const idle = prop.rotation.z - a0
+  r.root.position.y = 3
+  let yaw = 0, lean = 0
+  for (let i = 0; i < 90; i++) {
+    yaw += 0.8 * DT; r.root.rotation.y = yaw
+    r.root.position.x += -Math.sin(yaw) * 8 * DT; r.root.position.z += -Math.cos(yaw) * 8 * DT
+    r.pose(DT)
+  }
+  r.root.updateMatrixWorld(true)
+  const wing = r.parts.wing[0], left = wing.localToWorld(new THREE.Vector3(1, 0, 0)).y, right = wing.localToWorld(new THREE.Vector3(-1, 0, 0)).y
+  a0 = prop.rotation.z
+  for (let i = 0; i < 60; i++) { r.root.position.z -= 8 * DT; r.root.position.y += 3 * DT; r.root.rotation.y = 0; r.pose(DT) }
+  const flying = prop.rotation.z - a0
+  r.root.updateMatrixWorld(true)
+  const nose = world(r.parts.nose[0]).y, tail = world(r.parts.wing[2]).y
+  const s = spread(pts)
+  out.plane = [down, s[2] < 1e-6 && s[0] > 0.5 && s[1] > 0.5, flying > 2 * idle, left < right - 0.1, nose > tail]
+}
+{
+  // Helicopter: on its skids; the main rotor turns flat about the mast, the
+  // tail rotor about the side axis; flying forward tips its nose down.
+  const r = kit.rig({ plan: 'helicopter', height: 1.6 })
+  r.pose(DT, { grounded: true })
+  r.root.updateMatrixWorld(true)
+  const down = Math.abs(bounds(r.root).min.y) < 0.01, main = r.parts.rotor[2], tailRotor = r.parts.rotor[0], mp = [], tp = []
+  for (let i = 0; i < 60; i++) { r.pose(DT, { grounded: true }); mp.push(tip(r, main, new THREE.Vector3(0.9, 0, 0))); tp.push(tip(r, tailRotor, new THREE.Vector3(0, 0.15, 0))) }
+  r.root.position.y = 3
+  walk(r, 5, 1.5, 0)
+  r.root.updateMatrixWorld(true)
+  const front = r.joints.chest.localToWorld(new THREE.Vector3(0, 0.6, 0.5)).y, back = r.joints.chest.localToWorld(new THREE.Vector3(0, 0.6, -0.5)).y
+  const ms = spread(mp), ts = spread(tp)
+  out.heli = [down, ms[1] < 1e-6 && ms[0] > 1 && ms[2] > 1, ts[0] < 1e-6 && ts[1] > 0.1 && ts[2] > 0.1, front < back - 0.05]
+}
+{
+  // Boat: the hull is below the waterline and the deck above it; it bobs
+  // and rocks while it cruises.
+  const r = kit.rig({ plan: 'boat', height: 1.4 })
+  let lo = 9, hi = -9, rlo = 9, rhi = -9, hull = 0, deck = 9
+  walk(r, 2, 5, 0, () => {
+    const y = r.joints.body.position.y, z = r.joints.chest.rotation.z
+    lo = Math.min(lo, y); hi = Math.max(hi, y); rlo = Math.min(rlo, z); rhi = Math.max(rhi, z)
+    hull = Math.min(hull, bounds(r.parts.torso[0]).min.y); deck = Math.min(deck, world(r.parts.deck[0]).y)
+  })
+  out.boat = [hull < -0.25 && hull > -0.6, deck > 0.1, hi - lo > 0.04, rhi - rlo > 0.08, finite(r)]
+}
+{
+  // Rocket: it stands on its fins with no flame; leaving the ground lights
+  // the flame and it bobs as it climbs.
+  const r = kit.rig({ plan: 'rocket', height: 2.4 })
+  for (let i = 0; i < 20; i++) r.pose(DT, { grounded: true })
+  r.root.updateMatrixWorld(true)
+  const stand = Math.abs(bounds(r.root).min.y) < 0.01, flame = r.parts.flame[0].parent, cold = !flame.visible
+  let lo = 9, hi = -9
+  for (let i = 0; i < 120; i++) { r.root.position.y += 2 * DT; r.pose(DT); const y = r.joints.body.position.y; lo = Math.min(lo, y); hi = Math.max(hi, y) }
+  out.rocket = [stand, cold, flame.visible && flame.scale.x > 0.5, hi - lo > 0.05]
+}
+{
+  // Balloon: the basket sits on the ground; aloft, the basket sways under
+  // the envelope and the burner burns.
+  const r = kit.rig({ plan: 'balloon', height: 3.2 })
+  r.pose(DT, { grounded: true })
+  r.root.updateMatrixWorld(true)
+  const sits = Math.abs(bounds(r.parts.basket[0]).min.y) < 0.01
+  r.root.position.y = 5
+  let lo = 9, hi = -9
+  walk(r, 0.3, 6, 0, () => { const x = local(r, world(r.parts.basket[0])).x; lo = Math.min(lo, x); hi = Math.max(hi, x) })
+  out.balloon = [sits, hi - lo > 0.05, r.parts.flame[0].parent.visible]
+}
+
+// lowest is the lowest vertex of a mesh in the world.
+const lowest = (m) => { m.updateWorldMatrix(true, false); const pos = m.geometry.attributes.position; let y = Infinity
+  for (let i = 0; i < pos.count; i++) y = Math.min(y, v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).y); return y }
+{
+  // Plane at rest: the propeller clears the ground through two full turns.
+  const p = kit.rig({ plan: 'plane', height: 1.4 }), prop = p.parts.propeller[0].parent
+  let low = Infinity, a0 = null
+  for (let i = 0; i < 600 && (a0 === null || prop.rotation.z - a0 < 4 * Math.PI); i++) {
+    p.pose(DT, { grounded: true }); if (a0 === null) a0 = prop.rotation.z
+    low = Math.min(low, lowest(p.parts.propeller[0]))
+  }
+  // Plane taxiing: accelerate to 4 at 8 a second squared, roll, brake at 8,
+  // stand. The propeller stays above the ground the whole way.
+  const taxi = kit.rig({ plan: 'plane', height: 1.4 })
+  let speed = 0, taxiLow = Infinity
+  for (let f = 0; f < 240; f++) {
+    const t = f * DT
+    speed = t < 0.5 ? 8 * t : t < 1.5 ? 4 : t < 2 ? Math.max(0, 4 - 8 * (t - 1.5)) : 0
+    taxi.root.position.z -= speed * DT
+    taxi.pose(DT)
+    taxiLow = Math.min(taxiLow, lowest(taxi.parts.propeller[0]))
+  }
+  // Plane landing: cruise at 1.5 up and 4 forward, descend at 1 a second to
+  // the floor, roll on, brake at 8 and stand. The propeller stays above the
+  // ground on the approach, at touchdown and after, both when pose infers
+  // contact from the root and when the page says grounded.
+  const land = (tell) => {
+    const r = kit.rig({ plan: 'plane', height: 1.4 })
+    let y = 1.5, speed = 4, worst = Infinity
+    r.root.position.y = y
+    for (let f = 0; f < 600; f++) {
+      const t = f * DT
+      if (t > 1) y = Math.max(0, y - DT)
+      if (y === 0 && t > 3) speed = Math.max(0, speed - 8 * DT)
+      r.root.position.y = y; r.root.position.z -= speed * DT
+      r.pose(DT, tell ? { grounded: y === 0 } : undefined)
+      worst = Math.min(worst, lowest(r.parts.propeller[0]))
+    }
+    return worst
+  }
+  const landInferred = land(false), landTold = land(true)
+  // Car: no tire vertex is inside the body's capsule.
+  const car = kit.rig({ plan: 'vehicle' })
+  car.pose(DT, { grounded: true }); car.root.updateMatrixWorld(true)
+  const bodyMesh = car.parts.torso[0], gp = bodyMesh.geometry.parameters, half = gp.height / 2
+  let inside = 0
+  car.parts.wheel.forEach((t) => {
+    const pos = t.geometry.attributes.position
+    for (let i = 0; i < pos.count; i++) {
+      const q = bodyMesh.worldToLocal(v.fromBufferAttribute(pos, i).applyMatrix4(t.matrixWorld).clone())
+      const y = Math.max(-half, Math.min(half, q.y))
+      if (Math.hypot(q.x, q.y - y, q.z) < gp.radius) inside++
+    }
+  })
+  // Boat: the lowest point of the rim stays above the water in every phase.
+  const boat = kit.rig({ plan: 'boat', height: 1.4 })
+  let rim = Infinity
+  walk(boat, 2, 5, 0, () => { rim = Math.min(rim, lowest(boat.parts.deck[0])) })
+  // Car axles: while it speeds up and brakes, each axle's middle is inside
+  // the body and its ends reach both tires' inner faces, so no wheel floats.
+  const drive = kit.rig({ plan: 'vehicle' })
+  let held = true
+  for (let f = 0; f < 180; f++) {
+    const t = f * DT
+    drive.root.position.z -= (t < 1 ? 6 * t : Math.max(0, 6 - 12 * (t - 1))) * DT
+    drive.pose(DT); drive.root.updateMatrixWorld(true)
+    const b = drive.parts.torso[0], bp = b.geometry.parameters
+    ;(drive.parts.axle || []).forEach((a) => {
+      const len = a.geometry.parameters.height / 2, mid = b.worldToLocal(a.localToWorld(new THREE.Vector3(0, 0, 0)))
+      const y = Math.max(-bp.height / 2, Math.min(bp.height / 2, mid.y))
+      if (Math.hypot(mid.x, mid.y - y, mid.z) > bp.radius) held = false
+      ;[-1, 1].forEach((e) => {
+        const end = a.localToWorld(new THREE.Vector3(0, e * len, 0))
+        const tire = drive.parts.wheel.find((w) => Math.abs(world(w).z - end.z) < 0.05 && Math.sign(world(w).x) === Math.sign(end.x))
+        if (!tire || Math.abs(end.x) < Math.abs(world(tire).x) - tire.geometry.parameters.height / 2) held = false
+      })
+    })
+  }
+  out.clear = [low > 0, inside === 0, rim > 0, taxiLow > 0, (drive.parts.axle || []).length === 2 && held, landInferred > 0, landTold > 0]
+}
+{
+  // Horse: hooves, slim lower legs, a tail that hangs from the rump;
+  // the cat's tail tip is the end of the last segment.
+  const h = kit.rig(horse)
+  walk(h, 2, 1, 0)
+  const root = world(h.tail[0]).y, tipH = world(h.tailTip)
+  const hooves = h.parts.foot.every((f) => f.geometry.type === 'CylinderGeometry')
+  const cat = kit.rig({ plan: 'quadruped' }), last = world(cat.tail[2]), end = world(cat.tailTip), base = world(cat.tail[0])
+  out.horse = [hooves, tipH.y < root - 0.4, end.distanceTo(base) > last.distanceTo(base) + 0.05]
+}
+{
+  // Default bug: a ladybug on short legs with spots and antennae; the
+  // spider recipe keeps its long legs and no spots.
+  const bug = kit.rig({ plan: 'bug', height: 1 }), sp = kit.rig(recipes.spider[0])
+  bug.pose(DT, { grounded: true })
+  out.ladybug = [bug.parts.spot.length === 5, bug.parts.antenna.length === 4, bug.motion.legs[0].L < 0.7, !sp.parts.spot,
+    sp.motion.legs[0].L > 0.6]
+}
+{
+  // Crab: it scuttles sideways with planted feet that do not slide, a
+  // foot always down, and its legs really step.
+  const r = kit.rig(recipes.crab[0])
+  recipes.crab[1](r, 0.5)
+  let worst = 0, slide = 0, lifted = 0
+  const planted = r.legs.map(() => null)
+  for (let f = 0; f < 240; f++) {
+    r.root.position.x -= 0.25 * DT  // yaw 0: the body's left is world -x; a walking pace
+    r.pose(DT); r.root.updateMatrixWorld(true)
+    if (f < 60) continue
+    const ys = r.legs.map((l) => world(l.sole))
+    worst = Math.max(worst, Math.abs(Math.min(...ys.map((p) => p.y))))
+    ys.forEach((p, i) => {
+      if (p.y > 0.01) lifted++
+      if (p.y < 0.002) { if (planted[i]) slide = Math.max(slide, Math.hypot(p.x - planted[i].x, p.z - planted[i].z)); else planted[i] = p.clone() } else planted[i] = null
+    })
+  }
+  out.crab = [worst < 0.004, slide < 0.02, lifted > 50, Math.abs(r.motion.speed - 0.25) < 0.03]
+}
+
+// The text's recipes build, pose, and stand where they should.
+{
+  const build = ([spec, fn]) => { const r = kit.rig(spec); fn(r, spec.height || 1.8); walk(r, 0.5, 1, 0); r.root.updateMatrixWorld(true); return r }
+  const floor = (r) => Math.abs(bounds(r.root).min.y) < 0.05
+  const robot = build(recipes.robot), penguin = build(recipes.penguin), crab = build(recipes.crab), spider = build(recipes.spider)
+  const sub = build(recipes.submarine), ufo = build(recipes.ufo)
+  out.recipes = [
+    floor(robot) && !robot.parts.hair && robot.parts.extra.length === 3,
+    floor(penguin) && penguin.parts.extra.length === 3,
+    floor(crab) && crab.parts.extra.length === 6,
+    floor(spider) && spider.legs.length === 8,
+    bounds(sub.root).min.y > -0.01 && sub.parts.extra.length === 8 && sub.parts.prop.length === 2 && sub.eyes.length === 0 &&
+      sub.parts.fin.every((m) => !m.visible),
+    bounds(ufo.root).min.y > 0.05 && ufo.parts.saucer.length === 1,
+    [robot, penguin, crab, spider, sub, ufo].every(finite),
+  ]
+}
+
 console.log(JSON.stringify(out))
 })().catch((e) => { console.error(e); process.exit(1) })
 `
@@ -395,6 +824,25 @@ func TestCharactersReferenceCore(t *testing.T) {
 		Wings   []any
 		Blob    []bool
 		Flat    []any
+		Pet     []bool
+		Eyes    []bool
+		EyesOn  []bool
+		Bend    map[string][]bool
+		Knee    bool
+		Serpent []bool
+		Fish    []bool
+		Ghostly []bool
+		Rolling []bool
+		Plane   []bool
+		Heli    []bool
+		Boat    []bool
+		Rocket  []bool
+		Balloon []bool
+		Recipes []bool
+		Clear   []bool
+		Horse   []bool
+		Ladybug []bool
+		Crab    []bool
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)
@@ -406,9 +854,13 @@ func TestCharactersReferenceCore(t *testing.T) {
 		}
 	}
 	check("globals", got.Globals, "[characterKit]")
-	for _, plan := range []string{"biped", "quadruped", "bug", "flyer", "blob", "vehicle"} {
+	plans := []string{
+		"biped", "quadruped", "bug", "flyer", "blob", "serpent", "fish", "ghost",
+		"vehicle", "train", "plane", "helicopter", "boat", "rocket", "balloon",
+	}
+	for _, plan := range plans {
 		check(
-			plan+" [height above-ground feet-down finite extras-add-parts]",
+			plan+" [height ground-water-or-hover feet-down finite extras-on-a-head]",
 			got.Plans[plan],
 			"[true true true true true]",
 		)
@@ -420,6 +872,11 @@ func TestCharactersReferenceCore(t *testing.T) {
 		"biped back",
 		"quadruped",
 		"quadruped run",
+		"quadruped slow",
+		"quadruped tall",
+		"quadruped tall run",
+		"quadruped horse",
+		"quadruped horse run",
 		"bug",
 		"flyer",
 	}
@@ -473,4 +930,79 @@ func TestCharactersReferenceCore(t *testing.T) {
 	check("wings [fold-narrower flap hover-flap hover-legs]", got.Wings, "[true true true 0]")
 	check("blob [hops above-ground]", got.Blob, "[true true]")
 	check("2D [on-ground none-under no-slide arms]", got.Flat, "[true true true 2]")
+	check(
+		"pet [big-head short-legs fits-height tall-legs-opt-in bird-head]",
+		got.Pet,
+		"[true true true true true]",
+	)
+	faces := "[biped pet tall horse flyer blob fish ghost serpent bug robot]"
+	allEleven := "[true true true true true true true true true true true]"
+	check("eyes seen from the front "+faces, got.Eyes, allEleven)
+	check("eyes sit on the head "+faces, got.EyesOn, allEleven)
+	for _, gait := range []string{"pet walk", "pet run", "dog walk", "dog run", "horse walk", "horse run", "tall horse run"} {
+		check(
+			gait+" [fore-elbow-back hind-stifle-forward hind-hock-back]",
+			got.Bend[gait],
+			"[true true true]",
+		)
+	}
+	check("biped knee forward", got.Knee, "true")
+	check(
+		"clearance [plane-prop-idle car-tires-outside-body boat-rim-above-water plane-prop-taxi car-axles-hold plane-lands-inferred plane-lands-told]",
+		got.Clear,
+		"[true true true true true true true]",
+	)
+	check("horse [hooves tail-hangs tail-tip-at-the-end]", got.Horse, "[true true true]")
+	check(
+		"bug [ladybug-spots antennae short-legs spider-unspotted spider-long-legs]",
+		got.Ladybug,
+		"[true true true true true]",
+	)
+	check(
+		"crab sideways [foot-down no-slide steps speed-sideways]",
+		got.Crab,
+		"[true true true true]",
+	)
+	check(
+		"serpent [none-under on-ground swings no-slip finite]",
+		got.Serpent,
+		"[true true true true true]",
+	)
+	check(
+		"fish [rests-on-floor beats-faster-swimming idles finite]",
+		got.Fish,
+		"[true true true true]",
+	)
+	check("ghost [hovers bobs hem-ripples]", got.Ghostly, "[true true true]")
+	check(
+		"car and train [wheels-down six-wheels rolls four-wheels]",
+		got.Rolling,
+		"[true true true true]",
+	)
+	check(
+		"plane [wheels-down prop-about-nose faster-in-flight banks-into-turn nose-up-climbing]",
+		got.Plane,
+		"[true true true true true]",
+	)
+	check(
+		"helicopter [on-skids rotor-flat tail-rotor-side nose-down-forward]",
+		got.Heli,
+		"[true true true true]",
+	)
+	check(
+		"boat [hull-below-water deck-above bobs rocks finite]",
+		got.Boat,
+		"[true true true true true]",
+	)
+	check(
+		"rocket [on-fins no-flame-grounded flame-aloft bobs]",
+		got.Rocket,
+		"[true true true true]",
+	)
+	check("balloon [basket-on-ground sways burner-aloft]", got.Balloon, "[true true true]")
+	check(
+		"recipes [robot penguin crab spider submarine ufo finite]",
+		got.Recipes,
+		"[true true true true true true true]",
+	)
 }

@@ -118,10 +118,13 @@ files. Never copy a live `.db` file: the WAL may hold recent writes.
 - `DAILY_TOKENS_GLOBAL` (default `5000000`): tokens all identities may spend
   in a UTC day.
 
-`0` means unlimited for either. A post over budget gets `429` with reason
+`0` means unlimited for either. An admin can override either on the settings
+tab of the admin panel, with no restart. A stored row wins over the env value,
+including a stored `0` (unlimited) over a nonzero env value, and it persists
+across deploys: a stored override pins the value, so env changes apply only with that field's Override env toggle off (saving off clears the row). A post over budget gets `429` with reason
 `budget` and is not stored. A turn already running finishes, so the day can
 overshoot by one turn per running world. Admin turns never count and are never
-refused. A single turn can reach about 200k prompt tokens before compaction, so
+refused. A single turn can reach about 500k prompt tokens before compaction, so
 a per-identity limit below that allows about one turn a day. Tune from real
 usage.
 
@@ -140,35 +143,42 @@ usage.
 - `OPENAI_REASONING_EFFORT` (default empty, left out of the request): reasoning
   effort for models that support it. The SDK accepts `none`, `minimal`, `low`,
   `medium`, `high`, `xhigh` and `max`. Leave it empty for a model that rejects
-  the field.
+  the field. An admin can override it on the settings tab; a stored provider
+  default (empty) wins over a nonempty env value until Override env is toggled off and saved.
 
 ## Turn budget
 
-- `TURN_MAX_ROUNDS` (default `25`): tool rounds one turn may use. Zero or a
-  negative value falls back to 25.
+- `TURN_MAX_ROUNDS` (default `50`): tool rounds one turn may use. Zero or a
+  negative value falls back to 50. An admin can override it on the settings
+  tab, from the next turn.
 - `TURN_TIMEOUT` (default `1h`): backstop for one whole turn.
 
 ## Limits
 
 These depend on the model and provider, so they are env vars. Each is read once
-at startup. Every other cap is a constant in `lib/webmaster/constants.go` or
+at startup, except where an admin setting overrides it per turn or per post
+check (see below).
+Every other cap is a constant in `lib/webmaster/constants.go` or
 `cmd/serve/handlers`, because changing it changes the game or the code, not the
 deployment.
 
 - `LLM_MAX_OUTPUT_TOKENS` (default `250000`): one completion. It bounds a whole
-  `set_site`; a larger page grows through edits.
-- `COMPACT_AT_PROMPT_TOKENS` (default `200000`): the prompt budget, transcript
+  `set_site`; a larger page grows through edits. An admin can override it on
+  the settings tab, from the next turn.
+- `COMPACT_AT_PROMPT_TOKENS` (default `500000`): the prompt budget, transcript
   plus page, in estimated tokens at four runes each. Past it the history is
-  compacted. The room log backstop is four times this, in runes.
+  compacted. The room log backstop is four times this, in runes. This is the
+  default: an admin can override it on the settings tab of the admin panel, and
+  the new value applies from the next turn.
 - CSS and html are capped at two thirds of `COMPACT_AT_PROMPT_TOKENS`, in
-  bytes (default `533333`), so a full page still leaves room for history. The
+  bytes (default `1333333`), so a full page still leaves room for history. The
   cap is derived, not a separate setting. The server skips compaction while the
   rendered page alone fills the budget and logs that once.
 - `LLM_IDLE_TIMEOUT` (default: 3m before the first event and while thinking, 2m
   once a tool call starts): how long a stream may go quiet before the round is
   retried. Setting it uses one value for every phase. Zero turns the check off.
 
-A full page at the default budget is about 133k tokens at the
+A full page at the default budget is about 333k tokens at the
 four-runes-per-token estimate. Check that the model's context holds
 `COMPACT_AT_PROMPT_TOKENS` plus the system and tool overhead plus
 `LLM_MAX_OUTPUT_TOKENS`.

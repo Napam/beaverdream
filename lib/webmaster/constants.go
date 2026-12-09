@@ -17,6 +17,10 @@ import (
 // overrides it.
 var maxOutputTokens = env.GetEnvPositiveInt("LLM_MAX_OUTPUT_TOKENS", 250_000)
 
+// DefaultMaxOutputTokens is the env-configured output cap when no admin
+// setting overrides it for a turn.
+func DefaultMaxOutputTokens() int { return maxOutputTokens }
+
 // maxBrokenArgumentRounds stops a provider that answers round after round
 // with tool calls whose arguments are not JSON. Such a round is not a wrong
 // edit the model can see and fix: the call arrived as raw tool markup.
@@ -33,30 +37,54 @@ const defaultStallPause = 2 * time.Second
 
 // Prompt, page and state limits.
 
-// CompactAfterTokens is the prompt budget in estimated tokens at four runes
-// per token. It covers the whole prompt, transcript plus page, so the server
-// compacts the history once the two together reach it. It depends on the
-// model's context window, so COMPACT_AT_PROMPT_TOKENS overrides it.
-var CompactAfterTokens = env.GetEnvPositiveInt("COMPACT_AT_PROMPT_TOKENS", 200_000)
+// CompactAfterTokens is the default prompt budget in estimated tokens at four
+// runes per token. It covers the whole prompt, transcript plus page, so the
+// server compacts the history once the two together reach it. It depends on
+// the model's context window, so COMPACT_AT_PROMPT_TOKENS overrides it, and an
+// admin can override both at runtime.
+var CompactAfterTokens = env.GetEnvPositiveInt("COMPACT_AT_PROMPT_TOKENS", 500_000)
 
 // compactPageShare is the page's share of the prompt budget, in thirds. The
 // page is part of the same prompt as the transcript, so its cap is a slice of
 // that budget, not a separate number. Two thirds leaves the rest for history.
 const compactPageShare = 2
 
-// maxPageLen caps css plus html together in bytes. It exists to stop a runaway
-// write, not to keep the page small. Four bytes per token times the page's
-// share of CompactAfterTokens.
-var maxPageLen = int(int64(CompactAfterTokens) * 4 * compactPageShare / 3)
+// Limits are the sizes that follow from one compaction budget. A turn reads
+// the budget once and passes its Limits to everything that measures.
+type Limits struct {
+	// CompactTokens is the prompt budget in estimated tokens.
+	CompactTokens int
+	// PageBytes caps css plus html together. It exists to stop a runaway
+	// write, not to keep the page small: four bytes per token times the
+	// page's share of the budget.
+	PageBytes int
+	// LogRunes is the backstop above the compaction threshold: the whole
+	// budget at four runes per token, so the log never drops a turn before
+	// compaction folds it in. The oldest lines are dropped first, because
+	// the newest conversation is what the next turn has to continue.
+	LogRunes int
+}
 
-// PageBytes is the cap on css plus html together, in bytes.
-func PageBytes() int { return maxPageLen }
+// LimitsFor derives every size from a compaction budget in tokens.
+func LimitsFor(compactTokens int) Limits {
+	return Limits{
+		CompactTokens: compactTokens,
+		PageBytes:     int(int64(compactTokens) * 4 * compactPageShare / 3),
+		LogRunes:      4 * compactTokens,
+	}
+}
 
-// roomLogBudget is the backstop above the compaction threshold, in runes. It
-// is the whole budget at four runes per token, so the log never drops a turn
-// before compaction folds it in. The oldest lines are dropped first: the
-// newest conversation is what the next turn has to continue.
-var roomLogBudget = 4 * CompactAfterTokens
+// DefaultLimits are the limits of the configured default budget.
+func DefaultLimits() Limits { return LimitsFor(CompactAfterTokens) }
+
+// orDefault makes a zero Limits mean the default, so a caller that never set
+// one still measures.
+func (l Limits) orDefault() Limits {
+	if l == (Limits{}) {
+		return DefaultLimits()
+	}
+	return l
+}
 
 // Visitor counters are whole numbers. One op moves at most MaxVisitorAmount,
 // one visitor gains at most MaxVisitorPerHour of a key in a rolling hour, and

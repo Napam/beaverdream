@@ -128,7 +128,7 @@ func (h *Handlers) CreatePost(w http.ResponseWriter, r *http.Request) {
 		if err := h.reg.CheckBudget(
 			r.Context(),
 			p.IdentityID,
-			h.budget,
+			h.effectiveBudget(r.Context()),
 		); errors.Is(
 			err,
 			registry.ErrBudget,

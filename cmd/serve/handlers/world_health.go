@@ -19,6 +19,10 @@ func (a *App) attachWorldHealth(
 	ctx context.Context,
 	worlds []pages.AppWorld,
 ) []pages.AppWorld {
+	limits, _ := effectiveLimits(ctx, a.reg, a.cfg.Config, a.logger)
+	for i := range worlds {
+		worlds[i].PageLimit = limits.PageBytes
+	}
 	if a.reg != nil && len(worlds) > 0 {
 		ids := make([]string, len(worlds))
 		for i, world := range worlds {

@@ -155,10 +155,16 @@ func humanSecs(secs int64) string {
 }
 
 // commas writes 1000000 as 1,000,000.
-func commas(n int64) string {
+func commas(n int64) string { return groupDigits(n, ",") }
+
+// SpacedInt writes 1000000 as 1 000 000 with no-break spaces, the grouping the
+// admin shows and its integer input types.
+func SpacedInt(n int64) string { return groupDigits(n, " ") }
+
+func groupDigits(n int64, sep string) string {
 	s := strconv.FormatInt(n, 10)
 	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
-		s = s[:i] + "," + s[i:]
+		s = s[:i] + sep + s[i:]
 	}
 	return s
 }

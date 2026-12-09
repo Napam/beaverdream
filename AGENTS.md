@@ -137,14 +137,17 @@ prefer simple, readable code over production hardening.
   world again. The trigger posts are skipped in the log because NEW POST shows
   them whole.
 - Compaction is one-way. When the whole prompt reaches the configured budget
-  (200k tokens by default: the first decision takes the prompt tokens the
+  (500k tokens by default: the first decision takes the prompt tokens the
   provider reported for the finished turn's first round, and later chunks are
   measured with the ratio that count implies; four runes per token when no
   usage came back) or a 10k-turn backstop, the server replaces the uncompacted
   history with one summary
   message and starts a fresh log after that point. The
   thresholds are `Config.CompactAfterTokens` and `Config.CompactAfterTurns`;
-  tests set them low. The summary chains from the previous one, so old detail
+  tests set them low. The token budget is also an admin setting
+  (`compact_after_tokens`, settings tab) that overrides the Config and env default
+  and is read once per turn, so it applies from the next turn; the page cap and
+  room log budget are derived from it by `webmaster.LimitsFor`, never set. Rounds per turn, max output tokens and reasoning effort are admin settings on the same tab, read once per turn with the budget; a stored provider-default effort wins over a nonempty env value. Each field has an Override env toggle: off uses the env value and clears its row on save, and only the env value applies while it is off. The summary chains from the previous one, so old detail
   fades by design. Never summarize a running or failed turn, never put markup
   in the summary, and never let a failed summary block the changeset: the same
   turns are retried next time. Compaction runs after the finish transaction,
@@ -170,8 +173,9 @@ prefer simple, readable code over production hardening.
   adds more than 6 a minute on the key, which means it ticks a timer on top of
   the passive income and earns twice. The report is capped at ten lines and
   the economy lines are the last the cap drops.
-  The system prompt is one static string and includes `BaseCSS` and a sample
-  post rendered by `RenderPosts`.
+  The system prompt is one string, stable until an admin changes the budget
+  (it states the page cap), and includes `BaseCSS` and a sample post rendered
+  by `RenderPosts`.
 - Out-of-band changes are turns, not silent edits. Heal, undo and restore
   each record an event turn in the same transaction as the version they carry.
   The webmaster's notes survive heal and failed turns; reset deletes them with
@@ -548,8 +552,10 @@ prefer simple, readable code over production hardening.
   nothing. A batch splits its tokens evenly across its distinct identities; the
   global total takes the whole amount. Admin turns are never charged or
   refused. A running turn may overshoot by one turn per running world.
-  `GET /worlds/{slug}/budget` reports `{used, limit}`. A budget refusal never
-  goes to the error beacon.
+  `GET /worlds/{slug}/budget` reports `{used, limit}`. Both budgets are also
+  admin settings (settings tab) that override the env values and are read per
+  post check; a stored 0 is unlimited and wins over a nonzero env value. A
+  budget refusal never goes to the error beacon.
 - Admin pages and actions answer Datastar with `#admin-body` patched in place
   (a plain request renders the whole page), so no redirect needs a secret. Each
   page opens its own stream for its own panels. A turn's conversation is stored

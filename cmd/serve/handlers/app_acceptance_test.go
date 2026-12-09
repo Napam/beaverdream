@@ -43,10 +43,13 @@ type instance struct {
 }
 
 type instanceOptions struct {
-	budget   registry.Budget
-	clock    func() time.Time
-	idleTime time.Duration
-	model    func(http.Handler) http.Handler
+	budget    registry.Budget
+	clock     func() time.Time
+	idleTime  time.Duration
+	model     func(http.Handler) http.Handler
+	modelName string
+	effort    string
+	effortSet bool
 }
 
 func newInstance(t *testing.T, opts instanceOptions) *instance {
@@ -120,20 +123,26 @@ func newInstance(t *testing.T, opts instanceOptions) *instance {
 	appPort := strconvPort(t, appLn.Addr())
 	playPort := strconvPort(t, playLn.Addr())
 
+	modelName := opts.modelName
+	if modelName == "" {
+		modelName = "mock-model"
+	}
 	app := handlers.NewApp(logger, reg, manager, func() *webmaster.ChangesetRunner {
-		return webmaster.New(client, "mock-model", 3, "")
+		return webmaster.New(client, modelName, 3, opts.effort)
 	}, handlers.AppConfig{
 		Config: handlers.Config{
-			AppPort:        appPort,
-			PlayPort:       playPort,
-			AppURL:         appURL,
-			PlayURL:        playURL,
-			AppSessionTTL:  7 * 24 * time.Hour,
-			PlaySessionTTL: 0,
-			DatastarSrc:    beaverdream.StaticRootPath("static/datastar.js"),
-			ThreeSrc:       beaverdream.StaticRootPath("static/three.module.js"),
-			ThreeAddonsSrc: beaverdream.StaticRootPath("static/three-addons.js"),
-			ZzfxSrc:        beaverdream.StaticRootPath("static/zzfx.js"),
+			ReasoningEffort:    opts.effort,
+			ReasoningEffortSet: opts.effortSet,
+			AppPort:            appPort,
+			PlayPort:           playPort,
+			AppURL:             appURL,
+			PlayURL:            playURL,
+			AppSessionTTL:      7 * 24 * time.Hour,
+			PlaySessionTTL:     0,
+			DatastarSrc:        beaverdream.StaticRootPath("static/datastar.js"),
+			ThreeSrc:           beaverdream.StaticRootPath("static/three.module.js"),
+			ThreeAddonsSrc:     beaverdream.StaticRootPath("static/three-addons.js"),
+			ZzfxSrc:            beaverdream.StaticRootPath("static/zzfx.js"),
 		},
 		Budget:           opts.budget,
 		ModelConcurrency: 1,

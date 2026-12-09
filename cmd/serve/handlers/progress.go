@@ -197,7 +197,7 @@ func (h *Handlers) RetryProgress(w http.ResponseWriter, r *http.Request) {
 			if err := h.reg.CheckBudget(
 				r.Context(),
 				id,
-				h.budget,
+				h.effectiveBudget(r.Context()),
 			); errors.Is(
 				err,
 				registry.ErrBudget,

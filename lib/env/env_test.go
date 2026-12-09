@@ -49,6 +49,9 @@ func TestLoadDefaults(t *testing.T) {
 	if got.ModelConcurrency != 1 {
 		t.Errorf("concurrency = %d, want 1", got.ModelConcurrency)
 	}
+	if got.ChangesetRounds != 50 {
+		t.Errorf("rounds = %d, want 50", got.ChangesetRounds)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {

@@ -17,7 +17,7 @@ func TestRenderLogShowsTheWebmastersOwnTurns(t *testing.T) {
 		{ID: 4, Kind: TurnChangeset, Said: "kit is wrong.", Status: "kept"},
 	}
 
-	got := RenderLog(log, nil)
+	got := RenderLog(log, nil, DefaultLimits().LogRunes)
 	for _, want := range []string{
 		`#1 dave: make it pink`,
 		`#2 you (v2): "pink, as asked." [stylesheet; html]`,
@@ -42,7 +42,7 @@ func TestRenderLogShowsRepliesWhole(t *testing.T) {
 		{ID: 2, Kind: TurnChangeset, Said: "answered dave", Status: "kept"},
 		{ID: 3, Kind: TurnReply, Author: "webmaster", Body: long},
 	}
-	got := RenderLog(log, nil)
+	got := RenderLog(log, nil, DefaultLimits().LogRunes)
 	lines := strings.Split(got, "\n")
 	if len(lines) != 3 || !strings.HasPrefix(lines[2], "#3 ") {
 		t.Fatalf("want the reply as the third line:\n%s", got)
@@ -61,7 +61,7 @@ func TestRenderLogSkipsTheTriggerPosts(t *testing.T) {
 		{ID: 2, Kind: TurnPost, Author: "kit", Body: "the new one"},
 	}
 
-	got := RenderLog(log, map[int64]bool{2: true})
+	got := RenderLog(log, map[int64]bool{2: true}, DefaultLimits().LogRunes)
 	if strings.Contains(got, "the new one") {
 		t.Errorf("trigger post is repeated in the room log:\n%s", got)
 	}
@@ -71,7 +71,7 @@ func TestRenderLogSkipsTheTriggerPosts(t *testing.T) {
 }
 
 func TestRenderLogBudgetDropsOldestFirst(t *testing.T) {
-	count := roomLogBudget/200 + 50
+	count := DefaultLimits().LogRunes/200 + 50
 	log := make([]Turn, 0, count)
 	for i := 1; i <= count; i++ {
 		log = append(log, Turn{
@@ -82,8 +82,8 @@ func TestRenderLogBudgetDropsOldestFirst(t *testing.T) {
 		})
 	}
 
-	got := RenderLog(log, nil)
-	if len([]rune(got)) > roomLogBudget+500 {
+	got := RenderLog(log, nil, DefaultLimits().LogRunes)
+	if len([]rune(got)) > DefaultLimits().LogRunes+500 {
 		t.Fatalf("room log is over budget: %d runes", len([]rune(got)))
 	}
 	if strings.Contains(got, "#1 dave") {
@@ -139,7 +139,7 @@ func TestRenderLogShowsTheDeltaAndRejectedCalls(t *testing.T) {
 		VersionID: 73,
 		Said:      "made it bigger",
 		Changes:   "html +1240 bytes, 2 rejected",
-	}}, nil)
+	}}, nil, DefaultLimits().LogRunes)
 	if !strings.Contains(got, `[html +1240 bytes, 2 rejected]`) {
 		t.Errorf("room log = %q, want the delta and the rejected count", got)
 	}
@@ -150,7 +150,7 @@ func TestRenderLogLabelsBrowserErrors(t *testing.T) {
 		ID:   3,
 		Kind: TurnAlert,
 		Body: "reduce is not a function",
-	}}, nil)
+	}}, nil, DefaultLimits().LogRunes)
 	want := "#3 browser (reported by a visitor's page): reduce is not a function"
 	if !strings.Contains(got, want) {
 		t.Fatalf("log = %q, want a line containing %q", got, want)
@@ -165,7 +165,7 @@ func TestRenderLogShowsAClearedJournal(t *testing.T) {
 			Kind: TurnJournal,
 			Body: `the admin cleared journal "moves" (12 rows, was match 3); it starts empty at match 1`,
 		},
-	}, nil)
+	}, nil, DefaultLimits().LogRunes)
 	want := `#9 server: the admin cleared journal "moves" (12 rows, was match 3)`
 	if !strings.Contains(got, want) {
 		t.Fatalf("log = %q, want a line containing %q", got, want)

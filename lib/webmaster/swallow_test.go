@@ -195,3 +195,71 @@ func TestPostsSwallowedBy(t *testing.T) {
 		})
 	}
 }
+
+// The page cap is the turn's own: the same edit is rejected under a small
+// budget and accepted under a large one, with nothing else changed.
+func TestPageCapFollowsTheTurnsLimits(t *testing.T) {
+	small, large := LimitsFor(10_000), LimitsFor(100_000)
+	grow := strings.Repeat("x", small.PageBytes+1000)
+	if len(grow) > large.PageBytes {
+		t.Fatalf("the edit does not fit the large cap")
+	}
+	edit := `{"target":"css","old":"","new":"` + grow + `"}`
+	for _, tc := range []struct {
+		name    string
+		limits  Limits
+		changed bool
+	}{
+		{"small", small, false},
+		{"large", large, true},
+	} {
+		m, _ := scriptedChangesetRunner(t,
+			[][2]string{{"edit", edit}, {"done", `{"reason":"grew"}`}},
+			[][2]string{{"done", `{"reason":"gave up"}`}},
+		)
+		res, err := m.Run(
+			context.Background(),
+			Site{HTML: PostsPlaceholder},
+			Room{Limits: tc.limits},
+			Post{Author: "dave", Body: "grow"},
+		)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if res.Changed != tc.changed {
+			t.Errorf("%s: changed = %v, want %v", tc.name, res.Changed, tc.changed)
+		}
+	}
+}
+
+// The system prompt stays one string for a given cap, so the cache holds
+// between admin changes, and the cap is part of what it says.
+func TestSystemPromptChangesOnlyWithTheCap(t *testing.T) {
+	a, b := LimitsFor(10_000), LimitsFor(100_000)
+	first := systemPrompt(a)
+	if first != systemPrompt(LimitsFor(a.CompactTokens)) {
+		t.Error("the system prompt changed with the same limits")
+	}
+	if first == systemPrompt(b) {
+		t.Error("the system prompt ignores the page cap")
+	}
+}
+
+// The room log keeps the newest lines inside the limits it was given.
+func TestRoomLogBudgetFollowsTheLimits(t *testing.T) {
+	var log []Turn
+	for i := 1; i <= 200; i++ {
+		log = append(
+			log,
+			Turn{ID: int64(i), Kind: TurnPost, Author: "dave", Body: strings.Repeat("a", 90)},
+		)
+	}
+	small := RenderLog(log, nil, LimitsFor(10_000).LogRunes/20)
+	large := RenderLog(log, nil, LimitsFor(10_000).LogRunes)
+	if len(small) >= len(large) || len(small) == 0 {
+		t.Fatalf("small budget kept %d bytes, large kept %d", len(small), len(large))
+	}
+	if !strings.HasSuffix(small, "#200 dave: "+strings.Repeat("a", 90)) {
+		t.Error("the small budget dropped the newest line")
+	}
+}

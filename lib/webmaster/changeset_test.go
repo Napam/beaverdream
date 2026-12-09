@@ -328,7 +328,7 @@ func TestRunRecordsTheDeltaAndTheRejectedCalls(t *testing.T) {
 	}
 	log := RenderLog([]Turn{{
 		ID: 2, Kind: TurnChangeset, VersionID: 2, Said: "added a line", Changes: res.Changes,
-	}}, nil)
+	}}, nil, DefaultLimits().LogRunes)
 	if !strings.Contains(log, "["+res.Changes+"]") {
 		t.Errorf("room log = %q, want the change summary", log)
 	}
@@ -883,8 +883,8 @@ func TestRunReportsModelFailure(t *testing.T) {
 }
 
 func TestSystemPromptIsStable(t *testing.T) {
-	prompt := systemPrompt()
-	if prompt != systemPrompt() {
+	prompt := systemPrompt(Limits{})
+	if prompt != systemPrompt(Limits{}) {
 		t.Fatal("the system prompt is not a stable string")
 	}
 	if !strings.Contains(prompt, strings.TrimSpace(BaseCSS)) {
@@ -1244,4 +1244,14 @@ func TestRunReplaysDeepSeekReasoning(t *testing.T) {
 		}
 	}
 	t.Error("the next request has no assistant tool call")
+}
+
+func TestNewDefaultsRoundsAndReportsModel(t *testing.T) {
+	m := New(openai.NewClient(), "distinctive-model-xyz", 0, "")
+	if m.MaxRounds() != 50 {
+		t.Errorf("rounds = %d, want the 50 default", m.MaxRounds())
+	}
+	if m.Model() != "distinctive-model-xyz" {
+		t.Errorf("model = %q, want distinctive-model-xyz", m.Model())
+	}
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Napam/beaverdream/lib/webmaster"
 	"golang.org/x/net/html"
 )
 
@@ -95,7 +94,8 @@ func TestLobbyGalleryShowsHealthInOrder(t *testing.T) {
 				HealthKnown: true,
 				LastTurnAt:  now.Add(-2 * time.Hour),
 				LastStatus:  "error",
-				PageBytes:   webmaster.PageBytes(),
+				PageBytes:   200_000,
+				PageLimit:   200_000,
 			},
 			{
 				Slug:        "buzzy",
@@ -155,7 +155,8 @@ func TestLobbyGalleryPageBarForAdmins(t *testing.T) {
 		Slug:        "heroes",
 		HealthKnown: true,
 		LastStatus:  "changed",
-		PageBytes:   webmaster.PageBytes() * 95 / 100,
+		PageBytes:   190_000,
+		PageLimit:   200_000,
 	}
 	member, _ := renderLobby(t, AppView{Name: "Ada", Worlds: []AppWorld{full}})
 	if findHTML(member, hasPageSize) != nil {

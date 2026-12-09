@@ -52,15 +52,17 @@ func (h *Handlers) compactRoom(
 	before int64,
 	pageRunes int64,
 	charge promptCharge,
+	limits webmaster.Limits,
+	model webmaster.TurnModel,
 ) error {
 	pageTokens, pageUnit := charge.tokensFor(pageRunes)
-	if pageTokens >= int64(h.compactAfterTokens) {
+	if pageTokens >= int64(limits.CompactTokens) {
 		if !h.pageOverBudget {
 			h.pageOverBudget = true
 			h.logger.Info("The page alone exceeds the compaction budget; not compacting",
 				slog.Int64("page_tokens", pageTokens),
 				slog.String("tokens_unit", pageUnit),
-				slog.Int("budget_tokens", h.compactAfterTokens),
+				slog.Int("budget_tokens", limits.CompactTokens),
 			)
 		}
 		return nil
@@ -101,7 +103,7 @@ func (h *Handlers) compactRoom(
 			tokens, unit = charge.tokens, "reported prompt tokens"
 		}
 		if stats.Turns < int64(h.compactAfterTurns) &&
-			tokens < int64(h.compactAfterTokens) {
+			tokens < int64(limits.CompactTokens) {
 			return nil
 		}
 
@@ -130,7 +132,7 @@ func (h *Handlers) compactRoom(
 			}
 		}
 
-		text, err := h.summarize(ctx, previous, turns)
+		text, err := h.summarize(ctx, previous, turns, limits, model)
 		if err != nil {
 			return err
 		}
@@ -164,6 +166,8 @@ func (h *Handlers) summarize(
 	ctx context.Context,
 	previous string,
 	turns []webmaster.Turn,
+	limits webmaster.Limits,
+	model webmaster.TurnModel,
 ) (string, error) {
 	summaryCtx, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx),
@@ -174,7 +178,7 @@ func (h *Handlers) summarize(
 		return "", summaryCtx.Err()
 	}
 	defer h.releaseModel()
-	text, err := h.runner.Summarize(summaryCtx, previous, turns)
+	text, err := h.runner.Summarize(summaryCtx, previous, turns, limits, model)
 	if err != nil {
 		return "", fmt.Errorf("summarize: %w", err)
 	}

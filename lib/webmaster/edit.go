@@ -51,7 +51,7 @@ func (e *editor) edit(target, old, replacement string) string {
 	// An edit that brings an over-cap page back toward the cap is progress:
 	// refusing it would leave the page stuck over the cap. Only an edit that
 	// grows or holds the size is rejected.
-	sizeErr := checkPageSizeFor(target, next, e.site)
+	sizeErr := e.checkPageSizeFor(target, next)
 	shrink := 0
 	if sizeErr != nil {
 		if len(next) >= before {
@@ -67,7 +67,7 @@ func (e *editor) edit(target, old, replacement string) string {
 	if sizeErr != nil {
 		return fmt.Sprintf(
 			"ok (shrunk %d bytes; still %d over the cap)",
-			shrink, len(e.site.CSS)+len(e.site.HTML)-maxPageLen,
+			shrink, len(e.site.CSS)+len(e.site.HTML)-e.limits.PageBytes,
 		)
 	}
 	return "ok"
@@ -75,11 +75,11 @@ func (e *editor) edit(target, old, replacement string) string {
 
 // checkPageSizeFor measures the page with one field replaced by next, so an
 // edit can tell whether it grew or shrank the page.
-func checkPageSizeFor(target, next string, site Site) error {
+func (e *editor) checkPageSizeFor(target, next string) error {
 	if target == targetCSS {
-		return checkPageSize(next, site.HTML)
+		return checkPageSize(next, e.site.HTML, e.limits.PageBytes)
 	}
-	return checkPageSize(site.CSS, next)
+	return checkPageSize(e.site.CSS, next, e.limits.PageBytes)
 }
 
 // editMissHint describes what the field holds near where old should have
@@ -284,13 +284,13 @@ func cleanCSS(css string) (string, error) {
 
 // checkPageSize enforces the one cap that covers both fields. The error names
 // the overage so the model knows how much to remove instead of guessing.
-func checkPageSize(css, html string) error {
+func checkPageSize(css, html string, limit int) error {
 	total := len(css) + len(html)
-	if total <= maxPageLen {
+	if total <= limit {
 		return nil
 	}
 	return fmt.Errorf(
 		"page is %d bytes, over the %d cap; remove at least %d bytes",
-		total, maxPageLen, total-maxPageLen,
+		total, limit, total-limit,
 	)
 }

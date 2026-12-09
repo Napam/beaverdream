@@ -21,7 +21,7 @@ func (h *Handlers) Budget(w http.ResponseWriter, r *http.Request) {
 	}
 	used, limit := int64(0), int64(0)
 	if h.reg != nil {
-		status, err := h.reg.BudgetStatus(r.Context(), p.IdentityID, h.budget)
+		status, err := h.reg.BudgetStatus(r.Context(), p.IdentityID, h.effectiveBudget(r.Context()))
 		if err != nil {
 			h.logger.Error("Failed to read the budget", slog.Any("error", err))
 			writeStateError(w, http.StatusInternalServerError, "could not read the budget")

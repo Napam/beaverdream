@@ -43,11 +43,11 @@ type ChangesetRunner struct {
 }
 
 // New builds a ChangesetRunner. maxRounds caps how many tool rounds one changeset may
-// take; values below one fall back to 25. effort may be empty, or one of
+// take; values below one fall back to 50. effort may be empty, or one of
 // minimal, low, medium, high, xhigh.
 func New(client openai.Client, model string, maxRounds int, effort string) *ChangesetRunner {
 	if maxRounds <= 0 {
-		maxRounds = 25
+		maxRounds = 50
 	}
 	return &ChangesetRunner{
 		client:    client,
@@ -161,11 +161,25 @@ func (m *ChangesetRunner) RunPosts(
 	if len(triggers) == 0 {
 		triggers = []Post{{Author: "admin"}}
 	}
+	room.Limits = room.Limits.orDefault()
+	maxRounds := m.maxRounds
+	if room.Model.MaxRounds > 0 {
+		maxRounds = room.Model.MaxRounds
+	}
+	outputTokens := maxOutputTokens
+	if room.Model.MaxOutputTokens > 0 {
+		outputTokens = room.Model.MaxOutputTokens
+	}
+	effort := m.effort
+	if room.Model.ReasoningEffortSet {
+		effort = shared.ReasoningEffort(room.Model.ReasoningEffort)
+	}
 	ed := newEditor(current)
+	ed.limits = room.Limits
 	if m.OnSay != nil {
 		ed.say = func(text string) error { return m.OnSay(ctx, text) }
 	}
-	sys := systemPrompt()
+	sys := systemPrompt(room.Limits)
 	usr, sections := userPromptSections(current, room, triggers)
 
 	res := Result{Site: current}
@@ -197,7 +211,7 @@ func (m *ChangesetRunner) RunPosts(
 	// promptSize counts the runes of the text the request carries, so prompt
 	// tokens over it is the provider's real ratio.
 	promptSize := utf8.RuneCountInString(sys) + utf8.RuneCountInString(usr)
-	for work < m.maxRounds {
+	for work < maxRounds {
 		attempt++
 		if m.OnRound != nil {
 			m.OnRound(attempt)
@@ -212,9 +226,9 @@ func (m *ChangesetRunner) RunPosts(
 			StreamOptions: openai.ChatCompletionStreamOptionsParam{
 				IncludeUsage: openai.Bool(true),
 			},
-			MaxTokens:       openai.Int(int64(maxOutputTokens)),
+			MaxTokens:       openai.Int(int64(outputTokens)),
 			Temperature:     openai.Float(0.8),
-			ReasoningEffort: m.effort,
+			ReasoningEffort: effort,
 		}, attempt)
 		stats := RoundStats{
 			Round:      attempt,
@@ -330,7 +344,7 @@ func (m *ChangesetRunner) RunPosts(
 		// A page whose posts this turn's edits hid behind an unclosed tag
 		// gets the same pause, once. Calling done again keeps the page.
 		deferred := ""
-		if ed.done && work+1 < m.maxRounds {
+		if ed.done && work+1 < maxRounds {
 			switch {
 			case ed.rejected > 0:
 				deferred = doneDeferred
@@ -438,7 +452,7 @@ func (m *ChangesetRunner) RunPosts(
 	if res.Reason == "" && truncatedRound > 0 {
 		res.Reason = fmt.Sprintf(
 			"the model hit the %d token output cap in round %d without calling done",
-			maxOutputTokens, truncatedRound,
+			outputTokens, truncatedRound,
 		)
 	}
 	if res.Reason == "" {
@@ -577,6 +591,12 @@ func (m *ChangesetRunner) record(res *Result, message Message) {
 
 // MaxRounds is the round budget this ChangesetRunner was built with.
 func (m *ChangesetRunner) MaxRounds() int { return m.maxRounds }
+
+// Effort is the reasoning effort this ChangesetRunner was built with.
+func (m *ChangesetRunner) Effort() string { return string(m.effort) }
+
+// Model is the model id this ChangesetRunner was built with.
+func (m *ChangesetRunner) Model() string { return m.model }
 
 // outcomeLine is one tool call as a single log line: the name, then what the
 // editor said back, flattened and clipped so the log stays readable. A call

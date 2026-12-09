@@ -1194,11 +1194,15 @@ func TestAppAdminSectionsAndWorldSwitcher(t *testing.T) {
 }
 
 func TestAdminModelListsEverySkillAndTool(t *testing.T) {
-	in := newInstance(t, instanceOptions{})
+	in := newInstance(t, instanceOptions{modelName: "distinctive-model-xyz"})
 	admin := in.newBrowser(t)
 	admin.login(in, "admin", acceptanceAdminPassword)
 
 	page := body(t, admin.get(in.appURLFor("/admin/model")))
+	if !strings.Contains(page, `data-model-name="distinctive-model-xyz"`) ||
+		!strings.Contains(page, "distinctive-model-xyz") {
+		t.Error("model page does not show the configured model name")
+	}
 	for _, skill := range skills.All {
 		if !strings.Contains(page, `data-skill="`+skill.Name+`"`) {
 			t.Errorf("model page is missing skill %q", skill.Name)

@@ -13,6 +13,7 @@ import (
 // half-written page behind.
 type editor struct {
 	site   Site
+	limits Limits
 	reason string
 	reply  string
 	notes  *string
@@ -36,7 +37,7 @@ type editor struct {
 }
 
 func newEditor(site Site) *editor {
-	return &editor{site: site, loaded: map[string]bool{}}
+	return &editor{site: site, limits: DefaultLimits(), loaded: map[string]bool{}}
 }
 
 // run applies one tool call and returns the text fed back to the model. It
@@ -95,7 +96,7 @@ func (e *editor) apply(name, arguments string) string {
 				return "rejected: " + err.Error() + "; nothing was applied"
 			}
 		}
-		if err := checkPageSize(css, page); err != nil {
+		if err := checkPageSize(css, page, e.limits.PageBytes); err != nil {
 			return "rejected: " + err.Error() + "; nothing was applied"
 		}
 		changed := css != e.site.CSS || page != e.site.HTML

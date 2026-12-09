@@ -304,3 +304,48 @@ func TestRetryRefusesWithoutASessionAndOverBudget(t *testing.T) {
 		t.Errorf("turns = %d, want only the failed one", len(turns))
 	}
 }
+
+// The retry budget check reads the stored admin budgets, not only the env
+// budget: a stored per-identity budget of 1 refuses a poster already past it,
+// and clearing the row lets the retry through.
+func TestRetryReadsTheStoredBudget(t *testing.T) {
+	h, queries, failing := failingModel(t)
+	failedPostTurn(t, h, queries)
+	failing.Store(false)
+
+	reg := h.RegistryForTest()
+	ctx := context.Background()
+	if err := reg.RecordUsage(ctx, "dave", h.WorldForTest().ID, 1, 1); err != nil {
+		t.Fatalf("seed usage: %v", err)
+	}
+	if _, err := reg.DB().ExecContext(ctx, `INSERT INTO settings (key, value, updated_at)
+		VALUES (?, '1', strftime('%Y-%m-%dT%H:%M:%fZ'))`,
+		registry.SettingDailyTokensIdentity); err != nil {
+		t.Fatalf("seed stored budget: %v", err)
+	}
+	if rec := retry(t, h); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("retry over the stored budget = %d, want 429", rec.Code)
+	}
+	if h.HasWorkForTest() {
+		t.Error("the refused retry queued work")
+	}
+	if turns, _ := queries.ListChangesets(context.Background(), 5); len(turns) != 1 {
+		t.Fatalf("turns = %d, want only the failed one", len(turns))
+	}
+
+	if _, err := reg.DB().ExecContext(ctx, `DELETE FROM settings WHERE key = ?`,
+		registry.SettingDailyTokensIdentity); err != nil {
+		t.Fatalf("clear stored budget: %v", err)
+	}
+	if rec := retry(t, h); rec.Code != http.StatusNoContent {
+		t.Fatalf(
+			"retry after clearing the stored budget = %d, want 204: %s",
+			rec.Code,
+			rec.Body.String(),
+		)
+	}
+	waitFor(t, "the retry to succeed", func() bool {
+		turns, err := queries.ListChangesets(context.Background(), 5)
+		return err == nil && len(turns) == 2 && turns[0].Status != "running" && !h.HasWorkForTest()
+	})
+}

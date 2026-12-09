@@ -29,7 +29,7 @@ waiting, but the quality may drop.
 
 ## Rounds per turn
 
-`TURN_MAX_ROUNDS` caps the tool rounds one turn may use. The default is `25`. A
+`TURN_MAX_ROUNDS` caps the tool rounds one turn may use. The default is `50`. A
 turn ends when the model calls `done`, or when it runs out of rounds.
 
 ## Cost

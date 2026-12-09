@@ -36,7 +36,7 @@ func TestSetSiteKeepsScriptsAndHandlers(t *testing.T) {
 func TestSetSiteEnforcesThePageCap(t *testing.T) {
 	ed := newEditor(Site{})
 	got := ed.run("set_site", args(t, map[string]string{
-		"html": PostsPlaceholder + strings.Repeat("x", maxPageLen),
+		"html": PostsPlaceholder + strings.Repeat("x", DefaultLimits().PageBytes),
 	}))
 	if !strings.HasPrefix(got, "rejected: page is ") || !strings.Contains(got, "remove at least") {
 		t.Fatalf("got %q, want a page-size rejection with the overage", got)
@@ -61,7 +61,7 @@ func TestSetSiteAcceptsAPageOverTheOldCap(t *testing.T) {
 func TestPageCapCountsCSSAndHTMLTogether(t *testing.T) {
 	ed := newEditor(Site{})
 	got := ed.run("set_site", args(t, map[string]string{
-		"css":  strings.Repeat("c", maxPageLen-100),
+		"css":  strings.Repeat("c", DefaultLimits().PageBytes-100),
 		"html": PostsPlaceholder + strings.Repeat("h", 200),
 	}))
 	if !strings.HasPrefix(got, "rejected: page is ") {
@@ -260,7 +260,7 @@ func TestEditCannotRemoveThePlaceholder(t *testing.T) {
 
 func TestEditEnforcesThePageCap(t *testing.T) {
 	ed := newEditor(Site{
-		CSS:  strings.Repeat("c", maxPageLen-10),
+		CSS:  strings.Repeat("c", DefaultLimits().PageBytes-10),
 		HTML: PostsPlaceholder,
 	})
 	got := ed.run("edit", args(t, map[string]string{
@@ -1127,7 +1127,7 @@ func TestPagePromptListsVisitorAndHiddenHoldings(t *testing.T) {
 // the page stuck.
 func TestEditAcceptsAnOverCapEditThatShrinks(t *testing.T) {
 	ed := newEditor(Site{
-		CSS:  strings.Repeat("c", maxPageLen) + "\nREMOVE-ME-PLEASE",
+		CSS:  strings.Repeat("c", DefaultLimits().PageBytes) + "\nREMOVE-ME-PLEASE",
 		HTML: PostsPlaceholder,
 	})
 	got := ed.run("edit", args(t, map[string]string{
@@ -1137,7 +1137,7 @@ func TestEditAcceptsAnOverCapEditThatShrinks(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	if !ed.dirty || ed.site.CSS != strings.Repeat("c", maxPageLen) {
+	if !ed.dirty || ed.site.CSS != strings.Repeat("c", DefaultLimits().PageBytes) {
 		t.Fatalf("the shrink was not applied: dirty %v, css %d bytes", ed.dirty, len(ed.site.CSS))
 	}
 }
@@ -1146,7 +1146,7 @@ func TestEditAcceptsAnOverCapEditThatShrinks(t *testing.T) {
 // would only apply to pages below it.
 func TestEditRejectsAnOverCapEditThatGrows(t *testing.T) {
 	ed := newEditor(Site{
-		CSS:  strings.Repeat("c", maxPageLen),
+		CSS:  strings.Repeat("c", DefaultLimits().PageBytes),
 		HTML: PostsPlaceholder,
 	})
 	got := ed.run("edit", args(t, map[string]string{
@@ -1155,7 +1155,7 @@ func TestEditRejectsAnOverCapEditThatGrows(t *testing.T) {
 	if !strings.HasPrefix(got, "rejected: page is ") {
 		t.Fatalf("got %q, want a page-size rejection", got)
 	}
-	if ed.dirty || len(ed.site.CSS) != maxPageLen {
+	if ed.dirty || len(ed.site.CSS) != DefaultLimits().PageBytes {
 		t.Fatalf(
 			"a rejected edit changed the page: dirty %v, css %d bytes",
 			ed.dirty, len(ed.site.CSS),

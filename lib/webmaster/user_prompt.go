@@ -81,7 +81,7 @@ func userPromptSections(site Site, room Room, triggers []Post) (string, []Prompt
 	b.WriteString("\n")
 	b.section("room log")
 	b.WriteString("ROOM LOG AFTER THAT, oldest first:\n")
-	if log := RenderLog(room.Log, triggerIDs); log != "" {
+	if log := RenderLog(room.Log, triggerIDs, room.Limits.orDefault().LogRunes); log != "" {
 		b.WriteString(log)
 		b.WriteString("\n")
 	} else {

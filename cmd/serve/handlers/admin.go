@@ -465,8 +465,9 @@ func (h *Handlers) turnMessages(run sqlc.ListChangesetsRow) []webmaster.Message 
 // adminBudget measures the room the way compactRoom does: the turns after the
 // latest summary and the page the next turn reads.
 func (h *Handlers) adminBudget(ctx context.Context, site sqlc.SiteVersion) pages.BudgetView {
+	limits, _ := effectiveLimits(ctx, h.reg, h.cfg, h.logger)
 	budget := pages.BudgetView{
-		LimitTokens: h.compactAfterTokens,
+		LimitTokens: limits.CompactTokens,
 		LimitTurns:  h.compactAfterTurns,
 		PageRunes:   int64(webmaster.PageRunes(h.siteWithShared(ctx, site))),
 	}

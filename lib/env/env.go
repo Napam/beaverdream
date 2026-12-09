@@ -112,7 +112,7 @@ func Load() *Env {
 		OpenAIAPIKey:          loadAPIKey(),
 		OpencodeSessionID:     os.Getenv("OPENCODE_SESSION_ID"),
 		OpenAIReasoningEffort: os.Getenv("OPENAI_REASONING_EFFORT"),
-		ChangesetRounds:       GetEnvInt("TURN_MAX_ROUNDS", 25),
+		ChangesetRounds:       GetEnvInt("TURN_MAX_ROUNDS", 50),
 		LiveReloadHost:        os.Getenv("LIVE_RELOAD_PROXY_HOST"),
 		LiveReloadPort:        os.Getenv("LIVE_RELOAD_PROXY_PORT"),
 	}

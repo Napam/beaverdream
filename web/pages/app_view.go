@@ -1,10 +1,35 @@
 package pages
 
 import (
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Napam/beaverdream/lib/webmaster"
 )
+
+// spaced groups a whole number in thousands, as the integer input does.
+func spaced(n int) string { return webmaster.SpacedInt(int64(n)) }
+
+func spaced64(n int64) string { return webmaster.SpacedInt(n) }
+
+func itoa64(n int64) string { return strconv.FormatInt(n, 10) }
+
+// humanBytes is a byte count in KB or MB with at most one decimal.
+func humanBytes(n int) string {
+	size, unit := float64(n), "B"
+	for _, next := range []string{"KB", "MB"} {
+		if size < 1024 {
+			break
+		}
+		size, unit = size/1024, next
+	}
+	if unit == "B" {
+		return strconv.Itoa(n) + " B"
+	}
+	text := strings.TrimSuffix(strconv.FormatFloat(size, 'f', 1, 64), ".0")
+	return text + " " + unit
+}
 
 // AppWorld is one world in the lobby or the admin list.
 type AppWorld struct {
@@ -23,7 +48,10 @@ type AppWorld struct {
 	LastTurnAt  time.Time
 	LastStatus  string
 	PageBytes   int
-	Alerts      int
+	// PageLimit is the model's page cap in bytes, which the size bar
+	// measures against.
+	PageLimit int
+	Alerts    int
 }
 
 // HealthState is what the card shows at a glance: error, alerts, ok, or none
@@ -55,11 +83,10 @@ func (w AppWorld) HealthRank() int {
 // PagePercent is the current page against the model's page cap, for the card's
 // size bar.
 func (w AppWorld) PagePercent() int {
-	limit := webmaster.PageBytes()
-	if limit <= 0 {
+	if w.PageLimit <= 0 {
 		return 0
 	}
-	percent := w.PageBytes * 100 / limit
+	percent := w.PageBytes * 100 / w.PageLimit
 	if percent > 100 {
 		return 100
 	}
@@ -157,6 +184,7 @@ const (
 	AdminInvites  = "invites"
 	AdminAccounts = "accounts"
 	AdminModel    = "model"
+	AdminSettings = "settings"
 )
 
 // AppSkill is one registered skill, with the body load_skill returns.
@@ -171,6 +199,71 @@ type AppTool struct {
 	Name        string
 	Description string
 	Parameters  string
+}
+
+// AppLimits is the compaction budget and the sizes that follow from it, for
+// the settings tab's limits form.
+type AppLimits struct {
+	CompactTokens int
+	// DefaultTokens is what applies when no setting is stored, so the form
+	// can offer to go back to it.
+	DefaultTokens int
+	FromSetting   bool
+	PageBytes     int
+	LogRunes      int
+	MinTokens     int
+	MaxTokens     int
+}
+
+// AppBudgets is the daily token budgets card: effective values, env values,
+// and whether an admin setting supplies each one.
+type AppBudgets struct {
+	Identity            int64
+	IdentityEnv         int64
+	IdentityFromSetting bool
+	Global              int64
+	GlobalEnv           int64
+	GlobalFromSetting   bool
+	MaxTokens           int64
+}
+
+// AppTurn is the rounds and output cap card, in the same shape.
+type AppTurn struct {
+	Rounds            int
+	RoundsEnv         int
+	RoundsFromSetting bool
+	OutputTokens      int
+	OutputEnv         int
+	OutputFromSetting bool
+	MinRounds         int
+	MaxRounds         int
+	MinOutputTokens   int
+	MaxOutputTokens   int
+}
+
+// AppEffortOption is one reasoning effort choice. Value "" is the provider
+// default.
+type AppEffortOption struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
+// AppEffort is the reasoning effort card: the effective value, the env
+// value, and whether an admin setting supplies it.
+type AppEffort struct {
+	Value       string
+	Env         string
+	FromSetting bool
+	Options     []AppEffortOption
+}
+
+// EffortWord names an effort value for display.
+func EffortWord(value string) string {
+	if value == "" {
+		return "provider default"
+	}
+	return value
 }
 
 // AppView is everything the app's own pages show.
@@ -191,8 +284,8 @@ type AppView struct {
 	CreatedSlug         string
 	WorldCreationOpen   bool
 	WorldCreationKnown  bool
-	// AdminSection is which app admin page is showing: worlds, invites or
-	// accounts. Empty on every other page.
+	// AdminSection is which app admin page is showing: worlds, invites,
+	// accounts, model or settings. Empty on every other page.
 	AdminSection string
 	// Next is where a successful login returns.
 	Next string
@@ -203,8 +296,13 @@ type AppView struct {
 	Worlds     []AppWorld
 	Invites    []AppInviteRow
 	Identities []AppIdentity
+	ModelName  string
 	Skills     []AppSkill
 	Tools      []AppTool
+	Limits     AppLimits
+	Budgets    AppBudgets
+	Turn       AppTurn
+	Effort     AppEffort
 
 	// NewPasswordResetLink is the one-time reset URL after issuing one.
 	NewPasswordResetLink string

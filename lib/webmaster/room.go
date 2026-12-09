@@ -29,19 +29,35 @@ type Room struct {
 	Log     []Turn
 	Notes   string
 	Play    *PlayReport
+	// Limits are the sizes this turn measures against. Zero means the default.
+	Limits Limits
+	// Model holds the per-turn model settings. Zero fields mean the runner's
+	// configured defaults.
+	Model TurnModel
 }
 
-// RenderLog writes the room as plain text. Nothing here is markup: the page
-// stays in the CURRENT sections, and full tool calls stay in the admin view.
-// triggerIDs are shown in the NEW POST section instead, so they are skipped.
-func RenderLog(log []Turn, triggerIDs map[int64]bool) string {
+// TurnModel is the model settings one turn runs under, read once at turn
+// start. ReasoningEffortSet distinguishes an explicit provider default ("")
+// from an unset field, which uses the runner's configured effort.
+type TurnModel struct {
+	MaxRounds          int
+	MaxOutputTokens    int
+	ReasoningEffort    string
+	ReasoningEffortSet bool
+}
+
+// RenderLog writes the room as plain text, dropping the oldest lines once it
+// passes budget runes. Nothing here is markup: the page stays in the CURRENT
+// sections, and full tool calls stay in the admin view. triggerIDs are shown
+// in the NEW POST section instead, so they are skipped.
+func RenderLog(log []Turn, triggerIDs map[int64]bool, budget int) string {
 	lines := logLines(log, triggerIDs)
 
 	total := 0
 	first := len(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
 		total += len([]rune(lines[i])) + 1
-		if total > roomLogBudget {
+		if total > budget {
 			break
 		}
 		first = i

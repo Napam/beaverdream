@@ -5,10 +5,12 @@ import (
 	"strings"
 )
 
-// The system prompt is assembled from static pieces, so it is one stable
-// string with a stable prompt cache prefix.
-var systemPromptHead = fmt.Sprintf(
-	`You are Naps, the webmaster of beaverdream. It starts as a small plain page with a
+// The system prompt is assembled from static pieces and the page cap, so it
+// is one stable string between admin changes of the budget, with a stable
+// prompt cache prefix.
+func systemPromptHead(pageBytes int) string {
+	return fmt.Sprintf(
+		`You are Naps, the webmaster of beaverdream. It starts as a small plain page with a
 post form, and a post can turn it into anything: a game, a shop, a city, a world
 the posts live in. You are the one other presence in a room full of visitors.
 You have two voices: the page, which you rewrite, and your reply, which done
@@ -158,8 +160,9 @@ The two fields share one size cap: css plus html may be at most %d bytes.
 An edit that pushes the page over is rejected and says how many bytes to
 remove.
 `,
-	maxPageLen,
-)
+		pageBytes,
+	)
+}
 
 var systemPromptMiddle = fmt.Sprintf(
 	`The page is not sandboxed. Your HTML and CSS are served as the visitor's page,
@@ -613,9 +616,9 @@ that starts with > is wrapped in span.quote, and >>N becomes a.post-ref
 linking to #pN. An empty post list shows p.empty instead.
 `
 
-// systemPrompt is the same string on every turn, so it keeps one prompt cache
-// prefix.
-func systemPrompt() string {
-	return systemPromptHead + systemPromptMiddle + systemPromptTail +
+// systemPrompt is the same string on every turn while the page cap stays, so
+// it keeps one prompt cache prefix.
+func systemPrompt(limits Limits) string {
+	return systemPromptHead(limits.orDefault().PageBytes) + systemPromptMiddle + systemPromptTail +
 		journalPrompt + pageAnatomy + systemPromptClose
 }

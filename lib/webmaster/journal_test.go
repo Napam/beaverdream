@@ -59,7 +59,7 @@ func TestParseJournalSchemaNormalizesStoredKeys(t *testing.T) {
 
 // The system prompt is built with Sprintf from the server's constants.
 func TestSystemPromptFormats(t *testing.T) {
-	if strings.Contains(systemPrompt(), "%!") {
+	if strings.Contains(systemPrompt(Limits{}), "%!") {
 		t.Error("prompt has a formatting error")
 	}
 }

@@ -33,6 +33,11 @@ scripts off the origin that holds the app session.
 - `/admin/model`: the registered skills and the tools the webmaster can call,
   read from the same definitions the model requests use. Skill bodies open in
   place; tool parameter schemas are shown as JSON.
+- `/admin/settings`: the prompt budget (tokens before the room is compacted),
+  with the page cap and room log budget it implies. The same tab also sets the daily token budgets (0 is unlimited),
+  rounds per turn and the output cap, and the reasoning effort. Each field has an Override env toggle: on pins the saved value, off uses the env value and saving deletes the saved override. Each card
+  shows whether its value comes from an admin setting or from the env, and
+  the env value.
 - `/admin/worlds/{slug}/...`: one world's changesets, site tools and data page.
   `/admin/worlds/{slug}/changesets`, `/admin/worlds/{slug}/site` and
   `/admin/worlds/{slug}/journal` are the main ones. The site tab holds the

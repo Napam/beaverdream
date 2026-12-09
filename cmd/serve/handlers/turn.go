@@ -211,10 +211,16 @@ func (h *Handlers) runChangesetHeld(
 		currentSite.ChangesSinceHeal = int(count)
 	}
 
+	// The budget and the model settings are read once, so a change by an
+	// admin applies from the next turn and never splits one.
+	limits, _ := effectiveLimits(ctx, h.reg, h.cfg, h.logger)
+	model := effectiveTurnModel(ctx, h.reg, h.cfg, h.runner, h.logger)
 	room, err := h.roomFor(ctx, turn.ID)
 	if err != nil {
 		return webmaster.Result{}, err
 	}
+	room.Limits = limits
+	room.Model = model
 	// What visitors did on the page being replaced is the only report the
 	// model gets from the browser. A version with no counters adds nothing.
 	room.Play = h.versionPlay(ctx, current)
@@ -249,7 +255,7 @@ func (h *Handlers) runChangesetHeld(
 		h.logger.Warn("Changeset ended without done",
 			slog.Int64("turn_id", turn.ID),
 			slog.Int("rounds", len(res.Rounds)),
-			slog.Int("max_rounds", h.runner.MaxRounds()),
+			slog.Int("max_rounds", model.MaxRounds),
 			slog.String("status", status),
 			slog.String("reason", res.Reason),
 			slog.Bool("changed", res.Changed),
@@ -392,6 +398,8 @@ func (h *Handlers) runChangesetHeld(
 			turn.ID,
 			int64(webmaster.PageRunes(nextPage)),
 			promptChargeFromMessages(messagesJSON),
+			limits,
+			model,
 		); err != nil {
 			h.logger.Error("Failed to compact the room", slog.Any("error", err))
 		}

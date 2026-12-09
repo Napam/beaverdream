@@ -1784,8 +1784,8 @@ func TestCompactionFiresAtDefaultThresholds(t *testing.T) {
 	ctx := context.Background()
 
 	// About 296 runes per turn after the 280-rune clip. The default prompt
-	// budget is 200k tokens, so 3000 posts clear it.
-	const posts = 3000
+	// budget is 500k tokens, so 7500 posts clear it.
+	const posts = 7500
 	for i := 1; i <= posts; i++ {
 		if _, err := queries.CreatePost(ctx, sqlc.CreatePostParams{
 			Author: "dave",

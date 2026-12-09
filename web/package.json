@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "dependencies": {
+    "lit": "^3.3.3",
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {

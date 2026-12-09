@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/shared"
 )
 
 // The summarizer is the only extra model call the server makes. It runs once
@@ -33,15 +34,26 @@ func (m *ChangesetRunner) Summarize(
 	ctx context.Context,
 	previous string,
 	turns []Turn,
+	limits Limits,
+	model TurnModel,
 ) (string, error) {
+	effort := m.effort
+	if model.ReasoningEffortSet {
+		effort = shared.ReasoningEffort(model.ReasoningEffort)
+	}
+	maxTokens := int64(summaryMaxTokens)
+	if model.MaxOutputTokens > 0 && int64(model.MaxOutputTokens) < maxTokens {
+		maxTokens = int64(model.MaxOutputTokens)
+	}
 	resp, err := m.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model: openai.ChatModel(m.model),
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.SystemMessage(summarySystemText),
-			openai.UserMessage(summaryPrompt(previous, turns)),
+			openai.UserMessage(summaryPrompt(previous, turns, limits.orDefault().LogRunes)),
 		},
-		MaxTokens:   openai.Int(summaryMaxTokens),
-		Temperature: openai.Float(0.3),
+		MaxTokens:       openai.Int(maxTokens),
+		Temperature:     openai.Float(0.3),
+		ReasoningEffort: effort,
 	})
 	if err != nil {
 		return "", fmt.Errorf("summary completion: %w", err)
@@ -56,7 +68,7 @@ func (m *ChangesetRunner) Summarize(
 	return truncateRunes(text, summaryMaxLen), nil
 }
 
-func summaryPrompt(previous string, turns []Turn) string {
+func summaryPrompt(previous string, turns []Turn, logRunes int) string {
 	var b strings.Builder
 	b.WriteString("PREVIOUS SUMMARY:\n")
 	if notes := strings.TrimSpace(previous); notes != "" {
@@ -67,7 +79,7 @@ func summaryPrompt(previous string, turns []Turn) string {
 	}
 
 	b.WriteString("\nNEW TURNS:\n")
-	if log := RenderLog(turns, nil); log != "" {
+	if log := RenderLog(turns, nil, logRunes); log != "" {
 		b.WriteString(log)
 	} else {
 		b.WriteString("(nothing new)\n")

@@ -124,17 +124,21 @@ func run(logger *slog.Logger) error {
 	}
 
 	cfg := handlers.Config{
-		AppPort:        env.Vars.AppPort,
-		AppURL:         env.Vars.AppURL,
-		PlayPort:       env.Vars.PlayPort,
-		PlayURL:        env.Vars.PlayURL,
-		SecureCookies:  secureCookies,
-		AppSessionTTL:  env.Vars.AppSessionTTL,
-		PlaySessionTTL: env.Vars.PlaySessionTTL,
-		DatastarSrc:    beaverdream.StaticRootPath("static/datastar.js"),
-		ThreeSrc:       beaverdream.StaticRootPath("static/three.module.js"),
-		ThreeAddonsSrc: beaverdream.StaticRootPath("static/three-addons.js"),
-		ZzfxSrc:        beaverdream.StaticRootPath("static/zzfx.js"),
+		AppPort:            env.Vars.AppPort,
+		AppURL:             env.Vars.AppURL,
+		PlayPort:           env.Vars.PlayPort,
+		PlayURL:            env.Vars.PlayURL,
+		SecureCookies:      secureCookies,
+		AppSessionTTL:      env.Vars.AppSessionTTL,
+		PlaySessionTTL:     env.Vars.PlaySessionTTL,
+		TurnMaxRounds:      env.Vars.ChangesetRounds,
+		MaxOutputTokens:    webmaster.DefaultMaxOutputTokens(),
+		ReasoningEffort:    env.Vars.OpenAIReasoningEffort,
+		ReasoningEffortSet: true,
+		DatastarSrc:        beaverdream.StaticRootPath("static/datastar.js"),
+		ThreeSrc:           beaverdream.StaticRootPath("static/three.module.js"),
+		ThreeAddonsSrc:     beaverdream.StaticRootPath("static/three-addons.js"),
+		ZzfxSrc:            beaverdream.StaticRootPath("static/zzfx.js"),
 	}
 	app := handlers.NewApp(logger, reg, manager, newRunner, handlers.AppConfig{
 		Config: cfg,

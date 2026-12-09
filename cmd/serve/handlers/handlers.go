@@ -31,11 +31,22 @@ type Config struct {
 	// __Host- prefix. It is decided once at startup and never from a request.
 	SecureCookies bool
 	// CompactAfterTokens is the estimated whole-prompt size that triggers
-	// compaction. Zero uses webmaster.CompactAfterTokens.
+	// compaction when no admin setting exists. Zero uses
+	// webmaster.CompactAfterTokens.
 	CompactAfterTokens int
 	// CompactAfterTurns is the turn-count backstop for very short turns.
 	// Zero uses the default.
 	CompactAfterTurns int
+	// TurnMaxRounds and MaxOutputTokens are the env defaults for a turn's
+	// rounds and output cap when no admin setting exists. Zero falls back to
+	// the runner's rounds and webmaster.DefaultMaxOutputTokens.
+	TurnMaxRounds   int
+	MaxOutputTokens int
+	// ReasoningEffort is the env default effort. ReasoningEffortSet marks it
+	// as configured (main always sets it, possibly empty); without it a
+	// handler falls back to the runner's effort.
+	ReasoningEffort    string
+	ReasoningEffortSet bool
 	// DatastarSrc is the script path the world loads Datastar from, content
 	// hashed in production. Empty uses webmaster.DatastarPath.
 	DatastarSrc string
@@ -135,8 +146,7 @@ type Handlers struct {
 	closeOnce sync.Once
 	workerWG  sync.WaitGroup
 
-	compactAfterTokens int
-	compactAfterTurns  int
+	compactAfterTurns int
 	// pageOverBudget makes the "page alone is too big" log fire once per
 	// stretch. Guarded by mu.
 	pageOverBudget bool
@@ -177,8 +187,7 @@ func New(d Deps) *Handlers {
 		wake:          make(chan struct{}, 1),
 		stop:          make(chan struct{}),
 
-		compactAfterTokens: d.Config.CompactAfterTokens,
-		compactAfterTurns:  d.Config.CompactAfterTurns,
+		compactAfterTurns: d.Config.CompactAfterTurns,
 	}
 	h.setWorld(d.World)
 
@@ -187,9 +196,6 @@ func New(d Deps) *Handlers {
 	}
 	if h.cfg.PlayPort == "" {
 		h.cfg.PlayPort = "6932"
-	}
-	if h.compactAfterTokens <= 0 {
-		h.compactAfterTokens = webmaster.CompactAfterTokens
 	}
 	if h.compactAfterTurns <= 0 {
 		h.compactAfterTurns = defaultCompactAfterTurns

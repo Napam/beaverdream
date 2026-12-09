@@ -548,6 +548,54 @@ func TestRunRequiresAToolCall(t *testing.T) {
 	}
 }
 
+// A provider that accepts only tool_choice auto gets the round resent with
+// auto after rejecting required, and later rounds stay on auto.
+func TestRunFallsBackToAutoToolChoice(t *testing.T) {
+	var choices []any
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ToolChoice any `json:"tool_choice"`
+		}
+		_ = json.Unmarshal(body, &req)
+		choices = append(choices, req.ToolChoice)
+		if req.ToolChoice == "required" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			bad, _ := json.Marshal(map[string]any{"error": map[string]any{
+				"message": "only \"auto\" is supported for tool_choice. \"required\" is not supported",
+				"type":    "server_error",
+				"code":    "upstream_error",
+			}})
+			_, _ = w.Write(bad)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	if _, err := m.Run(
+		context.Background(),
+		Site{CSS: "body{margin:0}", HTML: PostsPlaceholder},
+		Room{},
+		Post{Author: "dave", Body: "mocknoop"},
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := []any{"required", "auto"}
+	if len(choices) != len(want) {
+		t.Fatalf("completions = %v, want %v", choices, want)
+	}
+	for i, choice := range choices {
+		if choice != want[i] {
+			t.Errorf("completion %d tool_choice = %v, want %v", i+1, choice, want[i])
+		}
+	}
+}
+
 // A model that answers in words with no tool call ends the turn in one round,
 // whatever the budget says. The reason must name that round, not the budget.
 func TestRunStopsOnAProseReply(t *testing.T) {

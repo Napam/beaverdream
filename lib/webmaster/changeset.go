@@ -3,8 +3,10 @@ package webmaster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -208,6 +210,11 @@ func (m *ChangesetRunner) RunPosts(
 	// round does not use one up; attempt numbers every request, and the
 	// resample and stall caps bound the retries.
 	work, attempt, stallStreak := 0, 0, 0
+	// toolChoice starts at required. A provider that rejects it outright
+	// (some accept only auto) gets the same round resent with auto, and the
+	// turn stays on auto from there.
+	toolChoice := toolChoiceRequired
+	choiceFellBack := false
 	// promptSize counts the runes of the text the request carries, so prompt
 	// tokens over it is the provider's real ratio.
 	promptSize := utf8.RuneCountInString(sys) + utf8.RuneCountInString(usr)
@@ -217,11 +224,11 @@ func (m *ChangesetRunner) RunPosts(
 			m.OnRound(attempt)
 		}
 		roundStart := time.Now()
-		reply, err := m.complete(ctx, openai.ChatCompletionNewParams{
+		params := openai.ChatCompletionNewParams{
 			Model:      openai.ChatModel(m.model),
 			Messages:   messages,
 			Tools:      toolParams(),
-			ToolChoice: toolChoiceRequired,
+			ToolChoice: toolChoice,
 			// Without include_usage a stream reports no tokens at all.
 			StreamOptions: openai.ChatCompletionStreamOptionsParam{
 				IncludeUsage: openai.Bool(true),
@@ -229,7 +236,14 @@ func (m *ChangesetRunner) RunPosts(
 			MaxTokens:       openai.Int(int64(outputTokens)),
 			Temperature:     openai.Float(0.8),
 			ReasoningEffort: effort,
-		}, attempt)
+		}
+		reply, err := m.complete(ctx, params, attempt)
+		if err != nil && !choiceFellBack && toolChoiceRejected(err) {
+			choiceFellBack = true
+			toolChoice = toolChoiceAuto
+			params.ToolChoice = toolChoice
+			reply, err = m.complete(ctx, params, attempt)
+		}
 		stats := RoundStats{
 			Round:      attempt,
 			Elapsed:    time.Since(roundStart),
@@ -537,9 +551,24 @@ func pause(ctx context.Context, base time.Duration) error {
 
 // toolChoiceRequired makes every response a tool call. The model's only way
 // to talk is done, so a prose reply is always a lost turn. It is safe on every
-// round: done ends the loop.
+// round: done ends the loop. toolChoiceAuto is the fallback for providers
+// that reject required outright: the round is resent once with it.
 var toolChoiceRequired = openai.ChatCompletionToolChoiceOptionUnionParam{
 	OfAuto: openai.String(string(openai.ChatCompletionToolChoiceOptionAutoRequired)),
+}
+
+var toolChoiceAuto = openai.ChatCompletionToolChoiceOptionUnionParam{
+	OfAuto: openai.String(string(openai.ChatCompletionToolChoiceOptionAutoAuto)),
+}
+
+// toolChoiceRejected reports whether the provider refused the request over
+// tool_choice itself, as opposed to any other bad request.
+func toolChoiceRejected(err error) bool {
+	var apiErr *openai.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	return strings.Contains(apiErr.RawJSON(), "tool_choice")
 }
 
 // doneDeferred is the result of a done call that shared its response with a

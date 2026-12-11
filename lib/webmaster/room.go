@@ -140,6 +140,8 @@ func renderChangesetTurn(turn Turn) string {
 	fmt.Fprintf(&b, "%q", said)
 
 	switch {
+	case turn.Status == "error":
+		b.WriteString(" [failed before writing the page]")
 	case turn.Changes != "":
 		fmt.Fprintf(&b, " [%s]", turn.Changes)
 	case turn.Status == "kept":

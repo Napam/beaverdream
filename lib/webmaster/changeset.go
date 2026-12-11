@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -194,9 +196,7 @@ func (m *ChangesetRunner) RunPosts(
 		openai.UserMessage(usr),
 	}
 
-	hiddenWarned := false
-	journalWarned := false
-	pageWarned := false
+	warned := map[string]bool{}
 	// Rounds that arrived entirely as unparseable arguments. They are
 	// resampled, never appended to the conversation; the cap is a backstop.
 	brokenArgumentRounds := 0
@@ -360,34 +360,18 @@ func (m *ChangesetRunner) RunPosts(
 		// gets the same pause, once. Calling done again keeps the page.
 		deferred := ""
 		if ed.done && work+1 < maxRounds {
-			switch {
-			case ed.rejected > 0:
+			if ed.rejected > 0 {
 				deferred = doneDeferred
-			case !hiddenWarned:
-				if what := PostsSwallowedBy(
-					ed.site,
-				); what != "" &&
-					PostsSwallowedBy(current) == "" {
-					deferred = fmt.Sprintf(doneHidesPosts, what)
-					hiddenWarned = true
-				}
-			}
-			if deferred == "" && !journalWarned {
-				missing := MissingJournalKeys(ed.site)
-				// Only this turn's loss counts. A page that already had a
-				// missing key should not defer every later turn.
-				if len(missing) > 0 && len(MissingJournalKeys(current)) == 0 {
-					deferred = fmt.Sprintf(doneDropsJournal, strings.Join(missing, ", "))
-					journalWarned = true
-				}
-			}
-			// A script that does not parse kills the whole block, so the page
-			// stops working while looking edited. Give the model one chance to
-			// repair what this turn broke; the second done keeps the page.
-			if deferred == "" && !pageWarned && ed.site.HTML != current.HTML {
-				if problems := CheckPage(ed.site.HTML); len(problems) > 0 {
-					deferred = fmt.Sprintf(doneBreaksScripts, strings.Join(problems, "\n"))
-					pageWarned = true
+			} else {
+				problems, _ := ShipProblems(ctx, current, ed.site)
+				for _, problem := range problems {
+					if warned[problem.check] {
+						continue
+					}
+					warned[problem.check] = true
+					deferred = "not finished: " + problem.Message +
+						". Fix it and call done again, or call done again to keep the page as it is."
+					break
 				}
 			}
 		}
@@ -440,31 +424,7 @@ func (m *ChangesetRunner) RunPosts(
 		work++
 	}
 
-	// Shadow mode: log the scope problems this turn introduced and never defer
-	// or pause on them. The check runs on the page the turn ships, whatever
-	// ended it, and a schema-only change moves the journal keys the scripts
-	// open. One rewrite can introduce many findings at once, so the log keeps
-	// scopeLogLimit of them and counts the rest.
-	if ed.site.HTML != current.HTML ||
-		ed.site.JournalSchema != current.JournalSchema {
-		shown, more := 0, 0
-		for _, finding := range NewScopeFindings(ctx, current, ed.site) {
-			if shown == scopeLogLimit {
-				more++
-				continue
-			}
-			shown++
-			slog.WarnContext(ctx, "Page scope problem",
-				slog.String("rule", finding.Rule),
-				slog.String("name", finding.Name),
-				slog.Int("line", finding.Line),
-			)
-		}
-		if more > 0 {
-			slog.WarnContext(ctx, "Page scope problems not shown",
-				slog.Int("count", more))
-		}
-	}
+	LogScopeFindings(ctx, slog.Default(), introducedScopeFindings(ctx, current, ed.site))
 
 	res.Site = ed.site
 	res.Done = ed.done
@@ -606,21 +566,189 @@ func toolChoiceRejected(err error) bool {
 // rejected call.
 const doneDeferred = "not finished: a call above was rejected. Fix it, then call done again."
 
-// doneHidesPosts is the result of a done call whose page hides every post
-// behind something left open before {{posts}}.
-const doneHidesPosts = "not finished: %s before {{posts}} hides every post. " +
-	"Close it and call done again, or call done again to keep the page as it is."
+// ShipProblem is a page problem a caller can override.
+type ShipProblem struct {
+	check   string
+	Message string
+}
 
-// doneDropsJournal is the result of a done call whose page no longer opens a
-// declared journal key with a literal name.
-const doneDropsJournal = "not finished: no script opens journal key %s with a quoted literal. " +
-	"Use bd.journal(\"KEY\") with that key's name, then call done again. " +
-	"If you intend to hide the feed, omit it from set_journal_schema; its rows remain stored."
+// ShipProblems checks the final page and schemas for both done and publish.
+// It also returns all introduced scope findings for the server log.
+func ShipProblems(ctx context.Context, current, next Site) ([]ShipProblem, []ScopeFinding) {
+	var problems []ShipProblem
+	if next.HTML != current.HTML {
+		if what := PostsSwallowedBy(next); what != "" && PostsSwallowedBy(current) == "" {
+			problems = append(problems, ShipProblem{
+				check:   "posts",
+				Message: what + " before {{posts}} hides every post",
+			})
+		}
+	}
+	if missing := newKeys(MissingJournalKeys(current), MissingJournalKeys(next)); len(missing) > 0 {
+		problems = append(problems, ShipProblem{
+			check: "journal",
+			Message: fmt.Sprintf(
+				"no script opens journal key %s with a quoted literal. "+
+					"Open it with bd.journal(\"KEY\") or omit it from the schema; its rows remain stored",
+				strings.Join(missing, ", "),
+			),
+		})
+	}
+	if next.HTML != current.HTML {
+		if scripts := CheckPage(next.HTML); len(scripts) > 0 {
+			problems = append(
+				problems,
+				ShipProblem{"scripts", "page scripts: " + strings.Join(scripts, "\n")},
+			)
+		}
+	}
+	if problem := schemaPairProblem(current, next); problem != "" {
+		problems = append(problems, ShipProblem{"state", problem})
+	}
+	findings := introducedScopeFindings(ctx, current, next)
+	if names := scopeDeferProblem(findings); names != "" {
+		problems = append(
+			problems,
+			ShipProblem{"scope", "the page introduced scope errors: " + names},
+		)
+	}
+	return problems, findings
+}
 
-// doneBreaksScripts is the result of a done call whose page has JavaScript a
-// browser will refuse. One broken block is enough to stop a whole module.
-const doneBreaksScripts = "not finished: the page has script errors:\n%s\n" +
-	"Repair them with edit, then call done again, or call done again to keep the page as it is."
+func introducedScopeFindings(ctx context.Context, current, next Site) []ScopeFinding {
+	if current.HTML == next.HTML &&
+		NormalizeSchema(current.JournalSchema) == NormalizeSchema(next.JournalSchema) {
+		return nil
+	}
+	return NewScopeFindings(ctx, current, next)
+}
+
+// LogScopeFindings reports both gating and advisory findings on a shipped page.
+func LogScopeFindings(ctx context.Context, logger *slog.Logger, findings []ScopeFinding) {
+	for i, finding := range findings {
+		if i == scopeLogLimit {
+			logger.WarnContext(
+				ctx,
+				"Page scope problems not shown",
+				slog.Int("count", len(findings)-i),
+			)
+			break
+		}
+		logger.WarnContext(ctx, "Page scope problem",
+			slog.String("rule", finding.Rule),
+			slog.String("name", finding.Name),
+			slog.Int("line", finding.Line),
+		)
+	}
+}
+
+// scopeDeferLimit is how many introduced findings a deferred done names. The
+// log still keeps the rest.
+const scopeDeferLimit = 5
+
+// The calls and bindings that name a state key. The patterns ask for the
+// literal key, because the runtime needs a literal to open it.
+var (
+	stateCallOpen = regexp.MustCompile(
+		`bd\.state\.(?:add|spend|trade|live|price)\(\s*["']([a-z0-9_-]+)["']`,
+	)
+	stateMarkOpen  = regexp.MustCompile(`(?:\$shared|\$mine|\$tops)\.([a-z0-9_-]+)`)
+	stateRouteOpen = regexp.MustCompile(`\bstate/([a-z0-9_-]+)`)
+)
+
+// schemaPairProblem names the state keys this turn's page uses without a
+// declaration behind them. It compares against the page the turn started from,
+// so a key the page already probed on purpose stays quiet. Journal keys are
+// the scope check's journal-key rule, which skips a probe inside a try/catch.
+func schemaPairProblem(current, next Site) string {
+	keys := newKeys(undeclaredStateKeys(current), undeclaredStateKeys(next))
+	if len(keys) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"the page uses state key(s) %s, which the state schema does not declare",
+		strings.Join(keys, ", "),
+	)
+}
+
+// undeclaredStateKeys lists the state keys the page names that the state
+// schema does not declare.
+func undeclaredStateKeys(site Site) []string {
+	declared := ParseStateSchema(site.StateSchema)
+	seen := map[string]bool{}
+	for _, re := range []*regexp.Regexp{stateCallOpen, stateMarkOpen, stateRouteOpen} {
+		for _, key := range openedKeys(re, site.HTML) {
+			if _, ok := declared[key]; !ok {
+				seen[key] = true
+			}
+		}
+	}
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// openedKeys lists the first group of every match, once each and sorted, so a
+// message reads the same whatever order the page names its keys.
+func openedKeys(re *regexp.Regexp, page string) []string {
+	seen := map[string]bool{}
+	var keys []string
+	for _, match := range re.FindAllStringSubmatch(page, -1) {
+		if seen[match[1]] {
+			continue
+		}
+		seen[match[1]] = true
+		keys = append(keys, match[1])
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// newKeys returns the names in next that old did not carry.
+func newKeys(old, next []string) []string {
+	had := make(map[string]bool, len(old))
+	for _, key := range old {
+		had[key] = true
+	}
+	var keys []string
+	for _, key := range next {
+		if !had[key] {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// scopeDeferProblem names the findings this turn introduced under the rules
+// that gate done: an unbound name, a startup read before its declaration, or a
+// journal key the schema does not declare. The journal rule skips a probe
+// inside a try/catch. time-text and startup-var stay in the log only.
+func scopeDeferProblem(findings []ScopeFinding) string {
+	var names []string
+	more := 0
+	for _, finding := range findings {
+		switch finding.Rule {
+		case scopeNoUndef, scopeStartupTDZ, scopeJournalKey:
+		default:
+			continue
+		}
+		if len(names) == scopeDeferLimit {
+			more++
+			continue
+		}
+		names = append(names, finding.Rule+" "+finding.Name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	if more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(names, ", ")
+}
 
 // reportRound records one finished completion on the result and tells the
 // listener.

@@ -140,10 +140,10 @@ const (
 	MaxReasonLen   = 300
 	minStateOpts   = 2
 	defaultListMax = 20
-	// maxNotesLen is the longest notes kept. Notes are the model's own
+	// MaxNotesLen is the longest notes kept. Notes are the model's own
 	// memory of the world, copied forward every turn, so a big world needs
 	// room for its systems without hitting the cap.
-	maxNotesLen = 2000
+	MaxNotesLen = 2000
 )
 
 // providerToolMarkup is DeepSeek's native tool-call delimiter, U+FF5C on each

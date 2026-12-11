@@ -63,7 +63,8 @@ type JournalTailRow struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-type journalKeyInput struct {
+// JournalKeyInput is one declared journal key as a caller writes it.
+type JournalKeyInput struct {
 	Name   string `json:"name"`
 	Max    int    `json:"max"`
 	Rules  int    `json:"rules"`
@@ -103,7 +104,7 @@ func normalizeJournalKey(key JournalKey) JournalKey {
 
 // cleanJournalSchema validates the model's journal keys and stores them as a
 // compact JSON object.
-func cleanJournalSchema(keys []journalKeyInput) (string, error) {
+func cleanJournalSchema(keys []JournalKeyInput) (string, error) {
 	if len(keys) > maxJournalKeys {
 		return "", fmt.Errorf("at most %d journal keys", maxJournalKeys)
 	}
@@ -161,9 +162,51 @@ func journalRules(
 		}
 	}
 	if used > 0 && requested <= used {
-		return used + 1, requested > 0, nil
+		return used + 1, true, nil
 	}
 	return requested, false, nil
+}
+
+// CleanJournalSchema validates declared journal keys against the schema they
+// replace and the rules numbers stored rows carry, so a key declared again
+// never reuses a number older rows hold. current is the declared schema today
+// and used is the highest rules number stored per key. It returns the stored
+// schema and one note per key whose number moved.
+func CleanJournalSchema(
+	keys []JournalKeyInput,
+	current map[string]JournalKey,
+	used map[string]int,
+) (string, []string, error) {
+	var raised []string
+	for i := range keys {
+		name := strings.TrimSpace(keys[i].Name)
+		old, ok := current[name]
+		rules, bumped, err := journalRules(keys[i].Rules, old, ok, used[name])
+		if err != nil {
+			return "", nil, fmt.Errorf("rules for %q %s", name, err.Error())
+		}
+		if bumped {
+			raised = append(raised, fmt.Sprintf(
+				"rules for %q raised to %d, because stored rows already carry %d",
+				name, rules, used[name],
+			))
+		}
+		keys[i].Rules = rules
+		if ok && keys[i].Max <= 0 {
+			keys[i].Max = old.Max
+		}
+		// latest is opt-in per key and a plain bool cannot tell an omitted
+		// flag from false, so an omitted one keeps what the key declared.
+		if ok && keys[i].Latest == nil {
+			kept := old.Latest
+			keys[i].Latest = &kept
+		}
+	}
+	schema, err := cleanJournalSchema(keys)
+	if err != nil {
+		return "", nil, err
+	}
+	return schema, raised, nil
 }
 
 // journalCall matches the runtime call that opens one feed. The guard asks for
@@ -195,6 +238,25 @@ func MissingJournalKeys(site Site) []string {
 	}
 	sort.Strings(missing)
 	return missing
+}
+
+// DroppedJournalWarning names removed keys the revised page still opens.
+func DroppedJournalWarning(current, next Site) string {
+	declared := ParseJournalSchema(next.JournalSchema)
+	var dropped []string
+	for key := range ParseJournalSchema(current.JournalSchema) {
+		if _, ok := declared[key]; !ok && journalCall(key).MatchString(next.HTML) {
+			dropped = append(dropped, key)
+		}
+	}
+	if len(dropped) == 0 {
+		return ""
+	}
+	sort.Strings(dropped)
+	return fmt.Sprintf(
+		"the page still opens %s, which this schema omits; its writes will be refused",
+		strings.Join(dropped, ", "),
+	)
 }
 
 // CleanJournalPayload keeps a journal write small and valid. The server never

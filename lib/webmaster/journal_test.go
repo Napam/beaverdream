@@ -16,7 +16,7 @@ import (
 )
 
 func TestCleanJournalSchema(t *testing.T) {
-	raw, err := cleanJournalSchema([]journalKeyInput{
+	raw, err := cleanJournalSchema([]JournalKeyInput{
 		{Name: "moves", Max: 10},
 		{Name: "chat"},
 	})
@@ -69,7 +69,7 @@ func latestFlag(v bool) *bool { return &v }
 // A key can keep one row per visitor. The flag is part of the stored schema
 // and defaults off, so a key that never asks for it is a normal log.
 func TestJournalLatestFlag(t *testing.T) {
-	raw, err := cleanJournalSchema([]journalKeyInput{
+	raw, err := cleanJournalSchema([]JournalKeyInput{
 		{Name: "presence", Latest: latestFlag(true)},
 		{Name: "chat"},
 	})
@@ -142,11 +142,11 @@ func TestJournalSchemaLatestSurvivesOmission(t *testing.T) {
 }
 
 func TestCleanJournalSchemaRejects(t *testing.T) {
-	cases := map[string][]journalKeyInput{
+	cases := map[string][]JournalKeyInput{
 		"bad name":   {{Name: "Moves!"}},
 		"too short":  {{Name: "ab"}},
 		"duplicate":  {{Name: "aaa"}, {Name: "aaa"}},
-		"too many":   make([]journalKeyInput, maxJournalKeys+1),
+		"too many":   make([]JournalKeyInput, maxJournalKeys+1),
 		"empty name": {{Name: ""}},
 		"leading _":  {{Name: "_abc"}},
 	}
@@ -160,14 +160,14 @@ func TestCleanJournalSchemaRejects(t *testing.T) {
 // The cap allows exactly maxJournalKeys feeds and refuses one more, so a
 // world can keep each kind of event in its own key instead of multiplexing.
 func TestCleanJournalSchemaKeyLimit(t *testing.T) {
-	keys := make([]journalKeyInput, maxJournalKeys)
+	keys := make([]JournalKeyInput, maxJournalKeys)
 	for i := range keys {
-		keys[i] = journalKeyInput{Name: fmt.Sprintf("k%02d", i)}
+		keys[i] = JournalKeyInput{Name: fmt.Sprintf("k%02d", i)}
 	}
 	if _, err := cleanJournalSchema(keys); err != nil {
 		t.Fatalf("%d keys should be allowed: %v", len(keys), err)
 	}
-	if _, err := cleanJournalSchema(append(keys, journalKeyInput{Name: "k99"})); err == nil {
+	if _, err := cleanJournalSchema(append(keys, JournalKeyInput{Name: "k99"})); err == nil {
 		t.Errorf("%d keys should be refused", len(keys)+1)
 	}
 }
@@ -476,7 +476,10 @@ func TestJournalSchemaSkipsStoredRules(t *testing.T) {
 		t.Fatalf("redeclared chat rules = %d, want 3, past the stored 2", got)
 	}
 
-	ed = newEditor(site)
+	ed = newEditor(Site{
+		JournalSchema:    `{"moves":{"max":300,"rules":1}}`,
+		JournalRulesUsed: map[string]int{"moves": 3, "chat": 2},
+	})
 	result = ed.run("set_journal_schema", `{"keys":[{"name":"fresh"}]}`)
 	if result != "ok" || ParseJournalSchema(ed.site.JournalSchema)["fresh"].Rules != 1 {
 		t.Fatalf("a key with no rows = %q, want ok at rules 1", result)

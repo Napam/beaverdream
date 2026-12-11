@@ -3,6 +3,7 @@ package webmaster
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Napam/beaverdream/lib/webmaster/skills"
@@ -62,6 +63,28 @@ func (e *editor) argumentsRejected(arguments string, err error) string {
 	return "rejected: arguments are not valid JSON and were dropped; send them again as one JSON object"
 }
 
+// decodeCall reads one tool call's arguments and refuses any field the tool
+// does not define. An unknown field is a normal schema mistake, so the result
+// names it and shows the corrected call shape the model can send next round.
+// An empty result means the arguments are usable.
+func (e *editor) decodeCall(tool, arguments string, into any, example string) string {
+	dec := json.NewDecoder(strings.NewReader(arguments))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			return fmt.Sprintf(
+				"rejected: %s has no field %s; the call takes %s",
+				tool, field, example,
+			)
+		}
+		return e.argumentsRejected(arguments, err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return "rejected: arguments carry more than one JSON value; send one object"
+	}
+	return ""
+}
+
 func (e *editor) apply(name, arguments string) string {
 	if strings.Contains(arguments, providerToolMarkup) {
 		e.badArguments++
@@ -73,8 +96,11 @@ func (e *editor) apply(name, arguments string) string {
 			CSS  *string `json:"css"`
 			HTML *string `json:"html"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"set_site", arguments, &in,
+			`{"css":"body{margin:0}","html":"<main>{{posts}}</main>"}`,
+		); msg != "" {
+			return msg
 		}
 		if in.CSS == nil && in.HTML == nil {
 			return "rejected: set_site needs css, html or both"
@@ -89,11 +115,11 @@ func (e *editor) apply(name, arguments string) string {
 			}
 		}
 		if in.HTML != nil {
-			if page, err = cleanHTML(*in.HTML); err != nil {
+			if page, err = CleanHTML(*in.HTML); err != nil {
 				return "rejected: " + err.Error() + "; nothing was applied"
 			}
 		}
-		if err := checkPageSize(css, page, e.limits.PageBytes); err != nil {
+		if err := CheckPageSize(css, page, e.limits.PageBytes); err != nil {
 			return "rejected: " + err.Error() + "; nothing was applied"
 		}
 		changed := css != e.site.CSS || page != e.site.HTML
@@ -110,19 +136,25 @@ func (e *editor) apply(name, arguments string) string {
 			Old    string `json:"old"`
 			New    string `json:"new"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"edit", arguments, &in,
+			`{"target":"html","old":"<h1>","new":"<h2>"}`,
+		); msg != "" {
+			return msg
 		}
 		return e.edit(in.Target, in.Old, in.New)
 
 	case "set_state_schema":
 		var in struct {
-			Keys []stateKeyInput `json:"keys"`
+			Keys []StateKeyInput `json:"keys"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"set_state_schema", arguments, &in,
+			`{"keys":[{"name":"coins","op":"counter","scope":"visitor"}]}`,
+		); msg != "" {
+			return msg
 		}
-		schema, err := cleanStateSchema(in.Keys)
+		schema, err := CleanStateSchema(in.Keys)
 		if err != nil {
 			return "rejected: " + err.Error()
 		}
@@ -132,51 +164,28 @@ func (e *editor) apply(name, arguments string) string {
 
 	case "set_journal_schema":
 		var in struct {
-			Keys []journalKeyInput `json:"keys"`
+			Keys []JournalKeyInput `json:"keys"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"set_journal_schema", arguments, &in,
+			`{"keys":[{"name":"moves","max":300,"latest":true}]}`,
+		); msg != "" {
+			return msg
 		}
-		// An omitted rule or max keeps the declared value. Otherwise adding a
-		// second key would silently reset the first one and replay its rows.
-		// A new rules number skips past every number stored rows carry, so a
-		// restore or a key declared again cannot replay an older reducer's
-		// rows.
-		current := ParseJournalSchema(e.site.JournalSchema)
-		var raised []string
-		for i := range in.Keys {
-			name := strings.TrimSpace(in.Keys[i].Name)
-			old, ok := current[name]
-			used := e.site.JournalRulesUsed[name]
-			rules, bumped, err := journalRules(in.Keys[i].Rules, old, ok, used)
-			if err != nil {
-				return fmt.Sprintf("rejected: rules for %q %s", name, err.Error())
-			}
-			if bumped {
-				raised = append(raised, fmt.Sprintf(
-					"rules for %q raised to %d, because stored rows already carry %d",
-					name, rules, used,
-				))
-			}
-			in.Keys[i].Rules = rules
-			if ok && in.Keys[i].Max <= 0 {
-				in.Keys[i].Max = old.Max
-			}
-			// latest is opt-in per key and a plain bool cannot tell an omitted
-			// flag from false, so an omitted one keeps what the key declared.
-			if ok && in.Keys[i].Latest == nil {
-				kept := old.Latest
-				in.Keys[i].Latest = &kept
-			}
-		}
-		schema, err := cleanJournalSchema(in.Keys)
+		current := e.site
+		schema, notes, err := CleanJournalSchema(
+			in.Keys, ParseJournalSchema(current.JournalSchema), current.JournalRulesUsed,
+		)
 		if err != nil {
 			return "rejected: " + err.Error()
 		}
 		e.site.JournalSchema = schema
 		e.dirty = true
-		if len(raised) > 0 {
-			return "ok (" + strings.Join(raised, "; ") + ")"
+		if warning := DroppedJournalWarning(current, e.site); warning != "" {
+			notes = append(notes, "warning: "+warning)
+		}
+		if len(notes) > 0 {
+			return "ok (" + strings.Join(notes, "; ") + ")"
 		}
 		return "ok"
 
@@ -184,8 +193,11 @@ func (e *editor) apply(name, arguments string) string {
 		var in struct {
 			Name string `json:"name"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"load_skill", arguments, &in,
+			`{"name":"controls"}`,
+		); msg != "" {
+			return msg
 		}
 		body, ok := skills.Body(in.Name)
 		if !ok {
@@ -207,8 +219,11 @@ func (e *editor) apply(name, arguments string) string {
 		var in struct {
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"say", arguments, &in,
+			`{"text":"sure, adding a sun"}`,
+		); msg != "" {
+			return msg
 		}
 		text := truncateRunes(strings.TrimSpace(in.Text), MaxSayLen)
 		if text == "" {
@@ -227,8 +242,11 @@ func (e *editor) apply(name, arguments string) string {
 			Reply  string  `json:"reply"`
 			Notes  *string `json:"notes"`
 		}
-		if err := json.Unmarshal([]byte(arguments), &in); err != nil {
-			return e.argumentsRejected(arguments, err)
+		if msg := e.decodeCall(
+			"done", arguments, &in,
+			`{"reason":"added a sun","reply":"sun is up"}`,
+		); msg != "" {
+			return msg
 		}
 		e.done = true
 		e.reason = truncateRunes(strings.TrimSpace(in.Reason), maxReasonLen)
@@ -238,7 +256,7 @@ func (e *editor) apply(name, arguments string) string {
 			e.reply = truncateRunes(reply, MaxReplyLen)
 		}
 		if in.Notes != nil {
-			notes := truncateRunes(strings.TrimSpace(*in.Notes), maxNotesLen)
+			notes := truncateRunes(strings.TrimSpace(*in.Notes), MaxNotesLen)
 			e.notes = &notes
 		}
 		return "ok"

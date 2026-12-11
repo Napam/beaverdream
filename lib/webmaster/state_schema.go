@@ -111,7 +111,8 @@ func ParseStateSchema(raw string) map[string]StateKey {
 	return schema
 }
 
-type stateKeyInput struct {
+// StateKeyInput is one declared state key or recipe.
+type StateKeyInput struct {
 	Name    string           `json:"name"`
 	Op      string           `json:"op"`
 	Scope   string           `json:"scope"`
@@ -127,10 +128,10 @@ type stateKeyInput struct {
 	Growth    float64          `json:"growth"`
 }
 
-// cleanStateSchema validates the model's state keys and recipes and stores
+// CleanStateSchema validates the model's state keys and recipes and stores
 // them as one compact JSON object. Only declared keys can be written, so a
 // visitor cannot invent state the model did not ask for.
-func cleanStateSchema(keys []stateKeyInput) (string, error) {
+func CleanStateSchema(keys []StateKeyInput) (string, error) {
 	if len(keys) > maxStateKeys {
 		return "", fmt.Errorf("at most %d state keys and recipes together", maxStateKeys)
 	}

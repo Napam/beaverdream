@@ -43,7 +43,7 @@ func (e *editor) edit(target, old, replacement string) string {
 	if target == targetCSS {
 		next, err = cleanCSS(next)
 	} else {
-		next, err = cleanHTML(next)
+		next, err = CleanHTML(next)
 	}
 	if err != nil {
 		return "rejected: " + err.Error() + "; the edit was not applied"
@@ -77,9 +77,9 @@ func (e *editor) edit(target, old, replacement string) string {
 // edit can tell whether it grew or shrank the page.
 func (e *editor) checkPageSizeFor(target, next string) error {
 	if target == targetCSS {
-		return checkPageSize(next, e.site.HTML, e.limits.PageBytes)
+		return CheckPageSize(next, e.site.HTML, e.limits.PageBytes)
 	}
-	return checkPageSize(e.site.CSS, next, e.limits.PageBytes)
+	return CheckPageSize(e.site.CSS, next, e.limits.PageBytes)
 }
 
 // editMissHint describes what the field holds near where old should have
@@ -259,11 +259,11 @@ func punctuationPattern(old string) string {
 	return strings.TrimSuffix(pattern, `\s*`)
 }
 
-// cleanHTML checks the page body. The posts placeholder is the one structural
+// CleanHTML checks the page body. The posts placeholder is the one structural
 // rule: everything around it is the model's. It must appear exactly once: a
 // second copy would make a second post list with the same ids, and the live
 // stream only patches the first.
-func cleanHTML(html string) (string, error) {
+func CleanHTML(html string) (string, error) {
 	html = strings.TrimSpace(html)
 	switch strings.Count(html, PostsPlaceholder) {
 	case 0:
@@ -282,9 +282,9 @@ func cleanCSS(css string) (string, error) {
 	return strings.TrimSpace(css), nil
 }
 
-// checkPageSize enforces the one cap that covers both fields. The error names
+// CheckPageSize enforces the one cap that covers both fields. The error names
 // the overage so the model knows how much to remove instead of guessing.
-func checkPageSize(css, html string, limit int) error {
+func CheckPageSize(css, html string, limit int) error {
 	total := len(css) + len(html)
 	if total <= limit {
 		return nil

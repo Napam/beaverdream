@@ -146,7 +146,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 				"Declare the append-only event logs the page writes and folds. " +
 					"One key is one feed: a game's moves, a chat, votes, a guestbook. " +
 					"Send every key you keep. Omitted keys become unavailable to the page; " +
-					"their rows remain stored. Re-declaring one starts past its stored rules number.",
+					"their rows remain stored. Omitted rules keep the key's current number.",
 			),
 			Parameters: shared.FunctionParameters{
 				"type": "object",
@@ -268,7 +268,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 							"Private notes to your future self: positions, promises, "+
 								"grudges, running jokes. Replaces your notes. Omit to keep them. "+
 								"Max %d characters.",
-							maxNotesLen,
+							MaxNotesLen,
 						),
 					},
 				},

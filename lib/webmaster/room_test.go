@@ -171,3 +171,21 @@ func TestRenderLogShowsAClearedJournal(t *testing.T) {
 		t.Fatalf("log = %q, want a line containing %q", got, want)
 	}
 }
+
+// A failed turn still happened: the say it posted must not look like a change
+// that shipped. The line names the failure instead of a missing change.
+func TestRenderLogLabelsAFailedTurn(t *testing.T) {
+	got := RenderLog([]Turn{
+		{ID: 1, Kind: TurnPost, Author: "dave", Body: "add a menu"},
+		{ID: 2, Kind: TurnReply, Author: "webmaster", Body: "on it"},
+		{ID: 3, Kind: TurnChangeset, Status: "error"},
+	}, nil, DefaultLimits().LogRunes)
+
+	want := `#3 you: "(no words)" [failed before writing the page]`
+	if !strings.Contains(got, want) {
+		t.Fatalf("log = %q, want a line containing %q", got, want)
+	}
+	if strings.Contains(got, "[no visible change]") {
+		t.Errorf("a failed turn looks like an empty one:\n%s", got)
+	}
+}

@@ -1216,3 +1216,96 @@ func TestEditAmbiguousMatchNamesBothLines(t *testing.T) {
 		t.Fatal("an ambiguous edit marked the site dirty")
 	}
 }
+
+// A field the tool schema does not define is a schema mistake the model can
+// fix at once, so the result names the field and shows the call shape it can
+// send instead. Broken JSON still takes the resample path.
+func TestUnknownToolFieldIsRejectedWithTheCorrectedCall(t *testing.T) {
+	ed := newEditor(Site{
+		HTML:          PostsPlaceholder,
+		JournalSchema: `{"moves":{"rules":3}}`,
+	})
+
+	got := ed.run(
+		"set_journal_schema",
+		`{"keys":[{"name":"moves","latest_ignore":true}]}`,
+	)
+	for _, want := range []string{"rejected:", `"latest_ignore"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if ed.dirty {
+		t.Fatal("a rejected schema write marked the site dirty")
+	}
+	if ed.rejected != 1 {
+		t.Errorf("rejected = %d, want 1", ed.rejected)
+	}
+
+	// The corrected call, sent next round, lands.
+	_, example, ok := strings.Cut(got, "{")
+	if !ok {
+		t.Fatalf("rejection gives no corrected call: %q", got)
+	}
+	got = ed.run("set_journal_schema", "{"+example)
+	if got != "ok" {
+		t.Fatalf("corrected call = %q, want ok", got)
+	}
+	moves := ParseJournalSchema(ed.site.JournalSchema)["moves"]
+	if !moves.Latest || moves.Rules != 3 {
+		t.Errorf("the corrected call gave moves %+v, want latest at rules 3", moves)
+	}
+
+	got = ed.run("edit", `{"target":"html","targett":"css","old":"","new":"<p>x</p>"}`)
+	if !strings.Contains(got, `"targett"`) ||
+		!strings.Contains(got, `{"target":"html","old":"<h1>","new":"<h2>"}`) {
+		t.Errorf("edit unknown field = %q, want the field and a corrected example", got)
+	}
+
+	// A required field keeps its own rejection; only fields the schema does
+	// not know come back as unknown.
+	got = ed.run("done", `{"reason":"ok","mood":"happy"}`)
+	if !strings.Contains(got, `"mood"`) {
+		t.Errorf("done unknown field = %q, want the field name", got)
+	}
+
+	before := ed.badArguments
+	got = ed.run("say", `{"text":`)
+	if !strings.HasPrefix(got, "rejected: arguments are not valid JSON") {
+		t.Errorf("broken JSON = %q, want the resample-path rejection", got)
+	}
+	if ed.badArguments != before+1 {
+		t.Errorf("badArguments = %d, want %d", ed.badArguments, before+1)
+	}
+}
+
+// Dropping a journal key the page still opens is a write that will be
+// refused, so the schema result says which key and why.
+func TestSetJournalSchemaWarnsWhenItDropsAnOpenKey(t *testing.T) {
+	ed := newEditor(Site{
+		HTML: `<script>var chat = bd.journal("chat");` +
+			`var moves = bd.journal("moves");</script>` + PostsPlaceholder,
+		JournalSchema: `{"chat":{"max":100},"moves":{"max":300}}`,
+	})
+	got := ed.run("set_journal_schema", `{"keys":[{"name":"chat","max":100}]}`)
+	for _, want := range []string{"warning", "moves", "refused"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "chat") {
+		t.Errorf("got %q, want only the dropped key named", got)
+	}
+}
+
+// A key the page never opened is not a warning when the schema drops it.
+func TestSetJournalSchemaDoesNotWarnForAnUnopenedKey(t *testing.T) {
+	ed := newEditor(Site{
+		HTML:          `<script>var chat = bd.journal("chat");</script>` + PostsPlaceholder,
+		JournalSchema: `{"chat":{"max":100},"moves":{"max":300}}`,
+	})
+	got := ed.run("set_journal_schema", `{"keys":[{"name":"chat","max":100}]}`)
+	if got != "ok" {
+		t.Fatalf("got %q, want ok: the page does not open the dropped key", got)
+	}
+}

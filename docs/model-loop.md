@@ -13,8 +13,9 @@ budget); see [architecture.md](architecture.md) for the file map.
   log.
 - When the turn finishes, the version (if any) and the finished turn are
   written in one transaction.
-- A crash leaves a running turn; `New` marks it as an error so it is never read
-  back. While it runs, the prompt and each finished round are saved to its
+- A crash leaves a running turn; `New` marks it as an error so it is never
+  resumed as a live turn. While it runs, the prompt and each finished round are
+  saved to its
   `messages`, and failing a turn keeps them, so the admin sees what a crashed
   turn read and did. A failed turn with no saved prompt shows the posts it
   answered, read back from `turns` the way a retry reads them.
@@ -75,6 +76,10 @@ per reply, kept whole, and one line per server event. Never put markup, notes,
 tool calls or a render in it. The current page is already in the prompt, and
 replaying historical tool calls would change the world again. The trigger
 posts are skipped in the log because NEW POST shows them whole.
+
+A finished failed turn keeps its line too, ending in
+`[failed before writing the page]`, so a `say` that acknowledged the work is
+not left looking like a shipped change. A running turn is not read back.
 
 ## Compaction
 
@@ -159,7 +164,10 @@ only the env value applies while it is off. See
   the stylesheet or the html, or append when `old` is empty) and `set_site`
   (whole fields, for a restyle or a different kind of page). Output tokens are
   the latency, so the prompt steers small changes to `edit`.
-- An edit result goes through the same `cleanCSS` / `cleanHTML` as a whole
+- A call that carries a field its tool schema does not define is rejected with
+  the field name and the corrected call shape, so the model can fix it in one
+  round. Broken JSON keeps the resample path.
+- An edit result goes through the same `cleanCSS` / `CleanHTML` as a whole
   write, and a rejected edit leaves the field alone. `set_site` cleans every
   field before it assigns any, and a write that changes nothing is "ok (no
   change)".
@@ -167,7 +175,7 @@ only the env value applies while it is off. See
   then loose whitespace around `{}:;,>`, and stops at the first step that
   finds anything.
 - The html must keep the literal `{{posts}}` placeholder exactly once; the
-  server substitutes the escaped post list. `cleanHTML` rejects html without
+  server substitutes the escaped post list. `CleanHTML` rejects html without
   it or with a second copy, for `set_site` and `edit` alike, because a second
   list would repeat the post ids and the stream patches only the first.
   `SiteDoc` still appends the posts if a stored page lacks it. Never let posts
@@ -186,15 +194,28 @@ only the env value applies while it is off. See
 - `CheckPage` parses the page's scripts the way a browser would. When this
   turn's edits broke one, `done` is deferred once with the errors, so the
   model can repair it; calling `done` again keeps the page.
+- The final page and schema are checked together at `done`. A state key
+  the page names in a `bd.state` call, a `$shared`/`$mine`/`$tops` field or a
+  `state/KEY` route that the state schema does not declare defers `done` once
+  with the key, when this turn introduced the mismatch. A key the page already
+  probed without a declaration stays quiet. `set_journal_schema` also warns in
+  its own result when the new schema drops a key the page still opens, because
+  those writes will be refused.
+- When this turn's edits or schema write introduce an unbound name, a startup
+  read before its declaration, or a `bd.journal` key the schema does not
+  declare, `done` is deferred once with the findings, the same way the other
+  page checks defer it; calling `done` again keeps the page. The journal-key
+  rule is the page/schema check for journal keys, and it skips a probe inside a
+  try/catch. The newer time-text and startup-var rules stay log only.
 - Once the turn ends, a static scope check (`scopecheck.go`) looks for unbound
   names, startup TDZ reads, `bd.journal` keys the schema does not declare,
   arithmetic on a row's `.at` time string (or `performance.now()` mixed with
   wall-clock time), and startup member reads of a `var` before it is assigned.
-  It compares the page the turn ships with the page it started from, in shadow
-  mode: the findings this turn introduced go to the slog log, a capped number
-  per turn, and it never defers `done` or changes `pageWarned`.
+  It compares the page the turn ships with the page it started from. The
+  findings this turn introduced go to the slog log, a capped number per turn,
+  whether or not they also deferred `done`.
 - Every declared journal key must be opened by a `bd.journal("key")` call in
-  the page, and a `done` whose page drops one is deferred (see
+  the page, and a `done` that leaves a key newly unopened is deferred (see
   [play-page.md](play-page.md#journal)).
 
 ## Requests and streaming

@@ -102,3 +102,59 @@ func TestFailedTurnWithoutMessagesShowsItsPost(t *testing.T) {
 		t.Errorf("turn %d: the turns page does not show the post it answered", turn.ID)
 	}
 }
+
+// A failed turn still happened: the room log reads it back as an outcome, so
+// a say that promised the work is not left looking like a shipped change. A
+// turn still running has no outcome yet and stays out.
+func TestRoomLogShowsAFailedTurnAsAnOutcome(t *testing.T) {
+	_, queries := setup(t)
+	ctx := context.Background()
+
+	failed, err := queries.StartTurn(ctx, sqlc.StartTurnParams{
+		Kind:   webmaster.TurnChangeset,
+		Author: "dave",
+	})
+	if err != nil {
+		t.Fatalf("start failed turn: %v", err)
+	}
+	if err := queries.FailTurn(ctx, sqlc.FailTurnParams{
+		ErrorText: "interrupted by a restart",
+		ID:        failed.ID,
+	}); err != nil {
+		t.Fatalf("fail turn: %v", err)
+	}
+	running, err := queries.StartTurn(ctx, sqlc.StartTurnParams{
+		Kind:   webmaster.TurnChangeset,
+		Author: "dave",
+	})
+	if err != nil {
+		t.Fatalf("start running turn: %v", err)
+	}
+
+	rows, err := queries.ListRoomLog(ctx, sqlc.ListRoomLogParams{
+		ID:    0,
+		ID_2:  1 << 60,
+		Limit: 100,
+	})
+	if err != nil {
+		t.Fatalf("room log: %v", err)
+	}
+	turns := make([]webmaster.Turn, len(rows))
+	for i, row := range rows {
+		turns[len(rows)-1-i] = webmaster.Turn{
+			ID:     row.ID,
+			Kind:   row.Kind,
+			Author: row.Author,
+			Body:   row.Body,
+			Said:   row.Said,
+			Status: row.Status,
+		}
+	}
+	log := webmaster.RenderLog(turns, nil, webmaster.DefaultLimits().LogRunes)
+	if !strings.Contains(log, "[failed before writing the page]") {
+		t.Errorf("log = %q, want the failed turn's outcome line", log)
+	}
+	if strings.Contains(log, "#"+strconv.FormatInt(running.ID, 10)+" you") {
+		t.Errorf("log = %q, want the running turn left out", log)
+	}
+}

@@ -870,7 +870,7 @@ WHERE
   AND t.id < ?
   AND NOT (
     t.kind = 'changeset'
-    AND t.status IN ('running', 'error')
+    AND t.status = 'running'
   )
 ORDER BY
   t.id DESC
@@ -896,7 +896,8 @@ type ListRoomLogRow struct {
 }
 
 // The conversation the webmaster reads back, after the compacted history and
-// before the turn it is answering. Only finished turns are included.
+// before the turn it is answering. A finished failed turn stays, so a say it
+// posted has an outcome line; a running turn has no outcome yet.
 func (q *Queries) ListRoomLog(ctx context.Context, arg ListRoomLogParams) ([]ListRoomLogRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRoomLog, arg.ID, arg.ID_2, arg.Limit)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1497,5 +1498,242 @@ func TestNewDefaultsRoundsAndReportsModel(t *testing.T) {
 	}
 	if m.Model() != "distinctive-model-xyz" {
 		t.Errorf("model = %q, want distinctive-model-xyz", m.Model())
+	}
+}
+
+// A schema write can drop a key the page still opens. The final pair is
+// checked at done, so a schema-only turn gets one chance to put it back.
+func TestRunDefersDoneWhenTheSchemaDropsAnOpenKey(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{name: "set_journal_schema", arguments: `{"keys":[]}`},
+				testCall{name: "done", arguments: `{"reason":"dropped the feed"}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"kept it"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{
+			HTML:          `<script>var chat = bd.journal("chat");</script>` + PostsPlaceholder,
+			JournalSchema: `{"chat":{"max":10}}`,
+		},
+		Room{},
+		Post{Body: "drop the chat"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 2 {
+		t.Fatalf("rounds = %d, want the repair round", len(res.Rounds))
+	}
+	done := res.Messages[2].ToolCalls[1]
+	if !strings.HasPrefix(done.Result, "not finished:") || !strings.Contains(done.Result, "chat") {
+		t.Errorf("done result = %q, want the dropped journal key", done.Result)
+	}
+	if !res.Done || res.Reason != "kept it" {
+		t.Fatalf("done %v, reason %q", res.Done, res.Reason)
+	}
+}
+
+// The page can also open a state key the schema never declared. The same
+// final-pair check covers it and defers done once.
+func TestRunDefersDoneWhenThePageOpensAnUndeclaredStateKey(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{
+					name:      "edit",
+					arguments: `{"target":"html","old":"","new":"<script>var g = bd.state.live(\"gems\");</script>"}`,
+				},
+				testCall{name: "done", arguments: `{"reason":"added a gems read"}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"kept it"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{
+			HTML:        PostsPlaceholder,
+			StateSchema: `{"coins":{"op":"counter","scope":"visitor"}}`,
+		},
+		Room{},
+		Post{Body: "show gems"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 2 {
+		t.Fatalf("rounds = %d, want the repair round", len(res.Rounds))
+	}
+	done := res.Messages[2].ToolCalls[1]
+	if !strings.HasPrefix(done.Result, "not finished:") || !strings.Contains(done.Result, "gems") {
+		t.Errorf("done result = %q, want the undeclared state key", done.Result)
+	}
+	if !res.Done {
+		t.Fatal("the second done did not finish")
+	}
+}
+
+// A key the page already probed without a declaration is not this turn's
+// mistake, so the pair check leaves it alone.
+func TestRunLeavesAnOldUndeclaredKeyAlone(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{
+				name:      "edit",
+				arguments: `{"target":"html","old":"","new":"<p>hi</p>"}`,
+			},
+			testCall{name: "done", arguments: `{"reason":"added a line"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{
+			HTML: `<script>var g = bd.state.live("gems");</script>` + PostsPlaceholder,
+		},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 1 {
+		t.Fatalf("rounds = %d, want the done accepted", len(res.Rounds))
+	}
+	if !res.Done {
+		t.Fatal("done did not finish")
+	}
+}
+
+// An unbound name this turn introduced gates done once, like a broken
+// script, so the model hears the crash before the page ships.
+func TestRunDefersDoneForAnIntroducedScopeRule(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{
+					name:      "edit",
+					arguments: `{"target":"html","old":"","new":"<script>neverDeclared;</script>"}`,
+				},
+				testCall{name: "done", arguments: `{"reason":"added a script"}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"kept it"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 2 {
+		t.Fatalf("rounds = %d, want the repair round", len(res.Rounds))
+	}
+	done := res.Messages[2].ToolCalls[1]
+	if !strings.HasPrefix(done.Result, "not finished:") ||
+		!strings.Contains(done.Result, scopeNoUndef+" neverDeclared") {
+		t.Errorf("done result = %q, want the unbound name", done.Result)
+	}
+	if !res.Done {
+		t.Fatal("the second done did not finish")
+	}
+}
+
+// The newer time-text and startup-var rules stay in the log and never hold
+// done: they describe risk the model may not be able to settle this round.
+func TestRunLogsNewScopeRulesWithoutDeferringDone(t *testing.T) {
+	page := `<script>` +
+		`world.spawn();` +
+		`var world = build();` +
+		`function build() { return { spawn: function () {} }; }` +
+		`var row = { at: "x" };` +
+		`var t = Number(row.at);` +
+		`</script>`
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{
+				name:      "edit",
+				arguments: `{"target":"html","old":"","new":` + strconv.Quote(page) + `}`,
+			},
+			testCall{name: "done", arguments: `{"reason":"added a script"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	var res Result
+	var err error
+	log := captureScopeLog(t, func() {
+		res, err = m.Run(
+			context.Background(),
+			Site{HTML: PostsPlaceholder},
+			Room{},
+			Post{Body: "hi"},
+		)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 1 || !res.Done {
+		t.Fatalf("rounds %d, done %v, want the done accepted", len(res.Rounds), res.Done)
+	}
+	if !log.has(scopeStartupVar, "world") || !log.has(scopeTimeText, "at") {
+		t.Errorf("logged = %q, want the startup-var and time-text rules", log.findings)
+	}
+}
+
+// A journal call inside a try/catch is a probe the page handles, not a feed it
+// needs, so dropping that key from the schema does not hold done.
+func TestRunKeepsDoneForAJournalProbeInsideTry(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{name: "set_journal_schema", arguments: `{"keys":[]}`},
+			testCall{name: "done", arguments: `{"reason":"dropped the feed"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{
+			HTML: `<script>try { bd.journal("chat"); } catch (e) {}</script>` +
+				PostsPlaceholder,
+			JournalSchema: `{"chat":{"max":10}}`,
+		},
+		Room{},
+		Post{Body: "drop the chat"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 1 || !res.Done {
+		t.Fatalf("rounds %d, done %v, want the probe left alone", len(res.Rounds), res.Done)
 	}
 }

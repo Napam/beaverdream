@@ -275,8 +275,8 @@ the shared values; restores keep them and take the old schema.
 - Only keys in the current version's `journal_schema` are writable; visitors
   cannot create keys. Every declared key must be opened by a
   `bd.journal("key")` call in the page (the bare word in prose does not
-  count), and a `done` whose page drops one is deferred, because its rows
-  would be unreachable.
+  count), and `done` defers when a change leaves a key newly unopened, because
+  its rows would be unreachable.
 - A rules number belongs to the reducer that wrote rows under it: the page
   holds the rules its code was written for and sends them with every append,
   the server refuses a mismatch with 409, and a mismatch anywhere reloads the

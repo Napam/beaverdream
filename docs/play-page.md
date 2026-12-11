@@ -308,6 +308,9 @@ current is dropped. Refusals the page did not cause (closed match, 409, 429,
 carries the error message plus the top two stack frame names, so the admin
 card can show where the page broke; a cross-origin script error arrives
 with neither, and the browser's generic "Script error." is all there is.
+An alert bumps only the open count: it does not move the lobby card's
+last-turn time, which stays when the last changeset finished (the changesets
+page stamps turn start times, so a long turn reads earlier there).
 
 The lobby and back-office cards show the open count as an "N alerts open"
 chip. For an admin it links to the alerts card at the top of that world's

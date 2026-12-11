@@ -338,8 +338,11 @@ func (r *Registry) SetWorldHealth(ctx context.Context, health WorldHealth) error
 	return nil
 }
 
-// BumpWorldAlerts counts one browser error against a world and marks the last
-// turn as an alert. It inserts the row when the world has none yet.
+// BumpWorldAlerts counts one browser error against a world. An alert is
+// not a turn, so on an existing row it moves neither the last turn time nor
+// its status: the lobby clock stays when the last changeset finished, and
+// the alert shows only in the count. It inserts the row when the world has
+// none yet.
 func (r *Registry) BumpWorldAlerts(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("%w: world id is required", ErrInvalidInput)
@@ -351,8 +354,6 @@ func (r *Registry) BumpWorldAlerts(ctx context.Context, id string) error {
 		 VALUES (?, ?, 'alert', 1, ?)
 		 ON CONFLICT(world_id) DO UPDATE SET
 		   alerts = world_health.alerts + 1,
-		   last_status = 'alert',
-		   last_turn_at = excluded.last_turn_at,
 		   updated_at = excluded.updated_at`,
 		id, now, now,
 	)

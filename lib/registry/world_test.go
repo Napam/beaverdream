@@ -98,6 +98,33 @@ func TestWorldHealthUpsertBumpAndCascade(t *testing.T) {
 		t.Errorf("alerts after a new page = %d, want 0", got.Alerts)
 	}
 
+	// A bump on an existing row counts the alert without moving its last
+	// turn time or status: an alert is not a turn.
+	if err := reg.SetWorldHealth(ctx, registry.WorldHealth{
+		WorldID:    world.ID,
+		LastTurnAt: turnAt,
+		LastStatus: "changed",
+		PageBytes:  pageBytes,
+	}); err != nil {
+		t.Fatalf("reset health for the bump: %v", err)
+	}
+	if err := reg.BumpWorldAlerts(ctx, "world-1"); err != nil {
+		t.Fatalf("bump on an existing row: %v", err)
+	}
+	health, err = reg.GetWorldHealth(ctx, []string{"world-1"})
+	if err != nil {
+		t.Fatalf("get bumped existing health: %v", err)
+	}
+	if got = health["world-1"]; got.Alerts != 1 || got.LastStatus != "changed" ||
+		!got.LastTurnAt.Equal(turnAt) || got.PageBytes != pageBytes {
+		t.Errorf(
+			"bumped existing health = %+v, want 1 alert at %v changed/%d",
+			got,
+			turnAt,
+			pageBytes,
+		)
+	}
+
 	// The bump works on a row of its own and leaves the page size alone.
 	if err := reg.BumpWorldAlerts(ctx, "world-2"); err != nil {
 		t.Fatalf("bump on a missing row: %v", err)

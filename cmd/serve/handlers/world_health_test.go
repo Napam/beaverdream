@@ -61,8 +61,11 @@ func TestWorldHealthFollowsTurnsAndAlerts(t *testing.T) {
 	if health[in.heroesID].LastTurnAt.IsZero() {
 		t.Error("the finished turn left no last turn time")
 	}
+	lastTurnAt := health[in.heroesID].LastTurnAt
+	lastStatus := health[in.heroesID].LastStatus
 
-	// A reported script error bumps the count and marks the row as an alert.
+	// A reported script error bumps the count only. It is not a turn, so
+	// the last turn time and status stay where the finished turn put them.
 	payload := fmt.Sprintf(`{"message":"boom","version":%d}`, versionID)
 	req, err := http.NewRequest(
 		http.MethodPost,
@@ -87,7 +90,8 @@ func TestWorldHealthFollowsTurnsAndAlerts(t *testing.T) {
 			return false
 		}
 		row, ok := health[in.heroesID]
-		return ok && row.Alerts == 1 && row.LastStatus == "alert"
+		return ok && row.Alerts == 1 && row.LastStatus == lastStatus &&
+			row.LastTurnAt.Equal(lastTurnAt)
 	})
 
 	// The next changed page closes the alert and records its own size.

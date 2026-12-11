@@ -235,6 +235,10 @@ the shared values; restores keep them and take the old schema.
   `$mineAt`, on the server's clock; `price(recipe, n)` is the cost of n trades
   from live holdings, the same sum as `RecipeTotal`, and `trade(recipe, n)`
   sends `?n=`. The config carries the `recipes` so the runtime can price them.
+- `bd.now()` is the server's clock in unix ms: `Date.now()` plus the offset
+  from the last `$mineAt`, or the device clock until the first one lands.
+  Journal rows carry `row.ms` on the same clock, so a page compares those and
+  never parses `row.at` or reads the device clock.
 
 ## Journal
 
@@ -259,6 +263,9 @@ the shared values; restores keep them and take the old schema.
 - The feed keeps the same newest `max` rows the server trims to, so a reloaded
   tab and a long-open tab fold the same history, and it folds a burst once per
   frame. A hidden tab renders on a timer, because it parks animation frames.
+- Every row carries `ms`, its `at` parsed to server unix ms, whether it came
+  from a read, a push or the append's answer. Compare it with `bd.now()` for
+  clock skew; never parse `at` or use `Date.now()` with a row time.
 - The client runtime is code-owned: it owns the append, the fold, the row
   window, the match and rules handling and the error reports. The model writes
   `reduce`, `render`, its send cadence and when to offer the next match, so

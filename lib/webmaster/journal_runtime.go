@@ -95,6 +95,12 @@ var JournalRuntime = `<script>
     return 'failed'
   }
 
+  // stamp gives a row its time in server ms, so a page compares row.ms with
+  // bd.now() and never parses row.at or reads this device's clock.
+  function stamp(row) {
+    row.ms = Date.parse(row.at)
+  }
+
   // describe adds the top stack frame names to a message. No line numbers:
   // they count lines of the whole served document, which the model never
   // sees, so they point nowhere in the html it edits. Function names do.
@@ -163,6 +169,7 @@ var JournalRuntime = `<script>
     var changed = false
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i]
+      stamp(row)
       if (this.seen[row.id]) continue
       this.seen[row.id] = 1
       if (row.match === this.match && row.rules === this.rules) {
@@ -221,11 +228,15 @@ var JournalRuntime = `<script>
     if (this.stale || !this.started) return
     if (!this.loaded) this.load()
     if (this.held) {
-      for (var i = 0; i < rows.length; i++) this.held.push(rows[i])
+      for (var i = 0; i < rows.length; i++) {
+        stamp(rows[i])
+        this.held.push(rows[i])
+      }
       return
     }
     var fresh = []
     for (var j = 0; j < rows.length; j++) {
+      stamp(rows[j])
       if (rows[j].rules !== this.rules) {
         this.expire()
         return
@@ -323,6 +334,7 @@ var JournalRuntime = `<script>
           return null
         }
         // Show it now. The stream pushes it again and add() skips it.
+        stamp(d)
         self.receive([d])
         return d
       })
@@ -493,9 +505,11 @@ var JournalRuntime = `<script>
   // The server's clock minus this device's, taken when mineAt last arrived,
   // so a wrong device clock still agrees with the server.
   var clockOffset = 0
+  var clockSampled = false
   function clock(mineAt) {
     state.mineAt = mineAt
     clockOffset = mineAt - Date.now()
+    clockSampled = true
   }
 
   var state = {
@@ -653,6 +667,11 @@ var JournalRuntime = `<script>
     state: state,
     save: save,
     load: load,
+    // now is the server's clock in ms, the same clock as row.ms. Before a
+    // mineAt has landed it is the device clock.
+    now: function () {
+      return clockSampled ? Date.now() + clockOffset : Date.now()
+    },
     journal: function (key) {
       if (!Object.prototype.hasOwnProperty.call(keys, key)) {
         throw new Error('undeclared journal key: ' + key)

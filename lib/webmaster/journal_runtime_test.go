@@ -2,6 +2,7 @@ package webmaster
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -105,12 +106,14 @@ function reply(status, body) {
   return { ok: status >= 200 && status < 300, status: status, json: async () => body }
 }
 
+const rowTime = 1700000000000
+const at = (id) => new Date(rowTime + id).toISOString()
 const row = (id, match, rules) => ({
-  id: id, key: 'moves', visitor: 'them', payload: { n: id }, match: match || 1, rules: rules || 1
+  id: id, key: 'moves', visitor: 'them', payload: { n: id }, match: match || 1, rules: rules || 1, at: at(id)
 })
 const badRow = (id) => ({ ...row(id), payload: { boom: true } })
 const cutRow = (id) => ({
-  id: id, key: 'cut', visitor: 'them', payload: { n: id }, match: 1, rules: 1
+  id: id, key: 'cut', visitor: 'them', payload: { n: id }, match: 1, rules: 1, at: at(id)
 })
 
 // state lets a scenario change the server's answers between steps. hold
@@ -119,7 +122,7 @@ const cutRow = (id) => ({
 const state = { read: 'ok', post: 200, postError: '', postMatch: 1, hold: null, extra: [] }
 function server(url, method) {
   if (method === 'POST') {
-    if (state.post === 200) return reply(200, { id: 3, key: 'moves', visitor: 'me', payload: { n: 1 }, match: state.postMatch, rules: 1 })
+    if (state.post === 200) return reply(200, { id: 3, key: 'moves', visitor: 'me', payload: { n: 1 }, match: state.postMatch, rules: 1, at: at(3) })
     return reply(state.post, { error: state.postError })
   }
   if (state.read === 'fail') return reply(500, { error: 'could not read that' })
@@ -383,6 +386,20 @@ const steps = {
     start()
     await settle()
     results.push(await feed.append({ n: 1 }))
+  },
+  // Rows carry their own server time as a number, and bd.now() is that same
+  // clock: the device's until a mineAt lands, then the server's.
+  clock: async () => {
+    start()
+    await settle()
+    results.push(window.bd.now() - Date.now())
+    window.bd._rows([row(4)])
+    results.push((await feed.append({ n: 1 })).ms)
+    await settle()
+    results.push(feed.rows.map((r) => r.ms))
+    results.push(feed.rows.map((r) => Date.parse(r.at)))
+    window.bd.state._clock(Date.now() + 4000000)
+    results.push(window.bd.now() - Date.now())
   },
   // The feed keeps at most the key's max rows, the same window the server
   // keeps, and a trimmed row cannot come back from a late echo.
@@ -1191,6 +1208,56 @@ func TestJournalRuntimeAcceptsAnAppendQuietly(t *testing.T) {
 	}
 	if len(got.Results) != 1 || string(got.Results[0]) == "null" {
 		t.Fatalf("append resolved %s, want the stored row", got.Results)
+	}
+}
+
+// Rows carry their own server time as a number, whichever way they arrive,
+// and bd.now() is that same clock: the device's until a mineAt lands, then
+// the server's.
+func TestJournalRuntimeRowsCarryServerTime(t *testing.T) {
+	got := runRuntime(t, "clock")
+
+	if len(got.Results) != 5 {
+		t.Fatalf("results = %s, want the clock checks", got.Results)
+	}
+	var before float64
+	if err := json.Unmarshal(got.Results[0], &before); err != nil {
+		t.Fatalf("decode the clock before a mineAt: %v", err)
+	}
+	if math.Abs(before) > 50 {
+		t.Errorf("bd.now() before a mineAt = device clock %+v ms, want the device clock", before)
+	}
+
+	var appended int64
+	if err := json.Unmarshal(got.Results[1], &appended); err != nil {
+		t.Fatalf("decode the append's row.ms: %v", err)
+	}
+	if want := int64(1700000000003); appended != want {
+		t.Errorf("row.ms on the append's answer = %d, want %d", appended, want)
+	}
+
+	var ms, parsed []int64
+	if err := json.Unmarshal(got.Results[2], &ms); err != nil {
+		t.Fatalf("decode row.ms: %v", err)
+	}
+	if err := json.Unmarshal(got.Results[3], &parsed); err != nil {
+		t.Fatalf("decode row.at: %v", err)
+	}
+	if !sameIDs(ms, parsed) {
+		t.Fatalf("row.ms = %v, want row.at parsed to %v", ms, parsed)
+	}
+	for i, v := range ms {
+		if want := int64(1700000000000) + int64(i+1); v != want {
+			t.Errorf("row %d ms = %d, want %d", i+1, v, want)
+		}
+	}
+
+	var after float64
+	if err := json.Unmarshal(got.Results[4], &after); err != nil {
+		t.Fatalf("decode the clock after a mineAt: %v", err)
+	}
+	if math.Abs(after-4000000) > 50 {
+		t.Errorf("bd.now() after a mineAt = device clock %+v ms, want the server's offset", after)
 	}
 }
 

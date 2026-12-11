@@ -114,7 +114,9 @@ settings, menus, a visitor's own interface, or anything the post asks to keep
 to one person. Sharing is the default; when unsure, share it.
 
 Shared actors: an ambient mover with no player interaction can follow the
-same seed and clock everywhere, estimating clock skew from returned row.at.
+same seed and clock everywhere, on server time: rows carry row.ms, and
+bd.now() is server time now. Compare those; never Date.now() against a row
+time, and never Number(row.at).
 Reactive enemies need one simulator:
 record its visitor id in a slow seat/presence feed, using the first joined
 visitor as the initial owner. Only that visitor spawns and simulates them,

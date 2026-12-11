@@ -119,9 +119,6 @@ var game = (function () {
   -1.4..1.4. Forward (-sin yaw, 0, -cos yaw) and right (cos yaw, 0, -sin yaw)
   sum, normalized, eased. Move x then z, each against walls, so the player
   slides.
-- Touch: buttons under @media (pointer: coarse), touch-action:none.
-  pointerdown calls game.press(code) and preventDefault; pointerup, cancel and
-  leave call game.release(code). Keep the code in data-hold.
 
 CAMERAS: after the player moves, lerp(goal, 1 - Math.exp(-k * dt)). Snap on
 the first frame and after a respawn. A fixed factor like 0.1 jitters.

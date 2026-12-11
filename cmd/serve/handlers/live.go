@@ -22,6 +22,8 @@ const (
 	// runtime drops the grant after three missed renewals, so a stream that
 	// dies without a visible disconnect stops simulating on its own.
 	liveHostRenew = 5 * time.Second
+	// liveWriteTimeout releases the grant when a stream stops draining.
+	liveWriteTimeout = 10 * time.Second
 	// livePostBatch is how many posts one push may prepend. A page further
 	// behind than that gets the whole page again, the same 200 the page shows.
 	livePostBatch = 200
@@ -53,6 +55,26 @@ type liveView struct {
 	here string
 	// host is the grant this stream last pushed, true or false.
 	host string
+}
+
+// liveWriter bounds writes and flushes without timing out an idle stream.
+type liveWriter struct {
+	http.ResponseWriter
+	controller *http.ResponseController
+}
+
+func (w liveWriter) Write(data []byte) (int, error) {
+	_ = w.controller.SetWriteDeadline(time.Now().Add(liveWriteTimeout))
+	return w.ResponseWriter.Write(data)
+}
+
+func (w liveWriter) FlushError() error {
+	_ = w.controller.SetWriteDeadline(time.Now().Add(liveWriteTimeout))
+	err := w.controller.Flush()
+	if err == nil {
+		_ = w.controller.SetWriteDeadline(time.Time{})
+	}
+	return err
 }
 
 // Live is the read side of the world: one Datastar stream per open page.
@@ -99,11 +121,11 @@ func (h *Handlers) Live(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		// The oldest stream holds the host grant, so a leave can move it
 		// even while the visitor stays present on another tab.
-		h.presence.leave(stream)
+		h.presence.leave(stream, func() { h.hub.publish(topicPresence) })
 		h.hub.publish(topicPresence)
 	}()
 
-	sse := datastar.NewSSE(w, r)
+	sse := datastar.NewSSE(liveWriter{w, http.NewResponseController(w)}, r)
 	ctx := sse.Context()
 	view := liveView{
 		cursor:  signals.BD,

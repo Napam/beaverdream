@@ -95,7 +95,7 @@ type Handlers struct {
 	// the world publishes; the streams do the reading.
 	hub *hub
 
-	// presence is the play-page visitors with the live stream open. Admin and
+	// presence is the play-page roster and its open streams. Admin and
 	// progress streams are never part of it.
 	presence presence
 

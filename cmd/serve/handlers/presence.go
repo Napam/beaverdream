@@ -1,15 +1,19 @@
 package handlers
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
-// presence is the play pages with the live stream open. Every stream has its
-// own id and the roster keeps visitors in the order they first joined, so a
-// closing tab never reorders the people who stay. The oldest open stream
-// holds the host grant.
+const presenceGrace = 20 * time.Second
+
+// presence keeps visitors in first-join order through brief disconnects.
+// Only the oldest open stream holds the host grant.
 type presence struct {
 	mu      sync.Mutex
 	next    int
 	open    map[string]int
+	leaving map[string]*time.Timer
 	order   []string
 	streams []presenceStream
 }
@@ -33,7 +37,10 @@ func (p *presence) join(visitor string) (int, bool) {
 		if p.open == nil {
 			p.open = make(map[string]int)
 		}
-		if p.open[visitor] == 0 {
+		if timer := p.leaving[visitor]; timer != nil {
+			timer.Stop()
+			delete(p.leaving, visitor)
+		} else if p.open[visitor] == 0 {
 			p.order = append(p.order, visitor)
 			arrived = true
 		}
@@ -42,8 +49,9 @@ func (p *presence) join(visitor string) (int, bool) {
 	return id, arrived
 }
 
-// leave drops one stream and keeps the roster in first-join order.
-func (p *presence) leave(id int) {
+// leave drops the stream now and calls departed if the last tab's grace
+// expires before the visitor reconnects.
+func (p *presence) leave(id int, departed func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, stream := range p.streams {
@@ -55,9 +63,25 @@ func (p *presence) leave(id int) {
 			return
 		}
 		p.open[stream.visitor]--
-		if p.open[stream.visitor] <= 0 {
-			delete(p.open, stream.visitor)
-			p.drop(stream.visitor)
+		if p.open[stream.visitor] == 0 {
+			visitor := stream.visitor
+			delete(p.open, visitor)
+			if p.leaving == nil {
+				p.leaving = make(map[string]*time.Timer)
+			}
+			var timer *time.Timer
+			timer = time.AfterFunc(presenceGrace, func() {
+				p.mu.Lock()
+				if p.leaving[visitor] != timer {
+					p.mu.Unlock()
+					return
+				}
+				delete(p.leaving, visitor)
+				p.drop(visitor)
+				p.mu.Unlock()
+				departed()
+			})
+			p.leaving[visitor] = timer
 		}
 		return
 	}

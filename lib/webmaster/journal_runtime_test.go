@@ -694,6 +694,14 @@ const steps = {
     results.push(window.bd.here())
     await settle()
   },
+  hostHidden: async () => {
+    window.bd._host(true)
+    document.hidden = true
+    window.bd._host(false)
+    window.bd._host(true)
+    results.push(window.bd.host())
+    window.bd._host(false)
+  },
   // bd.here follows the presence list the stream pushes, keeps this visitor
   // even when the server omits them, and fires one event per change.
   here: async () => {
@@ -1686,6 +1694,13 @@ func TestJournalRuntimeStalePageStaysOffHost(t *testing.T) {
 	}
 	if err := json.Unmarshal(got.Results[1], &host); err != nil || host {
 		t.Fatalf("host() after a renewal on a stale page = %s, want false", got.Results[1])
+	}
+}
+
+func TestJournalRuntimeHiddenPageIgnoresLateHostGrant(t *testing.T) {
+	got := runRuntime(t, "hostHidden")
+	if len(got.Results) != 1 || string(got.Results[0]) != "false" {
+		t.Fatalf("host on a hidden page = %s, want false", got.Results)
 	}
 }
 

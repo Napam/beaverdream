@@ -66,12 +66,12 @@ in the system prompt in sync.
   blocks and never drops.
 - Presence is a topic of its own. Every play page with the live stream open
   adds its visitor id, several tabs of one visitor count once, and admin and
-  progress streams never count. A join or a leave pushes `bd._here([...])` to
-  every open page, visitors in first-join order; a closing tab never reorders
-  the visitors who stay. The page config seeds the same list, so it is right
-  before the stream opens. The oldest open stream also holds the host grant:
-  its page hears `bd._host(true)`, every other page `bd._host(false)`, and a
-  leave hands the grant to the next stream.
+  progress streams never count. The roster is in first-join order and keeps
+  a visitor for 20 seconds after their last stream closes. Reconnecting in
+  that time keeps their place. A new arrival or an expired grace pushes the
+  roster to each stream. The page config seeds the same list. The oldest
+  open stream holds the host grant and hands it off when it closes, even
+  while that visitor is still on the roster.
 - The page holds its cursor as the `_bd` signal (`version`, `post`, `journal`)
   and the stream patches it as it pushes, so a reconnect resumes from what the
   page already shows and gets nothing twice.
@@ -247,9 +247,10 @@ the shared values; restores keep them and take the old schema.
   from the last `$mineAt`, or the device clock until the first one lands.
   Journal rows carry `row.ms` on the same clock, so a page compares those and
   never parses `row.at` or reads the device clock.
-- `bd.here()` is the visitor ids present now, oldest join first, always
-  including this page's visitor. A change dispatches `beaverdream:here` on
-  window with `detail.here`.
+- `bd.here()` is the visitor roster, oldest join first, always including this
+  page's visitor. Switching tabs, reloading or a brief screen lock keeps a
+  visitor in the roster for up to 20 seconds after their last stream closes.
+  A change dispatches `beaverdream:here` on window with `detail.here`.
 - `bd.host()` is true only on the one page with the host grant. The server
   grants it to the oldest open stream, so two tabs of one visitor hold one
   roster place and only one of them simulates. A grant change, or a roster
@@ -258,8 +259,9 @@ the shared values; restores keep them and take the old schema.
   drops the grant at once, so no page simulates beside the server's next
   host. The grant is a lease: the server renews it every 5 s, and a page
   drops it after 15 s without a renewal, so a half-open stream cannot keep
-  simulating. A write already in flight during a handoff may still land;
-  pages resume from the newest snapshot.
+  simulating. The server times out blocked stream writes after 10 s and
+  passes the grant to the next live stream. A write already in flight during
+  a handoff may still land; pages resume from the newest snapshot.
 
 ## Journal
 

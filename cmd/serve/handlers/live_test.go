@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1154,9 +1155,8 @@ func TestLiveStreamPushesJournalRows(t *testing.T) {
 	again.quiet(t, "bd._rows(", 300*time.Millisecond)
 }
 
-// Presence is the play pages with the live stream open. A visitor joins when
-// their stream opens, one visitor's tabs count once, and the list keeps join
-// order.
+// One visitor's tabs count once, and the list keeps join order through brief
+// disconnects.
 func TestLiveStreamTracksPresence(t *testing.T) {
 	h, queries := setup(t)
 	version := currentVersion(t, queries)
@@ -1175,9 +1175,10 @@ func TestLiveStreamTracksPresence(t *testing.T) {
 	tab.stop()
 	erin.quiet(t, `bd._here(`, 300*time.Millisecond)
 
-	// The last tab is the leave.
+	// The last tab gives up the host immediately but has a roster grace.
 	dave.stop()
-	erin.next(t, []string{`bd._here(["erin"])`})
+	erin.next(t, []string{`bd._host(true)`})
+	erin.quiet(t, `bd._here(`, 100*time.Millisecond)
 }
 
 // The host grant belongs to one stream, not one visitor: a second tab of the
@@ -1211,6 +1212,71 @@ func TestLivePresenceHostMovesToTheNextStream(t *testing.T) {
 	erin.next(t, []string{`bd._host(true)`})
 }
 
+// A peer that stopped reading without closing the connection can block an
+// SSE write. Returning from that stream lets the next live tab simulate.
+func TestLivePresenceReleasesHostWhenWritesBlock(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+	hostReady, blocked, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	pipe, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	t.Cleanup(func() { _ = pipe.Close() })
+	writer := &blockedHostWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		conn:             pipe,
+		ready:            hostReady,
+		blocked:          blocked,
+	}
+	req := httptest.NewRequest(http.MethodGet, "/live", nil)
+	serve := handlers.AuthForTest(h, http.HandlerFunc(h.Live), "dave", "dave", false)
+	go func() {
+		defer close(exited)
+		serve.ServeHTTP(writer, req)
+	}()
+	select {
+	case <-hostReady:
+	case <-time.After(time.Second):
+		t.Fatal("initial host grant did not arrive")
+	}
+	guest := openLiveAs(t, h, cursor{Version: version}, "erin")
+	select {
+	case <-blocked:
+	case <-time.After(time.Second):
+		t.Fatal("the roster update did not reach the blocked writer")
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("a blocked write kept the host stream open")
+	}
+	guest.next(t, []string{`bd._host(true)`})
+}
+
+type blockedHostWriter struct {
+	*httptest.ResponseRecorder
+	conn    net.Conn
+	ready   chan struct{}
+	blocked chan struct{}
+}
+
+func (w *blockedHostWriter) Write(p []byte) (int, error) {
+	switch {
+	case strings.Contains(string(p), `bd._here(["dave","erin"])`):
+		close(w.blocked)
+		return w.conn.Write(p)
+	case strings.Contains(string(p), `bd._host(true)`):
+		close(w.ready)
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *blockedHostWriter) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		deadline = time.Now().Add(100 * time.Millisecond)
+	}
+	return w.conn.SetWriteDeadline(deadline)
+}
+
 // A reconnect joins at the tail, so the page that took over keeps the grant
 // and the returning tab renders rows.
 func TestLivePresenceReconnectDoesNotMakeTwoHosts(t *testing.T) {
@@ -1224,8 +1290,10 @@ func TestLivePresenceReconnectDoesNotMakeTwoHosts(t *testing.T) {
 
 	dave.stop()
 	erin.next(t, []string{`bd._host(true)`})
+	erin.quiet(t, `bd._here(["erin"])`, 100*time.Millisecond)
 
 	again := openLiveAs(t, h, cursor{Version: version}, "dave")
+	again.next(t, []string{`bd._here(["dave","erin"])`})
 	again.next(t, []string{`bd._host(false)`})
 	erin.quiet(t, `bd._host(`, 300*time.Millisecond)
 }
@@ -1268,7 +1336,7 @@ func TestLivePresenceRenewsOnlyTheHostGrant(t *testing.T) {
 }
 
 // Admin and progress streams subscribe to the hub but never join presence, so
-// closing the play stream still drops the visitor.
+// closing the play stream still transfers the host grant.
 func TestLivePresenceIgnoresAdminAndProgressStreams(t *testing.T) {
 	h, queries := setup(t)
 	version := currentVersion(t, queries)
@@ -1295,7 +1363,7 @@ func TestLivePresenceIgnoresAdminAndProgressStreams(t *testing.T) {
 	admin.next(t, []string{"admin-live"})
 
 	dave.stop()
-	erin.next(t, []string{`bd._here(["erin"])`})
+	erin.next(t, []string{`bd._host(true)`})
 }
 
 // The served page seeds presence, so bd.here() is right before the stream

@@ -146,9 +146,9 @@ var JournalRuntime = `<script>
   // hostChange takes the server's grant. Dropping it is immediate: a page
   // that lost its stream must stop simulating, so a change to false fires
   // the same event as a roster change. A granted page holds a lease that only
-  // a renewal restarts. A stale page is never granted: it only waits to reload.
+  // a renewal restarts. Hidden or stale pages ignore late grants.
   function hostChange(granted) {
-    granted = !!granted && !pageStale
+    granted = !!granted && !pageStale && !document.hidden
     if (leaseTimer) {
       clearTimeout(leaseTimer)
       leaseTimer = null
@@ -759,8 +759,8 @@ var JournalRuntime = `<script>
     state: state,
     save: save,
     load: load,
-    // here is the visitor ids with the live stream open, oldest join first,
-    // always including this page's visitor.
+    // here is the roster in first-join order, including visitors who briefly
+    // disconnected and always including this page's visitor.
     here: function () { return here.slice() },
     // host is true only on the one page the server granted: only that page
     // simulates shared actors and publishes their rows. It goes false when

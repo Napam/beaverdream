@@ -217,6 +217,28 @@ func (q *Queries) CreatePost(ctx context.Context, arg CreatePostParams) (CreateP
 	return i, err
 }
 
+const createPublishTurn = `-- name: CreatePublishTurn :one
+INSERT INTO
+  turns (kind, author, body, notes)
+VALUES
+  ('publish', ?, ?, ?)
+RETURNING
+  id
+`
+
+type CreatePublishTurnParams struct {
+	Author string
+	Body   string
+	Notes  string
+}
+
+func (q *Queries) CreatePublishTurn(ctx context.Context, arg CreatePublishTurnParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, createPublishTurn, arg.Author, arg.Body, arg.Notes)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createReply = `-- name: CreateReply :one
 INSERT INTO
   turns (kind, author, body)
@@ -476,7 +498,7 @@ SELECT
 FROM
   turns
 WHERE
-  kind = 'changeset'
+  kind IN ('changeset', 'publish')
   AND status != 'running'
 ORDER BY
   id DESC
@@ -1012,7 +1034,7 @@ VALUES
         FROM
           turns
         WHERE
-          kind = 'changeset'
+          kind IN ('changeset', 'publish')
           AND status != 'running'
         ORDER BY
           id DESC

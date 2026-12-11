@@ -109,7 +109,7 @@ func renderTurn(turn Turn) string {
 		// Kept whole: a follow-up question needs the full answer it follows.
 		return fmt.Sprintf("#%d you replied: %q", turn.ID, clip(turn.Body, MaxReplyLen))
 
-	case TurnHeal, TurnUndo, TurnRestore, TurnJournal, TurnState:
+	case TurnHeal, TurnUndo, TurnRestore, TurnPublish, TurnJournal, TurnState:
 		return fmt.Sprintf("#%d server: %s", turn.ID, turn.Body)
 
 	case TurnAlert:

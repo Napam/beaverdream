@@ -84,6 +84,7 @@ func (a *App) AppRouter() *chi.Mux {
 				wr.Post("/undo", a.worldAdmin((*Handlers).UndoLast))
 				wr.Post("/heal", a.worldAdmin((*Handlers).HealSite))
 				wr.Post("/versions/{id}/restore", a.worldAdmin((*Handlers).RestoreVersion))
+				wr.Post("/publish", a.worldAdmin((*Handlers).PublishPage))
 				wr.Post("/reset", a.worldAdmin((*Handlers).ResetWorld))
 			})
 		})

@@ -160,3 +160,53 @@ and the password-as-token are gone.
 Admin responses send `Cache-Control: no-store`, `Referrer-Policy:
 no-referrer` and `Cross-Origin-Opener-Policy: same-origin`, and they refuse
 framing.
+
+## Publishing a page by API
+
+An outside worker with an admin API token can ship a hand-written page without
+calling the model:
+
+    curl -sS -X POST "http://localhost:6930/admin/worlds/my-world/publish" \
+      -H "Authorization: Bearer $TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "html": "<main>{{posts}}</main><script>var chat = bd.journal(\"chat\")</script>",
+        "css": "main { max-width: 40rem; margin: 2rem auto; }",
+        "state_schema": [{"name": "gold", "op": "counter", "scope": "visitor"}],
+        "journal_schema": [{"name": "chat", "max": 200}],
+        "reason": "Outside worker rewrite",
+        "notes": "Chat uses the chat feed. Read gold from the visitor counter.",
+        "dry_run": true
+      }'
+
+Use an admin bearer token. The body is one JSON object of at most 8 MiB.
+Send the whole `html` and `css`, with exactly one `{{posts}}` in the HTML.
+Every publish must fit the page cap and provide valid schemas. The schemas
+are the same key lists the webmaster writes. **Send the current schemas
+unless you mean to drop keys.** An omitted or empty schema is stored empty.
+
+`reason` is the short history line. `notes` replaces the webmaster's private
+notes for the next turn. Describe the new page's keys, reducer rules, save
+names and behavior here. Omit `notes` to keep the previous notes or send `""`
+to clear them. Notes are trimmed and capped at 2,000 characters.
+
+Publish runs the [same page checks as `done`](model-loop.md#deferred-done):
+hidden posts, script errors, declared but unopened journal keys, introduced
+undeclared state keys, and introduced unbound names, startup TDZ reads and
+undeclared journal keys. `force: true` allows the page to ship with those
+problems, which move from `errors` to `warnings`. It still requires valid
+request data, schemas, a single posts placeholder and a page inside the cap.
+
+`dry_run: true` runs every check and makes no changes. A successful dry run
+returns `{"reason":"Outside worker rewrite","dry_run":true,"warnings":[]}`.
+Omit `dry_run` or set it to false to ship. A successful publish returns
+`{"version":42,"reason":"Outside worker rewrite","warnings":[]}`. Both reply
+forms warn if a journal rules number was raised past stored rows or if the
+page still opens a dropped key.
+
+Validation failures return `400` and `{"errors":[...]}`, with `warnings`
+when there are any. An oversized request body is `413`. A running or queued
+turn returns `409`; retry when the world is idle. A successful publish writes
+the notes, publish turn and version in one transaction. The new version is
+current, so open pages update and the lobby's health card changes. Undo and
+restore work as for any version.

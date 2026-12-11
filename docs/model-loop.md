@@ -25,10 +25,10 @@ budget); see [architecture.md](architecture.md) for the file map.
 - A model error leaves the current version alone. `Changed` is forced false
   and no version row is written, but the turn is still recorded with its
   error.
-- Out-of-band changes are turns, not silent edits. Heal, undo and restore each
-  record an event turn in the same transaction as the version they carry. The
-  webmaster's notes survive heal and failed turns; reset deletes them with the
-  room.
+- Heal, undo, restore and publish record an event turn in the same transaction
+  as their version. The webmaster's notes survive heal and failed turns.
+  Publish can replace the notes; the next turn inherits them as it would
+  after a changeset. Reset deletes them with the room.
 - Repeated browser alerts on the current version start one repair turn on
   their own: the admin fix instruction, authored `browser alert`, exempt from
   the player budget. The turn's stored origin, not the author name, marks it as
@@ -217,6 +217,9 @@ only the env value applies while it is off. See
 - Every declared journal key must be opened by a `bd.journal("key")` call in
   the page, and a `done` that leaves a key newly unopened is deferred (see
   [play-page.md](play-page.md#journal)).
+- Admin publish uses the same page checks. It reports all failed checks
+  together; `force` allows the publish and returns the problems as warnings.
+  See [admin.md](admin.md#publishing-a-page-by-api).
 
 ## Requests and streaming
 

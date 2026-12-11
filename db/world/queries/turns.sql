@@ -104,6 +104,14 @@ VALUES
 RETURNING
   *;
 
+-- name: CreatePublishTurn :one
+INSERT INTO
+  turns (kind, author, body, notes)
+VALUES
+  ('publish', ?, ?, ?)
+RETURNING
+  id;
+
 -- name: StartTurn :one
 INSERT INTO
   turns (kind, author, body, status, notes, origin)
@@ -120,7 +128,7 @@ VALUES
         FROM
           turns
         WHERE
-          kind = 'changeset'
+          kind IN ('changeset', 'publish')
           AND status != 'running'
         ORDER BY
           id DESC
@@ -302,7 +310,7 @@ SELECT
 FROM
   turns
 WHERE
-  kind = 'changeset'
+  kind IN ('changeset', 'publish')
   AND status != 'running'
 ORDER BY
   id DESC

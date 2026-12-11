@@ -16,11 +16,11 @@ the site.
   id, never its slug. No foreign key crosses the two files, so a world read
   handles an identity that is disabled or missing and shows a fallback name.
 - `turns` is the room: one ordered row for every post, every changeset
-  (`kind = 'changeset'`) and every server event (heal, undo, restore). `id` is
-  the conversation order. The `posts` view exposes `kind = 'post'` and
-  `kind = 'reply'` (the webmaster's answers) with their `kind`; the page reads
-  posts through it, so other model text (said, notes, changes) cannot reach
-  the page by accident.
+  (`kind = 'changeset'`) and every server event (heal, undo, restore,
+  publish). `id` is the conversation order. The `posts` view exposes
+  `kind = 'post'` and `kind = 'reply'` (the webmaster's answers) with their
+  `kind`; the page reads posts through it, so other model text (said, notes,
+  changes) cannot reach the page by accident.
 - `site_versions` is the render, append-only; the current site is `MAX(id)`
   and `turn_id` names the turn that produced it.
 - `room_summaries` holds the compacted history: the newest row is one message
@@ -60,6 +60,8 @@ World set:
   report.
 - `000004_holding_settled.sql`: `state_holdings.settled_at`, backfilled to the
   migration time so nobody is paid for the past.
+- `000005_turn_alert_source.sql`: the reporter and page stamp on alerts, and
+  the changeset origin used to identify repairs.
 
 Registry set:
 
@@ -122,6 +124,10 @@ wholesale: no full reset drops the auth tables.
   during the reset stay queued and run after it.
 - Restore copies an old version forward as a new row. History stays
   immutable.
+- Publish ships a hand-written page through the admin API as a normal
+  version, with a publish turn and optional replacement notes. It shares
+  the page checks with `done`, supports dry runs and refuses while a turn is
+  running or queued. Undo and restore work as for any version.
 
 ## Code map
 
@@ -185,9 +191,9 @@ wholesale: no full reset drops the auth tables.
     (the progress popup's data and redaction), `retry.go` (admin and player
     retry of a failed turn), `play_economy.go` (the economy lines of the play
     report), `admin.go` (the world admin pages), `admin_actions.go`
-    (instruction, stop, undo, heal, restore), `reset.go`, `admin_live.go` (the
-    admin streams), `admin_journal.go` and `admin_holdings.go` (the data
-    page).
+    (instruction, stop, undo, heal, restore), `admin_publish.go` (the
+    hand-written publish route), `reset.go`, `admin_live.go` (the admin
+    streams), `admin_journal.go` and `admin_holdings.go` (the data page).
   - Tests sit beside the file they test (`retry.go`, `retry_test.go`);
     `*_internal_test.go` are in-package. Fixtures: `handlers_test.go` (one
     world), `app_acceptance_test.go` (a whole instance and a browser) and
@@ -216,6 +222,7 @@ wholesale: no full reset drops the auth tables.
 | `bd.journal`, `bd.state`, `bd.save`         | `lib/webmaster/journal_runtime.go`                                                                                                            |
 | the model loop and its prompt               | `lib/webmaster/changeset.go`, `prompt.go`, `user_prompt.go`, `tools.go`                                                                       |
 | a skill                                     | `lib/webmaster/skills/<name>.go`                                                                                                              |
+| publishing a hand-written page              | `cmd/serve/handlers/admin_publish.go`                                                                                                         |
 | a migration                                 | `db/world/migrations` or `db/registry/migrations`, tests in `db/`                                                                             |
 
 ## Frontend

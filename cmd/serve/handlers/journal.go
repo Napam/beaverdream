@@ -398,14 +398,21 @@ func (h *Handlers) journalState(
 // has rows, declared or not. The schema tool reads it so a rules bump never
 // lands on a number older rows already carry.
 func (h *Handlers) journalRulesUsed(ctx context.Context) map[string]int {
-	rows, err := h.queries.JournalRulesUsed(ctx)
+	used, err := h.readJournalRulesUsed(ctx)
 	if err != nil {
 		h.logger.Error("Failed to read journal rules", slog.Any("error", err))
-		return nil
+	}
+	return used
+}
+
+func (h *Handlers) readJournalRulesUsed(ctx context.Context) (map[string]int, error) {
+	rows, err := h.queries.JournalRulesUsed(ctx)
+	if err != nil {
+		return nil, err
 	}
 	used := make(map[string]int, len(rows))
 	for _, row := range rows {
 		used[row.Key] = int(row.Rules)
 	}
-	return used
+	return used, nil
 }

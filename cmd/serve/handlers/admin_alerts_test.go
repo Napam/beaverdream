@@ -61,6 +61,9 @@ func TestAdminOverviewGroupsAlertsAgainstTheCurrentPage(t *testing.T) {
 	if strings.Contains(body, "Boom old") {
 		t.Error("a report from before the current page shows as open against it")
 	}
+	if strings.Contains(body, "on v0,") {
+		t.Error("the card names version 0 instead of the current page version")
+	}
 	if !strings.Contains(body, `/changeset"`) {
 		t.Error("an alert group carries no fix form to the model")
 	}

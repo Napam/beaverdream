@@ -29,6 +29,8 @@ type sseEvent struct {
 type liveClient struct {
 	events chan sseEvent
 	seen   []sseEvent
+	// stop ends the stream now, instead of at the test's cleanup.
+	stop func()
 }
 
 type cursor struct {
@@ -41,6 +43,12 @@ type cursor struct {
 // and its cursor in the datastar query parameter.
 func openLive(t *testing.T, h *handlers.Handlers, at cursor) *liveClient {
 	t.Helper()
+	return openLiveAs(t, h, at, "dave")
+}
+
+// openLiveAs opens the play page's live stream as one visitor.
+func openLiveAs(t *testing.T, h *handlers.Handlers, at cursor, id string) *liveClient {
+	t.Helper()
 	signals, err := json.Marshal(map[string]cursor{"_bd": at})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -50,7 +58,7 @@ func openLive(t *testing.T, h *handlers.Handlers, at cursor) *liveClient {
 		h.Live,
 		"/live?datastar="+url.QueryEscape(string(signals)),
 		func(next http.Handler) http.Handler {
-			return handlers.AuthForTest(h, next, "dave", "dave", false)
+			return handlers.AuthForTest(h, next, id, id, false)
 		},
 		func(req *http.Request) *http.Request {
 			req.Header.Set("Datastar-Request", "true")
@@ -96,7 +104,7 @@ func openSSE(
 		t.Fatalf("content type = %q, want an event stream", ct)
 	}
 
-	c := &liveClient{events: make(chan sseEvent, 256)}
+	c := &liveClient{events: make(chan sseEvent, 256), stop: cancel}
 	go func() {
 		defer close(c.events)
 		scanner := bufio.NewScanner(resp.Body)
@@ -1144,6 +1152,169 @@ func TestLiveStreamPushesJournalRows(t *testing.T) {
 	// A page that reconnects with the cursor gets nothing twice.
 	again := openLive(t, h, cursor{Version: version, Journal: 1})
 	again.quiet(t, "bd._rows(", 300*time.Millisecond)
+}
+
+// Presence is the play pages with the live stream open. A visitor joins when
+// their stream opens, one visitor's tabs count once, and the list keeps join
+// order.
+func TestLiveStreamTracksPresence(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._here(["dave"])`})
+
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	dave.next(t, []string{`bd._here(["dave","erin"])`})
+	erin.next(t, []string{`bd._here(["dave","erin"])`})
+
+	// A second tab of one visitor is the same visitor, so nothing changes
+	// and closing it leaves them present.
+	tab := openLiveAs(t, h, cursor{Version: version}, "dave")
+	tab.next(t, []string{`bd._here(["dave","erin"])`})
+	tab.stop()
+	erin.quiet(t, `bd._here(`, 300*time.Millisecond)
+
+	// The last tab is the leave.
+	dave.stop()
+	erin.next(t, []string{`bd._here(["erin"])`})
+}
+
+// The host grant belongs to one stream, not one visitor: a second tab of the
+// oldest visitor renders rows while the first tab simulates.
+func TestLivePresenceHostIsOneStreamPerVisitor(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._host(true)`})
+
+	tab := openLiveAs(t, h, cursor{Version: version}, "dave")
+	tab.next(t, []string{`bd._host(false)`})
+
+	// The older tab keeps the grant, so the new tab changes nothing there.
+	dave.quiet(t, `bd._host(`, 300*time.Millisecond)
+}
+
+// When the host's stream leaves, the next oldest stream takes the grant. The
+// disconnected page cannot keep simulating for the pages still connected.
+func TestLivePresenceHostMovesToTheNextStream(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._host(true)`})
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	erin.next(t, []string{`bd._host(false)`})
+
+	dave.stop()
+	erin.next(t, []string{`bd._host(true)`})
+}
+
+// A reconnect joins at the tail, so the page that took over keeps the grant
+// and the returning tab renders rows.
+func TestLivePresenceReconnectDoesNotMakeTwoHosts(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._host(true)`})
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	erin.next(t, []string{`bd._host(false)`})
+
+	dave.stop()
+	erin.next(t, []string{`bd._host(true)`})
+
+	again := openLiveAs(t, h, cursor{Version: version}, "dave")
+	again.next(t, []string{`bd._host(false)`})
+	erin.quiet(t, `bd._host(`, 300*time.Millisecond)
+}
+
+// Closing one tab does not reorder the roster: a visitor who stays present
+// keeps the place of their first join.
+func TestLivePresenceKeepsRosterPlaceWhenATabCloses(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._host(true)`})
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	erin.next(t, []string{`bd._here(["dave","erin"])`})
+	tab := openLiveAs(t, h, cursor{Version: version}, "dave")
+	tab.next(t, []string{`bd._here(["dave","erin"])`})
+
+	// dave's oldest tab goes, but their later tab stays open.
+	dave.stop()
+
+	// A page opening now seeds the roster in identity join order, with dave
+	// still ahead of erin and the closed tab counted once.
+	cat := openLiveAs(t, h, cursor{Version: version}, "cat")
+	cat.next(t, []string{`bd._here(["dave","erin","cat"])`})
+}
+
+// The host hears its grant again on the renewal tick, which is what keeps its
+// lease alive, and the renewal goes to the host only.
+func TestLivePresenceRenewsOnlyTheHostGrant(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	host := openLiveAs(t, h, cursor{Version: version}, "dave")
+	host.next(t, []string{`bd._host(true)`})
+	guest := openLiveAs(t, h, cursor{Version: version}, "erin")
+	guest.next(t, []string{`bd._host(false)`})
+
+	host.next(t, []string{`bd._host(true)`})
+	guest.quiet(t, `bd._host(`, 300*time.Millisecond)
+}
+
+// Admin and progress streams subscribe to the hub but never join presence, so
+// closing the play stream still drops the visitor.
+func TestLivePresenceIgnoresAdminAndProgressStreams(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	dave := openLiveAs(t, h, cursor{Version: version}, "dave")
+	dave.next(t, []string{`bd._here(["dave"])`})
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	dave.next(t, []string{`bd._here(["dave","erin"])`})
+
+	progress := openProgress(t, h, true)
+	progress.next(t, []string{`id="bd-progress"`})
+	admin := openSSE(
+		t,
+		h.AdminLive,
+		"/admin-live?page=overview",
+		func(next http.Handler) http.Handler {
+			return handlers.AuthForTest(h, next, "dave", "dave", true)
+		},
+		func(req *http.Request) *http.Request {
+			req.Header.Set("Datastar-Request", "true")
+			return req
+		},
+	)
+	admin.next(t, []string{"admin-live"})
+
+	dave.stop()
+	erin.next(t, []string{`bd._here(["erin"])`})
+}
+
+// The served page seeds presence, so bd.here() is right before the stream
+// opens. This visitor is last, because their own stream has not joined yet.
+func TestIndexSeedsPresence(t *testing.T) {
+	h, queries := setup(t)
+	version := currentVersion(t, queries)
+
+	erin := openLiveAs(t, h, cursor{Version: version}, "erin")
+	erin.next(t, []string{`bd._here(["erin"])`})
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req = withIdentity(req, "dave")
+	rec := httptest.NewRecorder()
+	h.Index(rec, req)
+
+	if !strings.Contains(rec.Body.String(), `"here":["erin","dave"]`) {
+		t.Fatal("the page does not seed presence with its visitor last")
+	}
 }
 
 // The stream is for people with a name, like the page. 204 tells Datastar

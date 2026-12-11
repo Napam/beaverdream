@@ -117,12 +117,11 @@ Shared actors: an ambient mover with no player interaction can follow the
 same seed and clock everywhere, on server time: rows carry row.ms, and
 bd.now() is server time now. Compare those; never Date.now() against a row
 time, and never Number(row.at).
-Reactive enemies need one simulator:
-record its visitor id in a slow seat/presence feed, using the first joined
-visitor as the initial owner. Only that visitor spawns and simulates them,
-publishing their state and hits; other pages render those rows. Record any
-owner change in the slow feed and resume from the newest enemy snapshot.
-Matching clocks alone does not synchronize chasing, collisions or randomness.
+Reactive enemies need one simulator: only the page where bd.host() is true
+spawns and simulates them and publishes their state and hits. Every other
+page renders those rows. When the host changes, the new host resumes from the
+newest snapshot row. Matching clocks alone does not synchronize chasing,
+collisions or randomness.
 
 When a post says a recent change did not work, read LAST CHANGE before trying
 again: name the value the attempts depend on and check where that value comes

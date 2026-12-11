@@ -60,10 +60,18 @@ in the system prompt in sync.
   `GET /worlds/{slug}/live`. Commands (`POST /worlds/{slug}/posts`,
   `/worlds/{slug}/state/{key}`, `/worlds/{slug}/journal/{key}`, every admin
   action, the worker) write the world file and then publish a topic.
-- Topics are a bitmask: posts, site, busy, state, journal, and turns for the
-  admin panel. Every stream re-reads the parts its page is missing and pushes
-  them; a subscriber coalesces a burst into one sync, so the hub never blocks
-  and never drops.
+- Topics are a bitmask: posts, site, busy, state, journal, presence, and turns
+  for the admin panel. Every stream re-reads the parts its page is missing and
+  pushes them; a subscriber coalesces a burst into one sync, so the hub never
+  blocks and never drops.
+- Presence is a topic of its own. Every play page with the live stream open
+  adds its visitor id, several tabs of one visitor count once, and admin and
+  progress streams never count. A join or a leave pushes `bd._here([...])` to
+  every open page, visitors in first-join order; a closing tab never reorders
+  the visitors who stay. The page config seeds the same list, so it is right
+  before the stream opens. The oldest open stream also holds the host grant:
+  its page hears `bd._host(true)`, every other page `bd._host(false)`, and a
+  leave hands the grant to the next stream.
 - The page holds its cursor as the `_bd` signal (`version`, `post`, `journal`)
   and the stream patches it as it pushes, so a reconnect resumes from what the
   page already shows and gets nothing twice.
@@ -239,6 +247,19 @@ the shared values; restores keep them and take the old schema.
   from the last `$mineAt`, or the device clock until the first one lands.
   Journal rows carry `row.ms` on the same clock, so a page compares those and
   never parses `row.at` or reads the device clock.
+- `bd.here()` is the visitor ids present now, oldest join first, always
+  including this page's visitor. A change dispatches `beaverdream:here` on
+  window with `detail.here`.
+- `bd.host()` is true only on the one page with the host grant. The server
+  grants it to the oldest open stream, so two tabs of one visitor hold one
+  roster place and only one of them simulates. A grant change, or a roster
+  change, dispatches `beaverdream:here` with `detail.host` too. A page whose
+  live stream drops, or whose tab is hidden (the stream closes and reopens),
+  drops the grant at once, so no page simulates beside the server's next
+  host. The grant is a lease: the server renews it every 5 s, and a page
+  drops it after 15 s without a renewal, so a half-open stream cannot keep
+  simulating. A write already in flight during a handoff may still land;
+  pages resume from the newest snapshot.
 
 ## Journal
 

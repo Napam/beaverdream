@@ -18,6 +18,10 @@ const (
 	// liveKeepalive keeps an idle stream open behind proxies that close
 	// quiet connections. Datastar ignores events it does not know.
 	liveKeepalive = 20 * time.Second
+	// liveHostRenew is how often a host page hears its grant again. The
+	// runtime drops the grant after three missed renewals, so a stream that
+	// dies without a visible disconnect stops simulating on its own.
+	liveHostRenew = 5 * time.Second
 	// livePostBatch is how many posts one push may prepend. A page further
 	// behind than that gets the whole page again, the same 200 the page shows.
 	livePostBatch = 200
@@ -42,6 +46,13 @@ type liveView struct {
 	tops    string
 	// clears is the journal clear count this stream has told its page about.
 	clears int64
+	// stream is this page's presence stream id, the handle the host grant
+	// compares against.
+	stream int
+	// here is the presence list this stream last pushed, as JSON.
+	here string
+	// host is the grant this stream last pushed, true or false.
+	host string
 }
 
 // Live is the read side of the world: one Datastar stream per open page.
@@ -77,12 +88,28 @@ func (h *Handlers) Live(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A play page joins presence while its stream is open. Several tabs of
+	// one visitor keep one place, and the page's first sync carries the list
+	// and the host grant.
+	visitor := publicVisitor(p.IdentityID)
+	stream, arrived := h.presence.join(visitor)
+	if arrived {
+		h.hub.publish(topicPresence)
+	}
+	defer func() {
+		// The oldest stream holds the host grant, so a leave can move it
+		// even while the visitor stays present on another tab.
+		h.presence.leave(stream)
+		h.hub.publish(topicPresence)
+	}()
+
 	sse := datastar.NewSSE(w, r)
 	ctx := sse.Context()
 	view := liveView{
 		cursor:  signals.BD,
 		clears:  h.journalClears.Load(),
 		visitor: p.IdentityID,
+		stream:  stream,
 	}
 	if err := h.syncLive(ctx, sse, &view, topicAll); err != nil {
 		return
@@ -90,6 +117,8 @@ func (h *Handlers) Live(w http.ResponseWriter, r *http.Request) {
 
 	keepalive := time.NewTicker(liveKeepalive)
 	defer keepalive.Stop()
+	renew := time.NewTicker(liveHostRenew)
+	defer renew.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -100,6 +129,17 @@ func (h *Handlers) Live(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-keepalive.C:
 			if err := sse.Send("keepalive", nil); err != nil {
+				return
+			}
+		case <-renew.C:
+			// The grant is a lease. Repeating it keeps the host page's lease
+			// alive; every other page hears nothing and stays a viewer.
+			if h.presence.host() != view.stream {
+				continue
+			}
+			if err := sse.ExecuteScript(
+				"window.bd && bd._host && bd._host(true)",
+			); err != nil {
 				return
 			}
 		case <-sub.wake:
@@ -131,6 +171,7 @@ func (h *Handlers) syncLive(
 		{topicState, h.syncState},
 		{topicJournal, h.syncJournal},
 		{topicBusy, h.syncBusy},
+		{topicPresence, h.syncPresence},
 	}
 	for _, step := range steps {
 		if t&step.topic == 0 {
@@ -465,6 +506,38 @@ func (h *Handlers) syncBusy(
 	return sse.PatchElements(
 		webmaster.BusyIndicator(busy) + webmaster.ProgressButton(h.basePath(), state),
 	)
+}
+
+// syncPresence hands the page the visitors present now, oldest join first,
+// and whether this stream holds the host grant. The page already knows its
+// own visitor, so an unchanged list costs nothing; the grant is pushed on
+// every change so only one page simulates the shared actors.
+func (h *Handlers) syncPresence(
+	ctx context.Context,
+	sse *datastar.ServerSentEventGenerator,
+	view *liveView,
+) error {
+	data, err := json.Marshal(h.presence.list())
+	if err != nil {
+		return err
+	}
+	if string(data) != view.here {
+		view.here = string(data)
+		if err := sse.ExecuteScript(
+			"window.bd && bd._here && bd._here(" + string(data) + ")",
+		); err != nil {
+			return err
+		}
+	}
+	host := "false"
+	if h.presence.host() == view.stream {
+		host = "true"
+	}
+	if host != view.host {
+		view.host = host
+		return sse.ExecuteScript("window.bd && bd._host && bd._host(" + host + ")")
+	}
+	return nil
 }
 
 // setVersion records the current version. A new one is published, so open

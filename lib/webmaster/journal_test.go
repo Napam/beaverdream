@@ -483,11 +483,12 @@ func TestJournalSchemaSkipsStoredRules(t *testing.T) {
 	}
 }
 
-// The page config carries only what the runtime reads: match, rules and the
-// row window, and the visitor's own holdings and the top lists.
+// The page config carries only what the runtime reads: who is present, match,
+// rules and the row window, and the visitor's own holdings and the top lists.
 func TestJournalConfigLeavesOutPromptData(t *testing.T) {
 	data := string(journalConfig(Site{
 		Visitor:  "0123456789abcdef",
+		Here:     []string{"aaa", "bbb"},
 		Holdings: []HoldingTotal{{Key: "coins", Total: 99, Holders: 3}},
 		Mine:     map[string]int64{"coins": 4},
 		Journal: map[string]JournalState{"moves": {
@@ -498,7 +499,8 @@ func TestJournalConfigLeavesOutPromptData(t *testing.T) {
 			Last:  []JournalTailRow{{ID: 1, Payload: json.RawMessage(`{"secret":1}`)}},
 		}},
 	}))
-	want := `{"visitor":"0123456789abcdef","keys":{"moves":{"match":2,"rules":3,"max":300}},` +
+	want := `{"visitor":"0123456789abcdef","here":["aaa","bbb"],` +
+		`"keys":{"moves":{"match":2,"rules":3,"max":300}},` +
 		`"mine":{"coins":4},"tops":{},"base":"","store":"bd:"}`
 	if data != want {
 		t.Fatalf("config = %s, want %s", data, want)

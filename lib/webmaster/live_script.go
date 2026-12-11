@@ -40,9 +40,29 @@ const liveScript = `<script>
   function markTyping() { typingAt = Date.now() }
   document.addEventListener('input', markTyping, true)
   document.addEventListener('keydown', markTyping, true)
+  // A page holds the host grant only while its live stream does. Datastar
+  // closes the play stream while the tab is hidden (openWhenHidden is off)
+  // and reports a dropped one as retrying on the mount element; the stale
+  // event means this page must reload. Each path drops the grant at once, so
+  // no page simulates shared actors beside the server's next host.
+  function dropHost() {
+    try {
+      if (window.bd && window.bd._host) window.bd._host(false)
+    } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) dropHost()
+  })
+  document.addEventListener('datastar-fetch', function (e) {
+    var detail = e && e.detail
+    if (!detail || detail.type !== 'retrying') return
+    if (!detail.el || detail.el.id !== 'bd-live') return
+    dropHost()
+  })
   // The journal runtime sends this when the server has journal rules this
   // page's code was not written for. Only a fresh page has the right code.
   document.addEventListener('beaverdream:stale', function () {
+    dropHost()
     maybeReload(html.getAttribute('data-version') || '0')
   })
 

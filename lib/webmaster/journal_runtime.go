@@ -37,6 +37,21 @@ var JournalRuntime = `<script>
   var visitor = conf.visitor || ''
   var keys = conf.keys || {}
   var cache = Object.create(null)
+  // here is the visitors with the live stream open, oldest join first. The
+  // page's own visitor is always in it, even before the stream says so. host
+  // is false until the server grants it at the start of the stream, so only
+  // one live page claims the grant.
+  var here = (conf.here || []).slice()
+  if (visitor && here.indexOf(visitor) < 0) here.push(visitor)
+  var host = false
+  // hostLease is how long a host grant lasts without a renewal. The server
+  // repeats the grant while the stream is open, so a page that stops hearing
+  // it stops simulating even when the connection still looks alive.
+  var hostLease = 15000
+  var leaseTimer = null
+  // pageStale latches once any feed went stale: this document is waiting to
+  // reload and must not simulate shared actors in the meantime.
+  var pageStale = false
 
   // The world mount path and browser-key root come from the same code-owned
   // config. A page served under /worlds/SLUG/ must call its own routes and keep
@@ -93,6 +108,61 @@ var JournalRuntime = `<script>
     if (status === 409) return 'rules'
     if (status === 429 || status === 0) return 'slow'
     return 'failed'
+  }
+
+  // notify tells page scripts where everyone is and which page simulates.
+  function notify() {
+    try {
+      window.dispatchEvent(new CustomEvent('beaverdream:here', {
+        detail: { here: here.slice(), host: host }
+      }))
+    } catch (e) {}
+  }
+
+  // hereChange replaces the presence list. The server sends join order; a
+  // list equal to the one the page has fires nothing.
+  function hereChange(list) {
+    list = list || []
+    var next = []
+    var seen = Object.create(null)
+    for (var i = 0; i < list.length; i++) {
+      var id = String(list[i])
+      if (!id || seen[id]) continue
+      seen[id] = 1
+      next.push(id)
+    }
+    if (visitor && !seen[visitor]) next.push(visitor)
+    if (next.length === here.length) {
+      var same = true
+      for (var j = 0; j < next.length; j++) {
+        if (next[j] !== here[j]) { same = false; break }
+      }
+      if (same) return
+    }
+    here = next
+    notify()
+  }
+
+  // hostChange takes the server's grant. Dropping it is immediate: a page
+  // that lost its stream must stop simulating, so a change to false fires
+  // the same event as a roster change. A granted page holds a lease that only
+  // a renewal restarts. A stale page is never granted: it only waits to reload.
+  function hostChange(granted) {
+    granted = !!granted && !pageStale
+    if (leaseTimer) {
+      clearTimeout(leaseTimer)
+      leaseTimer = null
+    }
+    if (granted) leaseTimer = setTimeout(expireHost, hostLease)
+    if (granted === host) return
+    host = granted
+    notify()
+  }
+
+  // expireHost drops a grant the server stopped renewing.
+  function expireHost() {
+    leaseTimer = null
+    hostChange(false)
   }
 
   // stamp gives a row its time in server ms, so a page compares row.ms with
@@ -160,6 +230,7 @@ var JournalRuntime = `<script>
   Journal.prototype.expire = function () {
     if (this.stale) return
     this.stale = true
+    pageStale = true
     document.dispatchEvent(new CustomEvent('beaverdream:stale', { detail: { key: this.key } }))
   }
 
@@ -667,6 +738,14 @@ var JournalRuntime = `<script>
     state: state,
     save: save,
     load: load,
+    // here is the visitor ids with the live stream open, oldest join first,
+    // always including this page's visitor.
+    here: function () { return here.slice() },
+    // host is true only on the one page the server granted: only that page
+    // simulates shared actors and publishes their rows. It goes false when
+    // this page's stream is gone or the grant stops being renewed, until the
+    // server says otherwise.
+    host: function () { return host },
     // now is the server's clock in ms, the same clock as row.ms. Before a
     // mineAt has landed it is the device clock.
     now: function () {
@@ -696,7 +775,11 @@ var JournalRuntime = `<script>
       // A read taken at load may predate the change, so start() must not use it.
       for (var p in preloads) preloads[p].missed = true
       for (var k in cache) if (cache[k].started) cache[k].load()
-    }
+    },
+    // _here and _host are for the live stream: the presence list changed, or
+    // this page's host grant did.
+    _here: hereChange,
+    _host: hostChange
   }
 })()
 </script>`

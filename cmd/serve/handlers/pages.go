@@ -63,6 +63,9 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 	docSite.AccountURL = h.accountURL(r)
 	visitor := p.IdentityID
 	docSite.Visitor = publicVisitor(visitor)
+	// The page knows who is present before its stream opens. The visitor is
+	// in the list even before their own stream joins.
+	docSite.Here = h.presence.here(publicVisitor(visitor))
 	// $mine and $tops are on the page from the start, so markup bound to
 	// them renders before the stream connects.
 	schema := parseStateSchema(site.StateSchema)

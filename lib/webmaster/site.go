@@ -46,8 +46,11 @@ type Site struct {
 	Tops   json.RawMessage
 	// JournalCursor is the newest journal row id when the page was rendered.
 	// The live stream pushes every row after it.
-	JournalCursor    int64
-	Visitor          string
+	JournalCursor int64
+	Visitor       string
+	// Here seeds the presence list: visitor ids with a live stream open,
+	// oldest join first, and always this page's visitor.
+	Here             []string
 	Name             string
 	Plain            bool
 	ChangesSinceHeal int
@@ -388,6 +391,10 @@ func journalConfig(site Site) []byte {
 		keys[key] = journalKeyConfig{Match: state.Match, Rules: state.Rules, Max: state.Max}
 	}
 	mine, rates, tops := visitorSignals(site)
+	here := site.Here
+	if here == nil {
+		here = []string{}
+	}
 	var recipes map[string]recipeConfig
 	for name, def := range ParseStateSchema(site.StateSchema) {
 		if def.Op != "recipe" {
@@ -400,6 +407,7 @@ func journalConfig(site Site) []byte {
 	}
 	data, err := json.Marshal(struct {
 		Visitor string                      `json:"visitor"`
+		Here    []string                    `json:"here"`
 		Keys    map[string]journalKeyConfig `json:"keys"`
 		Mine    map[string]int64            `json:"mine"`
 		MineAt  int64                       `json:"mineAt,omitempty"`
@@ -413,6 +421,7 @@ func journalConfig(site Site) []byte {
 		Store string `json:"store"`
 	}{
 		Visitor: site.Visitor,
+		Here:    here,
 		Keys:    keys,
 		Mine:    mine,
 		MineAt:  site.MineAt,
@@ -423,7 +432,9 @@ func journalConfig(site Site) []byte {
 		Store:   site.storeRoot(),
 	})
 	if err != nil {
-		return []byte(`{"visitor":"","keys":{},"mine":{},"tops":{},"base":"","store":"bd:"}`)
+		return []byte(
+			`{"visitor":"","here":[],"keys":{},"mine":{},"tops":{},"base":"","store":"bd:"}`,
+		)
 	}
 	return data
 }

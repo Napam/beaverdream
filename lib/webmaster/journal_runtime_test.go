@@ -20,6 +20,7 @@ const scenario = process.argv[3]
 
 const config = JSON.stringify({
   visitor: 'me',
+  here: ['ana', 'me'],
   keys: {
     moves: { match: 1, rules: 1 },
     cut: { match: 1, rules: 1, max: 3 },
@@ -41,6 +42,7 @@ const html = node()
 html.getAttribute = (name) => (name === 'data-version' ? '7' : null)
 
 const events = []
+const grants = []
 const refusals = []
 const reports = []
 const fetches = []
@@ -58,6 +60,7 @@ function hearDocument(e) {
 }
 function hearWindow(e) {
   events.push(e.name)
+  if (e.name === 'beaverdream:here' && e.detail) grants.push(e.detail.host)
 }
 
 global.document = {
@@ -565,6 +568,75 @@ const steps = {
     run.tick()
     await settle()
     results.push({ me: run.me(), own: run.pos().me || null })
+  },
+  // A host grant is a lease: it must be renewed, and a page that stops
+  // hearing the server drops it on its own.
+  hostLease: async () => {
+    const realTimeout = global.setTimeout
+    const realClear = global.clearTimeout
+    const timers = []
+    global.setTimeout = (fn, ms) => {
+      const timer = { fn: fn, ms: ms, cleared: false }
+      timers.push(timer)
+      return timer
+    }
+    global.clearTimeout = (timer) => { if (timer) timer.cleared = true }
+    try {
+      window.bd._host(true)
+      results.push(window.bd.host())
+      const first = timers[timers.length - 1]
+      window.bd._host(true)
+      const renewed = timers[timers.length - 1]
+      results.push({
+        first: first ? first.ms : 0,
+        renewed: renewed && renewed !== first ? renewed.ms : 0,
+        cleared: first ? first.cleared : false
+      })
+      if (renewed && renewed !== first) renewed.fn()
+      results.push(window.bd.host())
+    } finally {
+      global.setTimeout = realTimeout
+      global.clearTimeout = realClear
+    }
+    await settle()
+  },
+  // A page gone stale waits for its reload. A renewal in that wait must not
+  // hand it the host role again.
+  hostStale: async () => {
+    start()
+    await settle()
+    window.bd._host(true)
+    window.bd._rows([row(5, 1, 2)])
+    await settle()
+    results.push(feed.stale)
+    window.bd._host(false)
+    window.bd._host(true)
+    results.push(window.bd.host())
+  },
+  // bd.host is the server's grant: false at load, true while the stream
+  // says so, and false again the moment it says no.
+  host: async () => {
+    results.push(window.bd.host())
+    window.bd._host(true)
+    results.push(window.bd.host())
+    window.bd._host(true)
+    results.push(window.bd.host())
+    window.bd._host(false)
+    results.push(window.bd.host())
+    results.push(window.bd.here())
+    await settle()
+  },
+  // bd.here follows the presence list the stream pushes, keeps this visitor
+  // even when the server omits them, and fires one event per change.
+  here: async () => {
+    results.push(window.bd.here())
+    window.bd._here(['bo', 'me'])
+    results.push(window.bd.here())
+    window.bd._here(['bo', 'me'])
+    results.push(window.bd.here())
+    window.bd._here(['cy'])
+    results.push(window.bd.here())
+    await settle()
   }
 }
 
@@ -580,6 +652,7 @@ const steps = {
     lastDraw: draws[draws.length - 1] || null,
     draws: draws.length,
     events: events,
+    grants: grants,
     refusals: refusals,
     reports: reports,
     fetches: fetches,
@@ -617,6 +690,7 @@ type runtimeResult struct {
 	LastDraw  []int64           `json:"lastDraw"`
 	Draws     int               `json:"draws"`
 	Events    []string          `json:"events"`
+	Grants    []bool            `json:"grants"`
 	Refusals  []runtimeRefusal  `json:"refusals"`
 	Reports   []runtimeReport   `json:"reports"`
 	Fetches   []string          `json:"fetches"`
@@ -1418,5 +1492,126 @@ func TestJournalExampleRestoresFromTheSave(t *testing.T) {
 	}
 	if page.Saved != (examplePoint{X: 10, Y: 30}) {
 		t.Errorf("saved = %+v after pagehide, want where the viewer is", page.Saved)
+	}
+}
+
+// A stale page never holds the host role again, whatever the server renews
+// while a typing delay holds its reload.
+func TestJournalRuntimeStalePageStaysOffHost(t *testing.T) {
+	got := runRuntime(t, "hostStale")
+	if len(got.Results) != 2 {
+		t.Fatalf("results = %s, want the stale flag and the host flag", got.Results)
+	}
+	var stale, host bool
+	if err := json.Unmarshal(got.Results[0], &stale); err != nil || !stale {
+		t.Fatalf("stale = %s, want true", got.Results[0])
+	}
+	if err := json.Unmarshal(got.Results[1], &host); err != nil || host {
+		t.Fatalf("host() after a renewal on a stale page = %s, want false", got.Results[1])
+	}
+}
+
+// A host grant is a lease: the server renews it, and a page that stops
+// hearing renewals drops the grant and tells its scripts, so a stream that
+// dies without a visible disconnect stops simulating on its own.
+func TestJournalRuntimeHostIsALease(t *testing.T) {
+	got := runRuntime(t, "hostLease")
+
+	if len(got.Results) != 3 {
+		t.Fatalf("results = %s, want the grant, the lease timers and the expiry", got.Results)
+	}
+	var granted bool
+	if err := json.Unmarshal(got.Results[0], &granted); err != nil || !granted {
+		t.Fatalf("host() after the grant = %s, want true", got.Results[0])
+	}
+	var lease struct {
+		First   int  `json:"first"`
+		Renewed int  `json:"renewed"`
+		Cleared bool `json:"cleared"`
+	}
+	if err := json.Unmarshal(got.Results[1], &lease); err != nil {
+		t.Fatalf("decode lease: %v", err)
+	}
+	if lease.First != 15000 || lease.Renewed != 15000 {
+		t.Errorf("lease timers = %+v, want 15000 ms before and after a renewal", lease)
+	}
+	if !lease.Cleared {
+		t.Error("a renewal left the old lease timer armed")
+	}
+	var expired bool
+	if err := json.Unmarshal(got.Results[2], &expired); err != nil || expired {
+		t.Fatalf("host() after the lease ran out = %s, want false", got.Results[2])
+	}
+	if len(got.Grants) != 2 || !got.Grants[0] || got.Grants[1] {
+		t.Errorf("event grants = %v, want one true then one false", got.Grants)
+	}
+}
+
+// bd.host is the server's grant. It is false at load, follows the grant the
+// stream pushes, and fires the presence event when only the grant changes.
+func TestJournalRuntimeHostFollowsTheGrant(t *testing.T) {
+	got := runRuntime(t, "host")
+
+	want := []bool{false, true, true, false}
+	if len(got.Results) != 5 {
+		t.Fatalf("results = %s, want four grants and the roster", got.Results)
+	}
+	for i, raw := range got.Results[:4] {
+		var granted bool
+		if err := json.Unmarshal(raw, &granted); err != nil {
+			t.Fatalf("decode grant %d: %v", i, err)
+		}
+		if granted != want[i] {
+			t.Fatalf("host() = %v at step %d, want %v", granted, i, want[i])
+		}
+	}
+	var list []string
+	if err := json.Unmarshal(got.Results[4], &list); err != nil {
+		t.Fatalf("decode roster: %v", err)
+	}
+	if len(list) != 2 || list[0] != "ana" || list[1] != "me" {
+		t.Errorf("here() = %v, want the roster unchanged", list)
+	}
+	if len(got.Grants) != 2 || !got.Grants[0] || got.Grants[1] {
+		t.Errorf("event grants = %v, want one true then one false", got.Grants)
+	}
+}
+
+// bd.here is the presence list the stream pushes: join order, this visitor
+// always in it, and one event per change.
+func TestJournalRuntimeHereFollowsPresence(t *testing.T) {
+	got := runRuntime(t, "here")
+
+	want := [][]string{
+		{"ana", "me"},
+		{"bo", "me"},
+		{"bo", "me"},
+		{"cy", "me"},
+	}
+	if len(got.Results) != len(want) {
+		t.Fatalf("results = %s, want %d lists", got.Results, len(want))
+	}
+	for i, raw := range got.Results {
+		var list []string
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatalf("decode list %d: %v", i, err)
+		}
+		if len(list) != len(want[i]) {
+			t.Fatalf("here() = %v, want %v", list, want[i])
+		}
+		for j := range want[i] {
+			if list[j] != want[i][j] {
+				t.Fatalf("here() = %v, want %v", list, want[i])
+			}
+		}
+	}
+	changes := 0
+	for _, name := range got.Events {
+		if name == "beaverdream:here" {
+			changes++
+		}
+	}
+	if changes != 2 {
+		t.Errorf("events = %v, want 2 presence changes", got.Events)
 	}
 }

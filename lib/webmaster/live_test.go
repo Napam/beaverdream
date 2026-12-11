@@ -116,6 +116,11 @@ if (scenario === 'dedupe') {
 if (scenario === 'rates') {
   window.bd = { state: { mine: {}, tops: {}, rates: {}, mineAt: 0, _clock(at) { this.mineAt = at } } }
 }
+// A host scenario watches the grant the live script drops.
+const hosts = []
+if (scenario.indexOf('host') === 0) {
+  window.bd = { _host: (value) => { hosts.push(value) } }
+}
 
 eval(src)
 
@@ -141,6 +146,18 @@ const steps = {
     setTimeout = realSetTimeout
   },
   stale: () => listeners['beaverdream:stale'](),
+  hostretry: () => listeners['datastar-fetch']({
+    detail: { type: 'retrying', el: { id: 'bd-live' } }
+  }),
+  hostfinished: () => listeners['datastar-fetch']({
+    detail: { type: 'finished', el: { id: 'bd-live' } }
+  }),
+  hostother: () => listeners['datastar-fetch']({
+    detail: { type: 'retrying', el: { id: 'bd-progress' } }
+  }),
+  hoststale: () => listeners['beaverdream:stale'](),
+  hosthidden: () => { document.hidden = true; listeners['visibilitychange']() },
+  hostvisible: () => { document.hidden = false; listeners['visibilitychange']() },
   css: () => window.bdLive.css(6),
   posts: () => window.bdLive.posts(9, 'prepend', [9, 8]),
   state: () => window.bdLive.state({ likes: 3 }),
@@ -158,6 +175,7 @@ setTimeout(() => {
     waited: waited,
     attrs: attrs,
     events: events,
+    hosts: hosts,
     stateTag: stateTag.textContent,
     text: textarea.value,
     textInputs: textarea.events.filter((type) => type === 'input').length,
@@ -177,6 +195,7 @@ type liveResult struct {
 	Waited     int               `json:"waited"`
 	Attrs      map[string]string `json:"attrs"`
 	Events     []liveEvent       `json:"events"`
+	Hosts      []bool            `json:"hosts"`
 	StateTag   string            `json:"stateTag"`
 	Text       string            `json:"text"`
 	TextInputs int               `json:"textInputs"`
@@ -201,6 +220,51 @@ func eventNamed(events []liveEvent, name string) (liveEvent, bool) {
 		}
 	}
 	return liveEvent{}, false
+}
+
+// A page whose live stream drops stops claiming the host grant at once, so
+// it cannot simulate shared actors beside the server's next host.
+func TestLiveScriptDropsHostWhenTheStreamDrops(t *testing.T) {
+	got := runLiveScript(t, "hostretry")
+	if len(got.Hosts) != 1 || got.Hosts[0] {
+		t.Fatalf("host calls = %v, want one false", got.Hosts)
+	}
+}
+
+// Only a dropped stream costs the grant: a finished request and another
+// element's retry leave it alone.
+func TestLiveScriptKeepsHostOnOtherFetches(t *testing.T) {
+	for _, scenario := range []string{"hostfinished", "hostother"} {
+		t.Run(scenario, func(t *testing.T) {
+			got := runLiveScript(t, scenario)
+			if len(got.Hosts) != 0 {
+				t.Fatalf("host calls = %v, want none", got.Hosts)
+			}
+		})
+	}
+}
+
+// A stale page reloads, and until it does it must not keep simulating.
+func TestLiveScriptDropsHostWhenTheJournalIsStale(t *testing.T) {
+	got := runLiveScript(t, "hoststale")
+	if len(got.Hosts) != 1 || got.Hosts[0] {
+		t.Fatalf("host calls = %v, want one false", got.Hosts)
+	}
+}
+
+// Datastar closes the live stream while the tab is hidden and reconnects when
+// it shows, and that deliberate close reports no retry. The page drops the
+// grant on hide, the same as a dropped stream, and keeps it on show.
+func TestLiveScriptDropsHostWhenTheTabIsHidden(t *testing.T) {
+	got := runLiveScript(t, "hosthidden")
+	if len(got.Hosts) != 1 || got.Hosts[0] {
+		t.Fatalf("host calls = %v, want one false", got.Hosts)
+	}
+
+	shown := runLiveScript(t, "hostvisible")
+	if len(shown.Hosts) != 0 {
+		t.Fatalf("host calls = %v, want none when the tab shows", shown.Hosts)
+	}
 }
 
 // A markup change reloads to the new version.

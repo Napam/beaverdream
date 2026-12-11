@@ -95,6 +95,10 @@ type Handlers struct {
 	// the world publishes; the streams do the reading.
 	hub *hub
 
+	// presence is the play-page visitors with the live stream open. Admin and
+	// progress streams are never part of it.
+	presence presence
+
 	// mu serializes changesets. One process, one site: a second changeset
 	// waiting beats two of them writing versions over each other.
 	mu sync.Mutex

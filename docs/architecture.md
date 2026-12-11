@@ -136,11 +136,12 @@ wholesale: no full reset drops the auth tables.
     trace), `tools.go` (tool dispatch), `tool_schema.go` (the tool schemas and
     the `Tools` list the admin reads), `edit.go` (the page edit engine and
     size checks), `prompt.go` (the system prompt), `user_prompt.go` (the user
-    prompt and its sections), `page_moves.go` (the check behind the keys
-    hint), `room.go` (the turn type, the room log and the change summary),
-    `summarize.go` (the compaction summary), `play_report.go` (the play report
-    lines), `constants.go` (caps, and `LimitsFor`), `identity.go`
-    (`CleanIdentity`).
+    prompt and its sections), `last_change.go` (the last change section and
+    its window), `linediff.go` (the line diff behind it), `page_moves.go` (the
+    check behind the keys hint), `room.go` (the turn type, the room log and
+    the change summary), `summarize.go` (the compaction summary),
+    `play_report.go` (the play report lines), `constants.go` (caps, and
+    `LimitsFor`), `identity.go` (`CleanIdentity`).
   - Both halves read `state_schema.go` (visitor counters, recipes and their
     prices) and `journal_schema.go`.
   - The play page: `site.go` (`Site`, `Post`, base CSS, the post list, the

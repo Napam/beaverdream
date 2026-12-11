@@ -24,11 +24,14 @@ type Turn struct {
 // Summary is the compacted history: one message standing in for everything
 // older than Log. Notes are its own private memory, carried forward
 // independently. Play is what visitors did on the current version.
+// LastChange is the version the new posts follow, when a turn wrote it
+// recently; nil leaves the section out.
 type Room struct {
-	Summary string
-	Log     []Turn
-	Notes   string
-	Play    *PlayReport
+	Summary    string
+	Log        []Turn
+	Notes      string
+	Play       *PlayReport
+	LastChange *LastChange
 	// Limits are the sizes this turn measures against. Zero means the default.
 	Limits Limits
 	// Model holds the per-turn model settings. Zero fields mean the runner's

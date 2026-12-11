@@ -41,7 +41,8 @@ func (b *promptBuilder) close() {
 // history; the log changes every turn and sits after the notes, and the new
 // post comes last. The movement hint follows the new post on pages that
 // already move, and the sharing hint on pages with a journal, so neither
-// shifts the cached prefix.
+// shifts the cached prefix. A recent turn's change sits right after the new
+// post, where the post that says it did not work can be read against it.
 func userPrompt(site Site, room Room, triggers []Post) string {
 	prompt, _ := userPromptSections(site, room, triggers)
 	return prompt
@@ -117,6 +118,12 @@ func userPromptSections(site Site, room Room, triggers []Post) (string, []Prompt
 			}
 			fmt.Fprintf(&b.Builder, "#%d %s: %s\n", trigger.ID, author, trigger.Body)
 		}
+	}
+
+	if room.LastChange != nil {
+		b.WriteString("\n")
+		b.section("last change")
+		b.WriteString(lastChangeText(room.LastChange))
 	}
 
 	if pageMoves(site.HTML) {

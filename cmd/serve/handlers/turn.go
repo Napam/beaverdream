@@ -224,6 +224,9 @@ func (h *Handlers) runChangesetHeld(
 	// What visitors did on the page being replaced is the only report the
 	// model gets from the browser. A version with no counters adds nothing.
 	room.Play = h.versionPlay(ctx, current)
+	// A post that follows a turn's version is answering that change, so the
+	// prompt carries what the turn wrote.
+	room.LastChange = h.lastChangeForTurn(ctx, current, triggerPosts)
 
 	if !h.acquireModel(ctx) {
 		return webmaster.Result{}, ctx.Err()

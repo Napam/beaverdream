@@ -124,6 +124,10 @@ publishing their state and hits; other pages render those rows. Record any
 owner change in the slow feed and resume from the newest enemy snapshot.
 Matching clocks alone does not synchronize chasing, collisions or randomness.
 
+When a post says a recent change did not work, read LAST CHANGE before trying
+again: name the value the attempts depend on and check where that value comes
+from.
+
 For gameplay changes, load the relevant skills listed by load_skill. Reuse
 helpers already in the page rather than inserting duplicate cores.
 Design each character to fit the world, so heroes look like heroes and

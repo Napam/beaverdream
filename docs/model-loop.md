@@ -104,6 +104,13 @@ only the env value applies while it is off. See
 - The user prompt is ordered for the prompt cache: compacted history, then the
   page, then the notes, then the room log, then the new post. The page is the
   big stable block and the log changes every turn, so the page goes first.
+- A post that follows a version a turn wrote within the last 30 minutes gets a
+  last change section right after the new post: the version id, its age before
+  the newest post, the turn's reason, and a line diff of html and css against
+  the version before it, two context lines per hunk and clipped at 3,000
+  characters with a marker. A seed, a version no turn wrote, an older version
+  or a turn with no post adds nothing. The system prompt points a model whose
+  change did not work at this section before it tries again.
 - A page that already moves something with keys gets a short hint after the
   new post, so it never shifts the cached prefix. The hint reminds the model
   to load relevant skills before planning; the tool catalog describes them.

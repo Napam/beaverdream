@@ -18,52 +18,57 @@ type Skill struct {
 var All = []Skill{
 	{
 		Name:    "controls",
-		Summary: "for movement: keys, cameras, genre defaults and a tested platformer core",
+		Summary: "load when the post asks to move, jump, drive, fly, steer or change the camera or controls",
 		Body:    controlsReference,
 	},
 	{
+		Name:    "multiplayer",
+		Summary: "load when the post asks for anything players share or see of each other: poses, actions, shared state, hits, turns or one host",
+		Body:    multiplayerReference,
+	},
+	{
 		Name:    "feel",
-		Summary: "for actions and impacts: shake, hit stop, particles, squash, sound and rumble",
+		Summary: "load when the post asks for hits, impacts, shake, particles, sound effects or a punchier feel",
 		Body:    feelReference,
 	},
 	{
 		Name:    "audio",
-		Summary: "for music: a player for songs written as data (scales, chords, patterns, sections, grooves, instruments, mood layers) and how to compose them",
+		Summary: "load when the post asks for music, a song, a beat or a soundscape on the page",
 		Body:    audioReference,
 	},
 	{
 		Name:    "space",
-		Summary: "for walls, digging and destruction: grid collision, rays, line of sight, area damage and a spatial hash",
+		Summary: "load when the post asks for walls, digging, destruction, line of sight, area damage or a grid",
 		Body:    spaceReference,
 	},
 	{
 		Name:    "entities",
-		Summary: "for character kinds or reactive enemies: moves, charge, cooldowns, transforms, shots and spawning",
+		Summary: "load when the post asks for enemies, shots, cooldowns, charges, transforms or things that fight",
 		Body:    entitiesReference,
 	},
 	{
 		Name:    "paths",
-		Summary: "for finding a way around walls: A*, crowd flow fields, path following and spacing",
+		Summary: "load when the post asks how things get around walls: chasing, crowds, pathfinding or spacing",
 		Body:    pathsReference,
 	},
 	{
 		Name:    "random",
-		Summary: "for generated worlds, puzzles, decks or art: shared seeds, noise, mazes, dungeons, caves and scatter",
+		Summary: "load when the post asks for generated maps, dungeons, mazes, caves, decks, patterns or seeded art",
 		Body:    randomReference,
 	},
 	{
 		Name:    "canvas",
-		Summary: "for 2D canvas drawing: pixel ratio, cameras, cached tiles, sprites, parallax, sorting and light",
+		Summary: "load when the post asks to draw in 2D: sprites, tiles, camera, parallax, layering or light",
 		Body:    canvasReference,
 	},
 	{
 		Name:    "characters",
-		Summary: "for 3D figures, creatures and vehicles or drawn 2D gaits: body plans, movement-driven animation, seeded looks and actions",
+		Summary: "load when the post asks for a 3D figure, creature or vehicle, or a drawn walk cycle",
 		Body:    charactersReference,
 	},
 	{
 		Name:    "economy",
-		Summary: "for counts that grow: earn rates, price curves, pacing, big numbers and away earnings",
+		Summary: "load when the post asks for coins, prices, upgrades, earning or big numbers",
 		Body:    economyReference,
 	},
 }

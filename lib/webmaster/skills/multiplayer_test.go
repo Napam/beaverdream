@@ -1,0 +1,509 @@
+package skills
+
+import (
+	"testing"
+
+	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
+)
+
+const multiplayerHarness = `
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const src = fs.readFileSync(process.argv[2], 'utf8')
+const max = { moves: 300, board: 1000, acts: 60, sim: 5, rounds: 60 }
+const log = Object.fromEntries(Object.keys(max).map(key => [key, []]))
+const attempts = [], pages = [], rate = new Map()
+let clock = 1000000, id = 0, streaming = true
+const copy = v => JSON.parse(JSON.stringify(v))
+const last = rows => rows[rows.length - 1]
+
+// The server and each tab have their own trimmed window. The stream drains
+// in id order, independently of that tab's append replies and first reads.
+function merge(key, rows, row) {
+  if (rows.some(r => r.id === row.id)) return rows
+  if (key === 'moves') {
+    if (rows.some(r => r.visitor === row.visitor && r.id > row.id)) return rows
+    rows = rows.filter(r => r.visitor !== row.visitor)
+  }
+  return [...rows, row].sort((a, b) => a.id - b.id).slice(-max[key])
+}
+
+function tab(name, saved = {}) {
+  const P = {
+    here: ['ann', 'bob'], host: false, feeds: {}, saved, pending: [],
+    actors: [], boards: [], peers: new Map(), gone: [], acts: [], hurts: [],
+    spawns: [], steps: [], refused: [], timers: [], hidden: false,
+  }
+  let onHere
+  const window = { addEventListener: (_name, fn) => { onHere = fn } }
+  let onVisibility
+  const document = {
+    get hidden() { return P.hidden },
+    addEventListener: (_name, fn) => { onVisibility = fn },
+  }
+  P.hide = hidden => { P.hidden = hidden; onVisibility?.() }
+  const setTimeout = (fn, delay) => {
+    const timer = { fn, at: clock + delay }
+    P.timers.push(timer)
+    return timer
+  }
+  const clearTimeout = timer => { P.timers = P.timers.filter(t => t !== timer) }
+  let host = false
+  Object.defineProperty(P, 'host', {
+    get: () => host,
+    set: value => { host = value; onHere?.({ detail: { host } }) },
+  })
+  function feed(key) {
+    return P.feeds[key] ||= {
+      key, rows: [], match: 1, max: max[key],
+      start(reduce, render) { this.reduce = reduce; this.render = render },
+      read() {
+        this.match = last(log[key])?.match || 1
+        this.rows = log[key].filter(r => r.match === this.match)
+        this.loaded = this.dirty = true
+      },
+      receive(r) {
+        if (!this.loaded) return
+        if (r.match !== this.match) { this.read(); return }
+        const rows = merge(key, this.rows, r)
+        if (rows !== this.rows) this.dirty = true
+        this.rows = rows
+      },
+      paint() {
+        if (!this.dirty) return
+        this.dirty = false
+        this.render(this.reduce(this.rows), this)
+      },
+      append(payload, opts) {
+        const match = opts?.match || this.match
+        const bytes = Buffer.byteLength(JSON.stringify(payload))
+        attempts.push({ name, key, payload: copy(payload), bytes })
+        const current = last(log[key])?.match || 1
+        if (P.refuse === true || P.refuse === key || bytes > 2048 || match < current || match > current + 1)
+          return Promise.resolve(null)
+        const bucket = rate.get(name + '/' + key) || { tokens: 30, at: clock }
+        bucket.tokens = Math.min(30, bucket.tokens + (clock - bucket.at) * 20 / 1000)
+        bucket.at = clock
+        if (bucket.tokens < 1) return Promise.resolve(null)
+        bucket.tokens--
+        rate.set(name + '/' + key, bucket)
+        const row = { id: ++id, key, visitor: name, payload: copy(payload), match, rules: 1, ms: clock }
+        log[key] = merge(key, log[key], row)
+        for (const other of pages) if (other.feeds[key]) other.pending.push(row)
+        this.receive(row)
+        return Promise.resolve(row)
+      },
+      newMatch(payload) { return this.append(payload, { match: this.match + 1 }) },
+    }
+  }
+  const bd = {
+    visitor: name, now: () => clock, here: () => P.here, host: () => P.host,
+    load: (k, fallback) => P.saved[k] ?? fallback,
+    save: (k, v) => { P.saved[k] = copy(v) }, journal: feed,
+  }
+  const ctx = vm.createContext({ bd, TextEncoder, window, document, setTimeout, clearTimeout })
+  vm.runInContext(src, ctx)
+  assert.deepEqual(Object.keys(ctx).sort(), ['TextEncoder', 'bd', 'clearTimeout', 'document', 'net', 'setTimeout', 'window'])
+  P.net = ctx.net
+  Object.assign(P.net.hooks, {
+    draw: (board, actors, host) => {
+      P.boards.push(copy(board))
+      if (actors) P.actors.push({ x: actors[0]?.x ?? actors.x, host })
+    },
+    drawPeer: (id, p, self) => P.peers.set(id, { ...p, self }),
+    drop: id => { P.gone.push(id); P.peers.delete(id) },
+    act: (p, who) => P.acts.push([p.k, who]),
+    hurt: (...args) => P.hurts.push(args),
+    spawn: p => P.spawns.push(copy(p)),
+    seed: () => [{ id: 1, x: 0, y: 0 }],
+    load: copy,
+    step: (s, dt) => { P.steps.push(s[0].x); s[0].x += dt * 100 },
+    refused: key => P.refused.push(key),
+  })
+  P.read = () => { for (const f of Object.values(P.feeds)) f.read() }
+  P.journal = feed
+  P.stream = () => {
+    for (const r of P.pending.splice(0)) P.feeds[r.key].receive(r)
+  }
+  pages.push(P)
+  return P
+}
+
+async function tick(list, ms = 16) {
+  clock += ms
+  for (const P of pages) {
+    const due = P.timers.filter(t => t.at <= clock)
+    P.timers = P.timers.filter(t => t.at > clock)
+    for (const t of due) t.fn()
+  }
+  if (streaming) for (const P of list) P.stream()
+  for (const P of list) {
+    for (const f of Object.values(P.feeds)) f.paint()
+    P.net.frame(ms / 1000)
+  }
+  await Promise.resolve()
+}
+
+async function run(list, ms) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 16) await tick(list)
+}
+
+const cases = {
+  async ReassignHooksAndPose() {
+    const A = tab('ann'), B = tab('bob')
+    A.net.me = { x: 20, y: 40, look: 'green' }
+    const drawn = []
+    A.net.hooks = { drawPeer: (id, p, self) => { if (self) drawn.push([id, p.x, p.y, p.look]) } }
+    A.read(); B.read()
+    await tick([A, B])
+    assert.deepEqual(last(drawn), ['ann', 20, 40, 'green'])
+    await tick([A, B])
+    assert.equal(B.peers.get('ann').look, 'green')
+    A.net.me = { look: 'blue' }
+    await run([A, B], 160)
+    assert.deepEqual(last(drawn), ['ann', 20, 40, 'blue'])
+    assert.equal(B.peers.get('ann').look, 'blue')
+  },
+
+  async HostHurtReceivesActors() {
+    const A = tab('ann'), B = tab('bob')
+    A.net.hooks.seed = () => [{ id: 1, x: 0, y: 0, hp: 100 }]
+    const hurt = (id, damage, shooter, actors) => {
+      assert.equal(shooter, 'ann')
+      assert(Array.isArray(actors), 'the host must receive its live actor list')
+      actors.find(a => a.id === id).hp -= damage
+    }
+    B.net.hooks.hurt = hurt
+    A.host = true
+    A.read(); B.read()
+    await run([A, B], 130)
+    A.host = false; B.host = true
+    await A.net.hit(1, 25)
+    await run([A, B], 170)
+    assert.equal(last(log.sim).payload.s[0].hp, 75, 'damage persists in the new host snapshot')
+    assert.equal(last(log.sim).visitor, 'bob')
+    assert.deepEqual(A.hurts, [])
+  },
+
+  async HiddenPoseHeartbeat() {
+    const A = tab('ann'), B = tab('bob')
+    A.hide(true)
+    await run([B], 2000)
+    assert(!log.moves.length, 'a hidden tab cannot publish before restoration')
+    A.hide(false)
+    A.read(); B.read()
+    await run([A, B], 32)
+    assert(B.peers.has('ann'))
+    A.hide(true)
+    const before = attempts.filter(r => r.name === 'ann' && r.key === 'moves').length
+    // Hidden tabs have timers but no animation frames. The roster keeps Ann
+    // for 20 s, until its grace expires.
+    await run([B], 10000)
+    assert(B.peers.has('ann'), 'the pose remains fresh during roster grace')
+    const pulses = attempts.filter(r => r.name === 'ann' && r.key === 'moves').length - before
+    assert(pulses >= 5 && pulses <= 7, 'hidden poses use the idle cadence')
+    await run([B], 10000)
+    assert(B.peers.has('ann'))
+    B.here = ['bob']
+    await tick([B])
+    assert.equal(last(B.gone), 'ann')
+    A.hide(false)
+    const lastWrite = log.moves.find(r => r.visitor === 'ann')
+    await run([B], 2000)
+    assert.equal(log.moves.find(r => r.visitor === 'ann').id, lastWrite.id, 'visible frames take over from the hidden timer')
+  },
+
+  async LobbyEffectIsLocal() {
+    const A = tab('ann')
+    const round = A.net.round(A.journal('rounds'))
+    A.read()
+    await tick([A])
+    assert.equal(await A.net.fx({ k: 'wave' }), null)
+    assert(!attempts.some(r => r.key === 'acts'))
+    assert.deepEqual(A.refused, [], 'a suppressed lobby effect is not a server refusal')
+    await round.start(['ann'])
+    await tick([A])
+    A.refuse = 'acts'
+    assert.equal(await A.net.fx({ k: 'wave' }), null)
+    assert(attempts.some(r => r.key === 'acts'))
+    assert.deepEqual(A.refused, ['acts'])
+  },
+
+  async BoardAcceptsOnlyLegalTurns() {
+    const A = tab('ann'), B = tab('bob')
+    const rules = {
+      board: () => ({ move: 0 }),
+      accept: (k, v, who, s) =>
+        k === 'move' && v === s.move + 1 && who === (s.move % 2 ? 'bob' : 'ann'),
+    }
+    for (const P of [A, B]) Object.assign(P.net.hooks, rules)
+    A.host = true
+    A.read(); B.read()
+    await tick([A, B])
+    await B.net.set('move', 1)
+    await tick([A, B])
+    for (const P of [A, B]) assert.equal(last(P.boards).move, 0, 'Bob cannot take the first turn')
+    streaming = false
+    await A.net.set('move', 1)
+    await B.net.set('move', 2)
+    await tick([A, B])
+    streaming = true
+    await tick([A, B])
+    for (const P of [A, B]) assert.equal(last(P.boards).move, 2)
+    for (let i = 0; i < 60; i++) {
+      await B.net.set('move', 3)
+      await tick([A, B], 55)
+    }
+    await run([A, B], 3200)
+    const snapshot = last(log.board.filter(r => r.payload.t === 'snap'))
+    assert.equal(snapshot.payload.s.move, 2, 'compaction honors the same turn rule')
+    const C = tab('ann')
+    Object.assign(C.net.hooks, rules)
+    C.read()
+    await tick([C])
+    assert.deepEqual(last(C.boards), last(A.boards))
+  },
+
+  async NonHostActors() {
+    const A = tab('ann'), B = tab('bob')
+    A.read(); B.read()
+    A.host = true
+    await run([A, B], 1400)
+    assert.equal(B.steps.length, 0)
+    assert(B.actors.length > 2, 'the non-host page draws no shared actors')
+    assert.equal(last(B.actors).host, false)
+    const delta = last(B.actors).x - B.actors.at(-2).x
+    assert(delta > 0 && delta < 5, 'actors should move smoothly between snapshots')
+    assert.equal(last(A.actors).host, true)
+    assert(log.sim.length === 5, 'the server keeps five recent snapshots')
+    assert(attempts.filter(r => r.key === 'sim').length >= 9, 'the host sends display snapshots')
+    const snap = last(log.sim).payload.s[0].x
+    const steps = A.steps.length
+    A.host = false; B.host = true
+    await tick([A, B])
+    assert.equal(B.steps[0], snap)
+    assert.equal(A.steps.length, steps)
+    await A.feeds.sim.append({ t: 'sim', s: [{ id: 1, x: 9999, y: 0 }] })
+    await run([A, B], 160)
+    assert(last(B.steps) < 9999, 'a late row must not replace the running sim')
+    await A.net.hit(1, 15)
+    await tick([A, B])
+    assert.deepEqual(A.hurts, [])
+    assert.equal(B.hurts.length, 1)
+    assert.deepEqual(B.hurts[0].slice(0, 3), [1, 15, 'ann'])
+    B.host = false; A.host = true
+    await run([A], 160)
+    const latest = last(log.sim).payload.s[0].x
+    A.host = false; B.host = true
+    await tick([B])
+    assert.equal(last(B.steps), latest, 'host loss still counts when the tab missed the intervening frames')
+  },
+
+  async OutOfOrderActs() {
+    const A = tab('ann'), B = tab('bob')
+    A.read(); B.read()
+    await tick([A, B])
+    streaming = false
+    await B.net.hit('ann', 20)
+    await A.net.hit('bob', 25)
+    await tick([A, B]) // own higher id paints before A hears B's lower id
+    assert.deepEqual(A.acts, [['hit', 'ann']])
+    streaming = true
+    await run([A, B], 48)
+    assert.deepEqual(A.acts, [['hit', 'ann'], ['hit', 'bob']])
+    assert.deepEqual(B.acts, [['hit', 'bob'], ['hit', 'ann']])
+    assert.deepEqual(A.hurts, [['me', 20, 'bob']])
+    assert.deepEqual(B.hurts, [['me', 25, 'ann']])
+    for (let i = 0; i < 65; i++) {
+      await B.net.fx({ k: 'flash' })
+      await tick([A, B], 50)
+    }
+    assert.equal(log.acts.length, 60)
+    assert.equal(A.feeds.acts.rows.length, 60)
+    const C = tab('ann')
+    C.read()
+    await tick([C])
+    assert.deepEqual(C.hurts, [], 'a reload never reapplies damage')
+  },
+
+  async OversizeSnapshots() {
+    const A = tab('ann'), B = tab('bob')
+    A.read(); B.read()
+    A.host = true
+    await tick([A, B])
+    await A.net.set('early', 'keep')
+    // Individually tiny rows exceed the snapshot limit in UTF-8 (not UTF-16).
+    for (let i = 0; i < 60; i++) {
+      await B.feeds.board.append({ t: 'set', k: 'tile' + i, v: '🦫'.repeat(8) })
+      await tick([A, B], 55)
+    }
+    await run([A, B], 3200)
+    assert(!attempts.some(r => r.key === 'board' && r.bytes > 2048), 'oversize board snapshot reached append')
+    assert(A.refused.includes('board-full'))
+    assert.equal(last(B.boards).early, 'keep')
+    A.net.hooks.snap = () => [{ id: 1, x: 0, y: 0, look: '🦫'.repeat(600) }]
+    await run([A, B], 240)
+    assert(!attempts.some(r => r.key === 'sim' && r.bytes > 2048), 'oversize sim snapshot reached append')
+    assert(A.refused.includes('sim-full'))
+    // The window really trims. A new placement must not make a full board
+    // silently fall back to retaining only the newest thousand raw edits.
+    for (let i = 0; i < 950; i++) {
+      await B.net.set('new' + i, '🦫'.repeat(8))
+    }
+    await run([A, B], 32)
+    assert(log.board.length < 1000)
+    assert.equal(last(B.boards).early, 'keep')
+  },
+
+  async BoardCompaction() {
+    const A = tab('ann'), B = tab('bob')
+    A.read(); B.read()
+    A.host = true
+    await tick([A, B])
+    await B.net.set('early', 1)
+    await run([A, B], 6400)
+    assert(!log.board.some(r => r.payload.t === 'snap'), 'motion ids must not trigger a board snapshot')
+    for (let i = 0; i < 59; i++) {
+      await B.net.set('score', i)
+      await tick([A, B], 55)
+    }
+    streaming = false
+    await B.net.set('late', 7)
+    await A.net.set('newer', 5)
+    await run([A], 1050)
+    streaming = true
+    A.refuse = 'board'
+    await run([A, B], 3100)
+    assert.equal(last(A.boards).late, 7, 'do not snapshot over a peer row delayed behind the append reply')
+    assert.equal(last(B.boards).late, 7)
+    assert(A.refused.includes('board'))
+    assert(!log.board.some(r => r.payload.t === 'snap'))
+    A.refuse = false
+    await run([A, B], 1200)
+    assert(log.board.some(r => r.payload.t === 'snap'))
+    for (let i = 0; i < 1040; i++) {
+      await B.net.set('score', i)
+      await tick([A, B], 55)
+    }
+    assert.equal(log.board.length, 1000)
+    assert(!log.board.some(r => r.payload.t === 'set' && r.payload.k === 'early'))
+    const C = tab('ann')
+    C.read()
+    await tick([C])
+    assert.deepEqual(last(C.boards), last(A.boards))
+    assert.equal(last(C.boards).early, 1)
+    A.refuse = true
+    assert.equal(await A.net.set('score', -1), null)
+    await tick([A, B])
+    assert(A.refused.includes('board'))
+    assert.equal(last(A.boards).score, 1039)
+  },
+
+  async RestoreCadenceAndPresence() {
+    const A = tab('ann', { pose: { x: 7, y: 8 } }), B = tab('bob')
+    await A.net.pose(0, 0)
+    await run([A], 200)
+    assert(!log.moves.length, 'a pose must wait for the first read')
+    A.read(); B.read()
+    A.net.me.look = 'cap'
+    await tick([A, B])
+    assert.deepEqual(A.spawns, [{ x: 7, y: 8, look: 'cap' }])
+    for (let i = 0; i < 120; i++) {
+      A.net.pose(20 + i, 50)
+      await tick([A, B])
+    }
+    const writes = attempts.filter(r => r.name === 'ann' && r.key === 'moves').length
+    assert(writes >= 20 && writes <= 26, '120 frames should send about 24 poses')
+    await run([A, B], 9000)
+    assert(Math.abs(B.peers.get('ann').x - 139) < 1, 'idle players remain visible')
+    assert.equal(B.peers.get('ann').look, 'cap')
+    assert.equal(log.moves.length, 2, 'latest keeps one pose per visitor')
+    B.here = ['bob']
+    await tick([B])
+    assert.equal(last(B.gone), 'ann')
+    B.here = ['ann', 'bob']
+    await tick([B])
+    assert(B.peers.has('ann'))
+    await run([B], 8100)
+    assert(!B.peers.has('ann'), 'a stale pose drops even if someone remains in the roster')
+    const C = tab('ann')
+    C.net.pose(0, 0)
+    C.read()
+    await tick([C])
+    assert.equal(C.spawns.length, 1)
+    assert.equal(C.spawns[0].x, 139)
+    assert.equal(C.spawns[0].look, 'cap')
+  },
+
+  async Rounds() {
+    const A = tab('ann'), B = tab('bob')
+    const a = A.net.round(A.journal('rounds'))
+    const b = B.net.round(B.journal('rounds'))
+    A.host = true
+    A.read(); B.read()
+    await tick([A, B])
+    assert.equal(a.state, null)
+    assert.equal(await a.start(['ann', 'ann']), null, 'a seat list must contain distinct visitors')
+    streaming = false
+    const startAt = clock + 3000
+    const first = await b.start(['ann', 'bob'], 3000)
+    const late = await a.start(['bob'], 4000)
+    assert.equal(first.match, late.match)
+    await tick([A, B])
+    streaming = true
+    await tick([A, B])
+    assert.deepEqual(copy(a.state), { id: first.id, players: ['ann', 'bob'], startAt })
+    assert.deepEqual(copy(b.state), copy(a.state))
+    assert.equal(A.steps.length, 0, 'the host must honor the server countdown')
+    assert.equal(await a.start(['ann', 'bob']), null, 'a second click cannot advance the countdown')
+    await B.net.fx({ k: 'go' })
+    await tick([A, B])
+    assert.deepEqual(A.acts, [['go', 'bob']])
+
+    // Only the host writes a leave, and only after a continuous absence.
+    A.here = ['ann']; B.here = ['bob']
+    await run([A, B], 1500)
+    A.here = ['ann', 'bob']
+    await tick([A, B])
+    A.here = ['ann']
+    await run([A, B], 2000)
+    assert.deepEqual(copy(a.state.players), ['ann', 'bob'])
+    await run([A, B], 1300)
+    assert.deepEqual(copy(a.state.players), ['ann'])
+    assert.deepEqual(copy(b.state.players), ['ann'])
+    const leaves = log.rounds.filter(r => r.payload.t === 'leave')
+    assert.deepEqual(leaves.map(r => [r.visitor, r.payload.v]), [['ann', 'bob']])
+
+    A.here = ['ann', 'bob']; B.here = ['ann', 'bob']
+    const next = await b.start(['ann', 'bob'])
+    await tick([A, B])
+    assert.equal(a.state.id, next.id)
+    assert(a.current({ payload: { r: next.id } }))
+    assert(!a.current({ payload: { r: first.id } }))
+    await A.feeds.rounds.append({ t: 'leave', v: 'bob', r: first.id })
+    await B.feeds.acts.append({ k: 'end', r: first.id })
+    await B.feeds.acts.append({ k: 'hit', v: 'ann', d: 20, r: late.id })
+    await B.feeds.sim.append({ t: 'sim', s: [{ id: 1, x: 9999, y: 0 }], r: first.id })
+    await tick([A, B])
+    assert.deepEqual(copy(a.state.players), ['ann', 'bob'])
+    assert.deepEqual(A.acts, [['go', 'bob']])
+    assert.deepEqual(A.hurts, [])
+    assert.notEqual(last(B.actors)?.x, 9999)
+  },
+}
+
+cases[process.argv[3]]().catch(err => { console.error(err); process.exitCode = 1 })
+`
+
+func TestMultiplayerReferenceCore(t *testing.T) {
+	for _, scenario := range []string{
+		"ReassignHooksAndPose", "HostHurtReceivesActors", "HiddenPoseHeartbeat",
+		"LobbyEffectIsLocal", "BoardAcceptsOnlyLegalTurns",
+		"NonHostActors", "OutOfOrderActs", "OversizeSnapshots", "BoardCompaction", "RestoreCadenceAndPresence", "Rounds",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			jsrun.Run(t, multiplayerReference, multiplayerHarness, scenario)
+		})
+	}
+}

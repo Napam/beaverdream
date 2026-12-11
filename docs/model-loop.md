@@ -15,10 +15,9 @@ budget); see [architecture.md](architecture.md) for the file map.
   written in one transaction.
 - A crash leaves a running turn; `New` marks it as an error so it is never
   resumed as a live turn. While it runs, the prompt and each finished round are
-  saved to its
-  `messages`, and failing a turn keeps them, so the admin sees what a crashed
-  turn read and did. A failed turn with no saved prompt shows the posts it
-  answered, read back from `turns` the way a retry reads them.
+  saved to its `messages`, and failing a turn keeps them, so the admin sees what
+  a crashed turn read and did. A failed turn with no saved prompt shows the
+  posts it answered, read back from `turns` the way a retry reads them.
 - Keeping the page is a real turn. `done` with no edits writes no version and
   records `status = 'kept'`; no `done` at all records `silent`. Do not reject
   a no-op: the plain-world rule lives in the prompt, not in code.
@@ -137,9 +136,11 @@ only the env value applies while it is off. See
 - A page that already moves something with keys gets a short hint after the
   new post, so it never shifts the cached prefix. The hint reminds the model
   to load relevant skills before planning; the tool catalog describes them.
-- A page with a journal schema gets a second hint after that one: keep what
-  the other visitors see of a player in step with every change, through one
-  renderer for both.
+- A page with a journal schema gets a second hint after that one: if the edit
+  changes what another visitor sees, does or shares, load the `multiplayer`
+  skill and keep one path from accepted rows to the screen. The system prompt
+  carries the short shared-play contract and a small chat fold. The skill
+  holds the shared-play reference core.
 - A version that has played gets a play report after the hints, last in the
   prompt: loads, visitors, journal and state counts, and script errors, for the
   version the page is running. It never moves the cached prefix through the
@@ -263,12 +264,13 @@ Skills are how-tos the model reads with `load_skill(name)`, registered in
 the page or the system prompt. A turn loads each skill once; a second load
 points back at the first result. A skill load is not an edit and does not end
 the turn, so the system prompt has the model send its loads in one response of
-their own, then edit.
+their own, then edit. Each summary says when to load the skill, in the words
+a post would use, because the model picks before it has planned anything.
 
-The skills are `controls`, `feel`, `audio`, `space`, `entities`, `paths`,
-`random`, `canvas`, `characters` and `economy` (ten in all); each teaches
-general technique, never one world's game. Each holds one script block that
-its `*_test.go` runs; change both together.
+The skills are `controls`, `multiplayer`, `feel`, `audio`, `space`,
+`entities`, `paths`, `random`, `canvas`, `characters` and `economy` (eleven in
+all); each teaches general technique, never one world's game. Each holds one
+script block that its `*_test.go` runs; change both together.
 
 ## Queue and worker
 

@@ -65,9 +65,12 @@ var seeded = (function () {
     return r
   }
 
-  // day is today's date in UTC as YYYY-MM-DD, the same for every visitor.
-  // offset in days: -1 is yesterday.
-  function day(offset) { return new Date(Date.now() + (offset || 0) * 86400000).toISOString().slice(0, 10) }
+  // day is today's date in UTC as YYYY-MM-DD, from server time so every
+  // visitor agrees. offset in days: -1 is yesterday.
+  function day(offset) {
+    var now = typeof bd !== 'undefined' && bd.now ? bd.now() : Date.now()
+    return new Date(now + (offset || 0) * 86400000).toISOString().slice(0, 10)
+  }
 
   // noise returns n(x, y, octaves): smooth values in -1..1 that change
   // slowly with x and y. One octave is soft hills; more add finer detail.
@@ -264,8 +267,9 @@ and restores them from rows rather than generating them again.
 - Seed. Everyone must start from the same seed, so take it from what every
   page sees: seeded.day() for a daily puzzle, the journal's match number for
   a new world each round, a post's id or text for art made from it, a value
-  in shared state for a world the admin or a vote can reroll. Never seed from
-  the time or Math.random.
+  in shared state for a world the admin or a vote can reroll. Read the match
+  from feed.match or row.match, never a local counter. Never seed from the
+  time or Math.random.
 - One fork per purpose: var r = seeded.rng('world:' + match), then
   r.fork('walls'), r.fork('loot'), r.fork('enemies'). Adding a draw to the
   loot then never moves the walls.
@@ -295,7 +299,8 @@ and restores them from rows rather than generating them again.
 - Text: seeded.rng(post.body) gives every post its own stable colors,
   shapes or creature. The same text always gives the same result.
 - Daily: seed with seeded.day(), show the date, and store results in the
-  journal with the day in the payload, so scores compare.
+  journal with the day in the payload, so scores compare. The date comes from
+  server time, so a tab left open across midnight and a fresh one agree.
 - Size: generation runs on every visitor's page. Keep areas under 500 by
   500 cells and scatter under 5000 points.
 `

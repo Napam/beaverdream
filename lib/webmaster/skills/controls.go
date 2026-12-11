@@ -101,8 +101,9 @@ var game = (function () {
 </script>
 
 - draw(me) is your canvas or DOM and only draws. game wraps the core so it
-  can share a page with the journal example. Then that example's me is game.me,
-  its bounds are game.W and game.H, not 100, and one frame loop runs.
+  can share a page with the shared-play example in the system prompt. Then
+  that example's me is game.me, its bounds are game.W and game.H, not 100,
+  and one frame loop runs.
 - Stopping eases at least as fast as starting, both 0.6 as fast in the air.
   Keep any speed times 1/30 under one tile, or bodies pass through walls.
 - If the world does not fill the page, skip keys while it is off screen.
@@ -170,14 +171,14 @@ GENRES: starting points, not rules.
   sideways speed eased to 0 at k 6 (2 to drift). Never instant top speed.
 - Flight, space: chase at k 6. W thrusts along facing, A/D roll, mouse pitch.
   No gravity, drag k 0.3, a top speed, no stop on release.
-- Multiplayer: your avatar, physics and camera are local. Motion rows carry
-  position, facing and look; action rows carry what happened. Others ease to
-  their newest row at k 10 and snap past a few tiles.
+- Multiplayer: your avatar, physics and camera are local. A row carries
+  position, facing and look; others ease to their newest row at k 10 and snap
+  past a few tiles. Load the multiplayer skill for cadence, presence and
+  shared actors.
 
-ROWS: free movement sends on the journal example's 60ms timer, even while
-still. A grid or step world sends one row per step, and again every 2s while
-still. A world change (a block, a pellet, a lap) is one row in a slow key.
-Only purely time-driven ambient movers can follow the same clock everywhere.
-Reactive enemies use the system prompt's shared-actor owner and published
-snapshots; each tab must not run a separate copy of their AI.
+ROWS: a step or grid world sends one row per step, and again every 2s while
+still. A world change (a block, a pellet, a lap) is one row in a slow key. Only
+a purely time-driven ambient mover can follow one server clock everywhere.
+Draw another visitor only while bd.here() lists them. Run shared reactive
+actors only where bd.host() is true, and resume them from the newest snapshot.
 `

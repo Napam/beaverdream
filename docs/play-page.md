@@ -295,9 +295,11 @@ the shared values; restores keep them and take the old schema.
   window, the match and rules handling and the error reports. The model writes
   `reduce`, `render`, its send cadence and when to offer the next match, so
   those are the parts a bad page can get wrong.
-- The motion example restores the visitor from their own newest row on the
-  first render and sends nothing before that, because a reload restarts the
-  page script at the spawn point.
+- The multiplayer skill's core restores the visitor on the first moves render
+  and owns the send cadence, including a timer heartbeat when the tab is
+  hidden. Only the host steps shared actors; other pages ease toward its
+  snapshots. The board can validate moves in row order. The optional rounds
+  feed accepts one start per match and folds host-written departures.
 - The log is public, so the reducer, not the server, rejects illegal rows.
 
 ### Clearing a key
@@ -323,8 +325,8 @@ row from an older match it has not read, which covers a stream that was down.
   is too long is refused and reported once per name.
 - The prompt has the model save what a reload would lose (position, camera,
   picks, settings) and restore it, unasked; it forbids touching localStorage
-  directly. The motion example restores from the viewer's newest row, then the
-  save, then the spawn, because the feed keeps only seconds of motion.
+  directly. The multiplayer core restores from the viewer's newest motion
+  row, then the save, then the fixed spawn.
 - Save names are namespaced by the world id, not the slug, so a reused slug
   does not load a deleted world's saves. Saves outlive world reset; pages
   check what they load.

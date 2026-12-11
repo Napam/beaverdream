@@ -136,8 +136,9 @@ func userPromptSections(site Site, room Room, triggers []Post) (string, []Prompt
 	if len(ParseJournalSchema(site.JournalSchema)) > 0 {
 		b.WriteString("\n")
 		b.section("shared")
-		b.WriteString("Keep other visitors' view of each player change in step, using the\n")
-		b.WriteString("same renderer for local and remote actions.\n")
+		b.WriteString("If this edit changes what another visitor sees, does or shares,\n")
+		b.WriteString("load multiplayer with your say. Use one path from accepted rows\n")
+		b.WriteString("to the screen.\n")
 	}
 
 	// The play report comes last, after the hints, so the cached prefix through

@@ -228,10 +228,9 @@ move. A post about one kind changes that kind's lines and no others.
   g.boxHits({ x: x - r, y: FEET, z: y - r, w: 2 * r, h: HEIGHT, d: 2 * r }), and
   effects go to fx.impact(type, { x: e.x, y: HEAD, z: e.y }).
 - Multiplayer: each visitor runs their own avatar. Rows carry kind, position,
-  facing and the moves run; other pages replay those for effects. The
-  shooter's page judges its own hits and sends them as rows. Shared enemies
-  use the system prompt's recorded owner: only that page runs brains and
-  spawnAway, then publishes snapshots and hits for the others. Math.random
-  in spawnAway is local to that owner; never run it independently in every
-  tab.
+  facing and the moves run; every page replays those through the same effect
+  path. The shooter's page judges its own hit and the victim applies the row.
+  Run enemy brains and spawnAway in the multiplayer skill's host step hook.
+  Draw the actor list the core passes to draw on every page. Math.random in
+  spawnAway runs only on the host.
 `

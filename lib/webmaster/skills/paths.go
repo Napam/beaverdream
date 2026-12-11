@@ -234,9 +234,8 @@ map never does, and a broken wall changes the way at once.
   Flying things need no map: they steer straight.
 - Size: a flow build visits every open cell once. Keep maps under 250 by 250
   cells, or path on a coarser map than the walls.
-- Multiplayer: only the shared actors' recorded owner runs enemy paths and
-  publishes positions. Other pages render those snapshots. Do not send paths
-  or run separate enemy pathfinding in every tab.
+- Multiplayer: run enemy paths in the multiplayer skill's host step hook.
+  Its draw hook receives the actors on every page. Send positions, not paths.
 - paths.heap() is a general priority queue, for anything else that needs the
   smallest next: events in time order, the closest of many.
 `

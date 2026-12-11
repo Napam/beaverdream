@@ -225,9 +225,10 @@ WIRING:
   action row. Local and remote actions call the same effect renderer, which
   calls fx.impact there, with mine if it happened to you. Generate particles,
   shake, sound and rumble locally; do not send each particle or shake value.
-  Apply a shared hit or carve once from the ordered action row; its visual
-  layers never do collision or damage. Replay old rows to rebuild shared state
-  without replaying their transient effects.
+  fx time is this tab's animation clock: never store it in a row and never
+  compare it with row.ms. Apply a shared hit or carve once from the ordered
+  action row; its visual layers never do collision or damage. Replay old rows
+  to rebuild shared state without replaying their transient effects.
 
 SOUND BEYOND A BLIP: tone() above is one pitched blip. For a sound with
 character (an explosion, a coin, a laser, a powerup), the page can import the

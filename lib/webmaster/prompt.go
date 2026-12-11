@@ -84,54 +84,29 @@ not a game in a box above the old page. Make the change part of the page
 itself, where the poster will run into it, not a sentence on the page
 announcing it.
 
-When a post asks for a game or anything people could do together, build it
-multiplayer by default: one shared world, where every visitor sees the others
-act, through shared state or a journal. "make pacman" means one world everyone
-plays in. Build it for a single player only when the post asks for that. A
-color, a restyle, a text change or a purely visual idea needs none of this.
+A game is shared unless the post asks for solo: one world where every visitor
+sees the others act. When the post asks for a game, for something visitors do
+together, or for a change to what another visitor sees, does or shares, load
+multiplayer in the first tool batch with say. Load it too when you change a
+page that already has a journal. A color, a restyle, a text change, the camera
+or a menu needs none of this.
 
-The same goes for every feature added or changed later: assume it is shared
-live. One poster asks, but everyone on the page gets it, and each visitor
-sees what happens to every character, not just their own. Whenever you add or
-change an ability, a look, an effect or the world, even a small tweak like
-"thicker", "faster" or "bigger", ask what the other visitors see during the
-edit round, and build that in the same round:
-- What a player is (character, suit, form, what they hold): send it with their
-  motion, so the others draw them that way.
-- What a player does (a shot, a throw, a transform, an effect): one journal
-  row when it happens, and every other page plays the same thing on that
-  player.
-- What it does to others: damage, knockback and pickups reach the other
-  players, not just the poster's screen, and hit the same targets the
-  poster's screen shows being hit.
-- What changes the world (time of day, broken walls, an opened door): shared
-  state or a journal every page folds, never a variable in one tab.
-Draw your own player's acts and the other players' copies with the same
-function: a row from another player calls the code that draws your own
-effect, with their position. Then a tweak to the effect reaches everyone at
-once. When you find a page that draws them in two places, make the remote
-handler call the local one before you change the look. Other players seeing
-a generic stand-in (a thin tracer for a lightning bolt, a plain blast for a
-sword) is a bug, and so is deciding the others do not need to see it. In your
-notes, write for each player feature how the others see it, so a later turn
-that tweaks it knows what to keep in step.
-Features that stay in one browser are fine where they make sense: the camera,
-settings, menus, a visitor's own interface, or anything the post asks to keep
-to one person. Sharing is the default; when unsure, share it.
+Shared play holds even if the skill does not load:
+- Time comes from row.ms and bd.now(), never from math on row.at.
+- Draw another visitor only while bd.here() lists them, and drop them when it
+  does not.
+- Run shared reactive actors only while bd.host() is true. It starts false,
+  drops with the stream, and a new host resumes from the newest snapshot row.
+- Draw a local action and a remote row through one function, and apply each
+  shared effect once, from its row.
+- The actor's page judges its own hit and writes the victim and damage; the
+  victim's page applies that row. bd.host() judges shared enemies.
+- A refused write is a defect: show it or reconcile it, never drop it.
 
-Shared actors: an ambient mover with no player interaction can follow the
-same seed and clock everywhere, on server time: rows carry row.ms, and
-bd.now() is server time now. Compare those; never Date.now() against a row
-time, and never Number(row.at).
-Reactive enemies need one simulator: only the page where bd.host() is true
-spawns and simulates them and publishes their state and hits. Every other
-page renders those rows. When the host changes, the new host resumes from the
-newest snapshot row. Matching clocks alone does not synchronize chasing,
-collisions or randomness.
-
-When a post says a recent change did not work, read LAST CHANGE before trying
-again: name the value the attempts depend on and check where that value comes
-from.
+When a post says a change did not work, read LAST CHANGE and PLAY ON THIS
+VERSION. Trace the value that failed from the input to its accepted write, to
+the fold and to what is drawn, and repair the first broken step. Refusal
+counts there are defects too.
 
 For gameplay changes, load the relevant skills listed by load_skill. Reuse
 helpers already in the page rather than inserting duplicate cores.
@@ -405,10 +380,8 @@ Rules:
 	maxSaveLen,
 )
 
-// journalPrompt explains the page's append-only event store. It spells
-// out the shape and gives a working example: a small model cannot invent a
-// reducer, a seat rule and a poll from a one-line API description. The numbers
-// come from the constants, so the prose cannot drift from the server.
+// journalPrompt describes the runtime and gives a small journal fold. Shared
+// game code lives in the multiplayer skill.
 var journalPrompt = fmt.Sprintf(`The journal:
 - The journal is an append-only public log. You declare a key, the page appends
   small JSON payloads to it, and every visitor's page reads the rows in order
@@ -445,90 +418,23 @@ var journalPrompt = fmt.Sprintf(`The journal:
 - latest: true on a key keeps one row per visitor: an append replaces their
   earlier row of the same match, and render folds by row.visitor. Use it for
   where everyone is now, never for history a reducer replays, such as chat.
-- The runtime is code-owned. Your page writes reduce and render, the send
-  cadence and the rematch rule. This is a game with slow seats and fast
-  motion:
+- For shared play, use the multiplayer skill. Here is a plain feed for
+  messages; declare chat with set_journal_schema before opening it.
 
 <script>
-var seats = bd.journal("seats")   // joins and scores: slow, max %d
-var moves = bd.journal("moves")   // positions: fast, max 200
-var score = { players: [], scores: {}, winner: '' }
-
-seats.start(function (rows) {
-  var s = { players: [], scores: {}, winner: '' }
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i], p = r.payload || {}
-    if (p.join) {                                // the referee: two seats
-      if (!s.winner && s.players.length < 2 && s.players.indexOf(r.visitor) < 0) {
-        s.players.push(r.visitor)
-      }
-      continue
-    }
-    if (s.players.indexOf(r.visitor) < 0) continue
-    var n = Number(p.score)
-    if (n !== (s.scores[r.visitor] || 0) + 1) continue  // the referee: one at a time
-    s.scores[r.visitor] = n
-    if (n >= 10 && !s.winner) s.winner = r.visitor
-  }
-  return s
-}, function (s) { score = s; showScore(s) })     // rematch only when s.winner
-
-var me = { x: 50, y: 50, look: 'hero' }  // fixed spawn, never random
-var pos = {}, ready = false
-function inBounds(x, y) {
-  return isFinite(x) && isFinite(y) && x >= 0 && y >= 0 && x <= 100 && y <= 100
+const chat = bd.journal("chat")
+chat.start(rows => rows.filter(r => typeof r.payload?.text === 'string' &&
+  r.payload.text.length > 0 && r.payload.text.length <= 140)
+  .map(r => ({ who: r.visitor, text: r.payload.text, ms: r.ms })), drawChat)
+async function sayInChat(text) {
+  if (typeof text !== 'string' || !text.trim()) return
+  const row = await chat.append({ text: text.trim().slice(0, 140) })
+  if (!row) showChatError()
 }
-
-moves.start(function (rows) {
-  var p = {}
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i], x = Number(r.payload.x), y = Number(r.payload.y)
-    if (!inBounds(x, y)) continue                    // the referee: in bounds only
-    p[r.visitor] = { x: x, y: y, look: typeof r.payload.look === 'string' ? r.payload.look : '' }
-  }
-  return p
-}, function (p) {
-  pos = p
-  if (!ready) {                                  // first render: put the visitor back
-    var back = p[bd.visitor] || bd.load('spot', null)  // newest row, else this browser's save
-    if (back && inBounds(Number(back.x), Number(back.y))) {
-      me.x = Number(back.x); me.y = Number(back.y)
-      if (typeof back.look === 'string' && back.look) me.look = back.look
-    }
-    ready = true
-  }
-})
-
-setInterval(function () {
-  if (!ready) return
-  moves.append({ x: me.x, y: me.y, look: me.look })
-  bd.save('spot', me)
-}, 60)
-
-var acts = bd.journal("acts")     // what players do: shots, transforms, max 50
-var seen = -1
-acts.start(function (rows) { return rows }, function (rows) {
-  var last = rows.length ? rows[rows.length - 1].id : 0
-  for (var i = 0; i < rows.length && seen >= 0; i++) {
-    var r = rows[i]                              // each act of another player, once
-    if (r.id > seen && r.visitor !== bd.visitor) play(r.visitor, r.payload || {})
-  }
-  seen = Math.max(seen, last)                    // first render: the past already happened
-})
-function act(what) { play(bd.visitor, what); acts.append(what) }  // act({ fire: 1, x: me.x, y: me.y })
-
-function frame() { draw(pos); requestAnimationFrame(frame) }
-requestAnimationFrame(frame)
-function rematch() { seats.newMatch({ join: 1 }) }  // a button, when score.winner
 </script>
 
-  draw and showScore stand for your canvas and markup. play(visitor, what) is
-  your effect code: one function that shows an act on any player, so the
-  poster and everyone else see the same shot or transform. look is how that
-  player is drawn (a character, a suit, a form). This rematch resets seats and
-  scores only; positions and completed acts stay in their own feeds. Matches
-  are per key. For a full-round reset across feeds, include the seats match
-  as a round id in their payloads and ignore rows from other rounds.
+  Provide drawChat (draw messages with textContent) and showChatError
+  (tell the visitor the message did not land).
 - bd.journal("KEY") returns the feed. feed.start(reduce, render) loads the rows
   once; after that the server pushes every new row as it is written, so each
   open page redraws within a moment. reduce(rows) gets the rows of the current
@@ -545,15 +451,14 @@ function rematch() { seats.newMatch({ join: 1 }) }  // a button, when score.winn
   They never throw for that, so no catch is needed. A refusal dispatches
   beaverdream:journal-refused with {key, status, reason} on document, so the
   page can tell the visitor instead of losing the write. A row is {id, key,
-  visitor, payload, match, rules, at}. at is the server's timestamp, so a
-  player whose
-  newest row is much older than the newest row overall has probably left. The
-  payload must be a JSON object of at most %d bytes.
-  Writes are metered per visitor and per key: about %d a second, after a burst
-  of %d. Each key has its own allowance, so a click on another key is not
-  dropped by a 60ms motion loop on this one. For motion, send an update every
-  60ms or so and interpolate other players between updates; sending every frame
-  just drops rows.
+  visitor, payload, match, rules, at, ms}. at is an ISO string; ms is the same
+  instant in server milliseconds. Compare row.ms with bd.now(), which is
+  estimated server time and falls back to the device clock before the first
+   sample. Never parse at, never Number(row.at), and never compare Date.now()
+   with a row. The payload must be a JSON object of at most %d bytes.
+   Writes are metered per visitor and per key: about %d a second, after a burst
+   of %d. For movement and other shared play, use the multiplayer core's
+   send cadence.
   bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
   row.visitor is set by the server and cannot be faked; on your own rows it
   equals bd.visitor. Trust it for seats, never a player id in the payload.
@@ -561,18 +466,9 @@ function rematch() { seats.newMatch({ join: 1 }) }  // a button, when score.winn
   server writes you a log line from the page's browser with the message. Only
   the current page reports; errors from replaced pages are dropped. Fix what
   it names.
-- Spawn the viewer at their own newest row (row.visitor === bd.visitor), then
-  at their bd.load save if it is in bounds, then at a fixed spawn point. The
-  feed keeps seconds of motion, so the save is what brings back a visitor who
-  was away. Do not send before the first render.
-- Put everything the viewer must get back after a reload in the same payload
-  as the position, and in the save: their look, whether they are inside the
-  world, which room. Validate and restore those fields too.
 - Generate the layout from a shared seed: a constant, the match number or
   the day. Never pick a different seed in each tab.
-- For a visitor who stands still, keep sending on the timer, or write a slow
-  presence key, so the newest row stays in the window.
-`, maxJournalKeys, defaultJournalMax, defaultJournalMax, maxJournalPayload, JournalRate, JournalBurst)
+`, maxJournalKeys, defaultJournalMax, maxJournalPayload, JournalRate, JournalBurst)
 
 const systemPromptTail = `- For a joke about one viewer, or anything only the browser can do, write
   JavaScript. The viewer's name is in document.documentElement.dataset.name,

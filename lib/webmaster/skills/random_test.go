@@ -16,10 +16,11 @@ const vm = require('vm')
 const src = fs.readFileSync(process.argv[2], 'utf8')
 const out = {}
 
-const ctx = { Math, Date, Uint8Array, Int32Array, String }
+const SERVER = Date.UTC(2026, 0, 15, 12)
+const ctx = { Math, Date, Uint8Array, Int32Array, String, bd: { now: () => SERVER } }
 vm.createContext(ctx)
 vm.runInContext(src, ctx)
-out.globals = Object.keys(ctx).filter((k) => !['Math', 'Date', 'Uint8Array', 'Int32Array', 'String'].includes(k))
+out.globals = Object.keys(ctx).filter((k) => !['Math', 'Date', 'Uint8Array', 'Int32Array', 'String', 'bd'].includes(k))
 const seeded = ctx.seeded
 const series = (r, n) => Array.from({ length: n }, () => r())
 
@@ -60,8 +61,9 @@ const quiet = seeded.rng('s'), busy = seeded.rng('s')
 series(busy, 50)
 out.fork = [quiet.fork('walls')() === busy.fork('walls')(), quiet.fork('walls')() !== quiet.fork('loot')()]
 
-// day is a date and moves with the offset.
+// day is a date, moves with the offset, and follows server time, not the device.
 out.day = [/^\d{4}-\d{2}-\d{2}$/.test(seeded.day()), seeded.day() !== seeded.day(1), seeded.day() === seeded.day(0)]
+out.dayServer = [seeded.day() === '2026-01-15', seeded.day(-1) === '2026-01-14']
 
 // noise: the same seed repeats, values stay in -1..1 and change smoothly.
 const n = seeded.noise('land'), m = seeded.noise('land'), o = seeded.noise('sea')
@@ -154,20 +156,21 @@ func TestRandomReferenceCore(t *testing.T) {
 	out := jsrun.Run(t, randomReference, randomHarness, "")
 	t.Logf("%s", out)
 	var got struct {
-		Globals  []string
-		Hash     []any
-		Rng      []any
-		Ints     []int
-		Weighted []any
-		Shuffle  []bool
-		Fork     []bool
-		Day      []bool
-		Noise    []bool
-		Maze     []any
-		Loops    []bool
-		Rooms    []any
-		Cave     []any
-		Scatter  []any
+		Globals   []string
+		Hash      []any
+		Rng       []any
+		Ints      []int
+		Weighted  []any
+		Shuffle   []bool
+		Fork      []bool
+		Day       []bool
+		DayServer []bool
+		Noise     []bool
+		Maze      []any
+		Loops     []bool
+		Rooms     []any
+		Cave      []any
+		Scatter   []any
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)
@@ -186,6 +189,7 @@ func TestRandomReferenceCore(t *testing.T) {
 	check("shuffle [permutation repeats moved]", got.Shuffle, "[true true true]")
 	check("fork [ignores draws differs by name]", got.Fork, "[true true]")
 	check("day [format moves zero]", got.Day, "[true true true]")
+	check("day from server time", got.DayServer, "[true true]")
 	check(
 		"noise [repeats seeds-differ in-range spread smooth]",
 		got.Noise,

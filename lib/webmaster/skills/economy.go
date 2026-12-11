@@ -28,7 +28,8 @@ PRICES
   the gain key. Growth is 1.0 to 2.0; 1.07 to 1.18 feels right. Exactly one gain key.
 - bd.state.price(recipe, n) is what n buys cost now, as { key: amount }. Show
   it on the button. bd.state.trade(recipe, n) buys n at once, all or nothing,
-  at most 100.
+  at most 100. A refused trade or add (ok false) is shown to the visitor with
+  its reason, never dropped.
 - The page's own price(base, growth, held, n) below gives the same sums for
   planning.
 
@@ -47,9 +48,10 @@ BIG NUMBERS
   scientific form beyond. Format every count you show.
 
 WHILE YOU WERE AWAY
-- bd.save('seen', Date.now()) now and then. On load, read it back, take
+- bd.save('seen', bd.now()) now and then. On load, read it back, take
   live(key) minus the count you saved with it, and show the gain. Income
-  stops at earn_hours, so say so past that.
+  stops at earn_hours, so say so past that. The server settles income on its
+  clock, so save and compare on bd.now(), never Date.now().
 
 The server keeps counts valid, not honest. A visitor can edit their own page;
 what they earn is theirs to fake, so do not build anything on it that

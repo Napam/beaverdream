@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
+	"github.com/Napam/beaverdream/lib/webmaster/skills"
 )
 
 // runtimeHarness runs the real client runtime against a scripted server. Each
@@ -22,9 +23,9 @@ const config = JSON.stringify({
   visitor: 'me',
   here: ['ana', 'me'],
   keys: {
-    moves: { match: 1, rules: 1 },
+    moves: { match: 1, rules: 1, latest: scenario.startsWith('example') },
     cut: { match: 1, rules: 1, max: 3 },
-    ...(scenario.startsWith('example') ? { seats: { match: 1, rules: 1 }, acts: { match: 1, rules: 1 } } : {}),
+    ...(scenario.startsWith('example') ? { board: { match: 1, rules: 1, max: 1000 }, acts: { match: 1, rules: 1, max: 60 }, sim: { match: 1, rules: 1, max: 5 } } : {}),
     ...(scenario.startsWith('latest') ? { spot: { match: 1, rules: 1, max: 3, latest: true } } : {})
   }
 })
@@ -130,6 +131,9 @@ const spotRow = (id, visitor) => ({
 const state = { read: 'ok', post: 200, postError: '', postMatch: 1, hold: null, extra: [], spotRows: null, spotID: 0 }
 function server(url, method) {
   if (method === 'POST') {
+    if (scenario.startsWith('example') && state.post === 200) {
+      return reply(200, { ...row(3), visitor: 'me', payload: sent.at(-1).payload })
+    }
     if (url.indexOf('/journal/spot') >= 0 && state.post === 200) {
       return reply(200, spotRow(state.spotID, 'me'))
     }
@@ -174,9 +178,9 @@ const beforeInit = {
   exampleTickFirst: () => { state.read = 'own'; state.hold = hold },
   exampleReadFirst: () => { state.read = 'own' },
   exampleFallback: () => { state.hold = hold },
-  exampleFromSave: () => { stored['bd:save:spot'] = '{"x":10,"y":30,"look":"wizard"}' },
-  exampleRowBeatsSave: () => { state.read = 'own'; stored['bd:save:spot'] = '{"x":10,"y":30,"look":"wizard"}' },
-  exampleBadSave: () => { stored['bd:save:spot'] = '{"x":500,"y":30}' }
+  exampleFromSave: () => { stored['bd:save:pose'] = '{"x":10,"y":30,"look":"wizard"}' },
+  exampleRowBeatsSave: () => { state.read = 'own'; stored['bd:save:pose'] = '{"x":10,"y":30,"look":"wizard"}' },
+  exampleBadSave: () => { stored['bd:save:pose'] = '{"x":"bogus","y":30}' }
 }
 if (beforeInit[scenario]) beforeInit[scenario]()
 
@@ -212,17 +216,15 @@ function startSpot() {
   return spot
 }
 
-// exampleRun runs the actual prompt example with drawing stubbed out. It
-// returns the motion tick so a scenario can control when it fires.
+// exampleRun attaches the multiplayer core to the real runtime.
 function exampleRun() {
-  const ticks = []
-  global.setInterval = (fn) => { ticks.push(fn) }
-  const requestAnimationFrame = () => {}
-  function showScore() {}
-  function draw() {}
-  function play() {}
   /* journal example */
-  return { tick: ticks[0], me: () => me, pos: () => pos }
+  Object.assign(net.me, { x: 50, y: 50, look: 'hero' })
+  return {
+    tick: () => net.frame(0.016),
+    me: () => net.me,
+    pos: () => ({ me: feed.rows.find(r => r.visitor === 'me')?.payload })
+  }
 }
 
 const steps = {
@@ -621,7 +623,7 @@ const steps = {
     run.tick()
     await settle()
     window.dispatchPagehide()
-    results.push({ me: run.me(), own: run.pos().me || null, saved: JSON.parse(stored['bd:save:spot']) })
+    results.push({ me: run.me(), own: run.pos().me || null, saved: JSON.parse(stored['bd:save:pose']) })
   },
   exampleRowBeatsSave: async () => {
     const run = exampleRun()
@@ -681,6 +683,14 @@ const steps = {
     window.bd._host(true)
     results.push(window.bd.host())
   },
+  hostHidden: async () => {
+    window.bd._host(true)
+    document.hidden = true
+    window.bd._host(false)
+    window.bd._host(true)
+    results.push(window.bd.host())
+    window.bd._host(false)
+  },
   // bd.host is the server's grant: false at load, true while the stream
   // says so, and false again the moment it says no.
   host: async () => {
@@ -693,14 +703,6 @@ const steps = {
     results.push(window.bd.host())
     results.push(window.bd.here())
     await settle()
-  },
-  hostHidden: async () => {
-    window.bd._host(true)
-    document.hidden = true
-    window.bd._host(false)
-    window.bd._host(true)
-    results.push(window.bd.host())
-    window.bd._host(false)
   },
   // bd.here follows the presence list the stream pushes, keeps this visitor
   // even when the server omits them, and fires one event per change.
@@ -719,6 +721,7 @@ const steps = {
 ;(async () => {
   await steps[scenario]()
   await settle()
+  if (scenario.startsWith('example')) window.dispatchPagehide()
   console.log(JSON.stringify({
     ids: feed.rows.map((r) => r.id),
     match: feed.match,
@@ -777,15 +780,13 @@ type runtimeResult struct {
 
 func runRuntime(t *testing.T, scenario string) runtimeResult {
 	t.Helper()
-	_, example, ok := strings.Cut(journalPrompt, "<script>")
-	if !ok {
-		t.Fatal("journal example has no script")
+	harness := runtimeHarness
+	if strings.HasPrefix(scenario, "example") {
+		body, _ := skills.Body("multiplayer")
+		_, example, _ := strings.Cut(body, "<script>")
+		example, _, _ = strings.Cut(example, "</script>")
+		harness = strings.Replace(harness, "/* journal example */", example, 1)
 	}
-	example, _, ok = strings.Cut(example, "</script>")
-	if !ok {
-		t.Fatal("journal example script is not closed")
-	}
-	harness := strings.Replace(runtimeHarness, "/* journal example */", example, 1)
 	out := jsrun.Run(t, JournalRuntime, harness, scenario)
 	var got runtimeResult
 	if err := json.Unmarshal(out, &got); err != nil {
@@ -1557,7 +1558,7 @@ func examplePage(t *testing.T, got runtimeResult) (examplePoint, *examplePoint) 
 // The example restores the viewer from their own row on the first render. The
 // tick before that render sends nothing, so the only append carries the
 // restored position, whichever order the read and the tick land in.
-func TestJournalExampleRestoresTheVisitor(t *testing.T) {
+func TestMultiplayerRuntimeRestoresTheVisitor(t *testing.T) {
 	want := examplePoint{X: 20, Y: 70}
 	for _, scenario := range []string{"exampleTickFirst", "exampleReadFirst"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -1579,7 +1580,7 @@ func TestJournalExampleRestoresTheVisitor(t *testing.T) {
 
 // With no row for the viewer, the first render keeps the spawn and sending
 // starts after it.
-func TestJournalExampleFallsBackToSpawn(t *testing.T) {
+func TestMultiplayerRuntimeFallsBackToSpawn(t *testing.T) {
 	spawn := examplePoint{X: 50, Y: 50}
 	got := runRuntime(t, "exampleFallback")
 
@@ -1590,14 +1591,14 @@ func TestJournalExampleFallsBackToSpawn(t *testing.T) {
 	if me != spawn {
 		t.Errorf("me = %+v, want the spawn %+v", me, spawn)
 	}
-	if own != nil {
-		t.Errorf("the feed has a row for the viewer %+v, want none", own)
+	if own == nil || *own != spawn {
+		t.Errorf("the viewer's row = %+v, want the echoed spawn %+v", own, spawn)
 	}
 }
 
 // Every motion row carries how the player looks, so the other pages draw them
 // as they chose to be and not as a default figure.
-func TestJournalExampleSendsTheLook(t *testing.T) {
+func TestMultiplayerRuntimeSendsTheLook(t *testing.T) {
 	got := runRuntime(t, "exampleFallback")
 	if len(got.Sent) != 1 {
 		t.Fatalf("sent %d rows, want one", len(got.Sent))
@@ -1613,7 +1614,7 @@ func TestJournalExampleSendsTheLook(t *testing.T) {
 	}
 }
 
-func TestJournalExampleRestoresTheLook(t *testing.T) {
+func TestMultiplayerRuntimeRestoresTheLook(t *testing.T) {
 	cases := []struct {
 		scenario string
 		want     string
@@ -1644,8 +1645,8 @@ func TestJournalExampleRestoresTheLook(t *testing.T) {
 
 // With no row of the viewer's in the feed, the example restores the spot this
 // browser saved, and keeps saving where the viewer is. A row in the feed is
-// newer than any save, so it wins, and a saved spot out of bounds is ignored.
-func TestJournalExampleRestoresFromTheSave(t *testing.T) {
+// newer than any save, so it wins, and a malformed save is ignored.
+func TestMultiplayerRuntimeRestoresFromTheSave(t *testing.T) {
 	cases := []struct {
 		scenario string
 		want     examplePoint

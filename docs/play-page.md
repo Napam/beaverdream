@@ -267,7 +267,9 @@ the shared values; restores keep them and take the old schema.
   payload. Rows are append-only, grouped by a model-declared key, and carry
   the browser's opaque visitor id plus the match and rules numbers.
 - A `latest` key replaces the visitor's earlier row of the same match inside
-  the append's transaction, so each visitor keeps one row there.
+  the append's transaction, so each visitor keeps one row there. An open feed
+  replaces that visitor's row too, on load and on every live append, so an open
+  tab and a reloaded one fold the same visitors.
 - Only keys in the current version's `journal_schema` are writable; visitors
   cannot create keys. Every declared key must be opened by a
   `bd.journal("key")` call in the page (the bare word in prose does not

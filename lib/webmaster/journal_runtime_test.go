@@ -24,7 +24,8 @@ const config = JSON.stringify({
   keys: {
     moves: { match: 1, rules: 1 },
     cut: { match: 1, rules: 1, max: 3 },
-    ...(scenario.startsWith('example') ? { seats: { match: 1, rules: 1 }, acts: { match: 1, rules: 1 } } : {})
+    ...(scenario.startsWith('example') ? { seats: { match: 1, rules: 1 }, acts: { match: 1, rules: 1 } } : {}),
+    ...(scenario.startsWith('latest') ? { spot: { match: 1, rules: 1, max: 3, latest: true } } : {})
   }
 })
 
@@ -118,20 +119,30 @@ const badRow = (id) => ({ ...row(id), payload: { boom: true } })
 const cutRow = (id) => ({
   id: id, key: 'cut', visitor: 'them', payload: { n: id }, match: 1, rules: 1, at: at(id)
 })
+// spot is a latest feed: the server keeps one row per visitor there.
+const spotRow = (id, visitor) => ({
+  id: id, key: 'spot', visitor: visitor, payload: { n: id }, match: 1, rules: 1, at: at(id)
+})
 
 // state lets a scenario change the server's answers between steps. hold
 // parks the next read until the scenario releases it. extra adds rows to the
 // default read, the way a row written before a push is in the next read.
-const state = { read: 'ok', post: 200, postError: '', postMatch: 1, hold: null, extra: [] }
+const state = { read: 'ok', post: 200, postError: '', postMatch: 1, hold: null, extra: [], spotRows: null, spotID: 0 }
 function server(url, method) {
   if (method === 'POST') {
+    if (url.indexOf('/journal/spot') >= 0 && state.post === 200) {
+      return reply(200, spotRow(state.spotID, 'me'))
+    }
     if (state.post === 200) return reply(200, { id: 3, key: 'moves', visitor: 'me', payload: { n: 1 }, match: state.postMatch, rules: 1, at: at(3) })
     return reply(state.post, { error: state.postError })
   }
   if (state.read === 'fail') return reply(500, { error: 'could not read that' })
   if (state.read === 'rules') return reply(200, { match: 1, rules: 2, rows: [row(5, 1, 2)] })
   if (state.read === 'match') return reply(200, { match: 2, rules: 1, rows: [row(6, 2)] })
-  if (state.read === 'own') return reply(200, { match: 1, rules: 1, rows: [{ id: 1, key: 'moves', visitor: 'me', payload: { x: 20, y: 70, look: 'giant' }, match: 1, rules: 1 }] })
+  if (state.read === 'own' && url.includes('/journal/moves')) {
+    return reply(200, { match: 1, rules: 1, rows: [{ ...row(1), visitor: 'me', payload: { x: 20, y: 70, look: 'giant' } }] })
+  }
+  if (url.indexOf('/journal/spot') >= 0) return reply(200, { match: 1, rules: 1, rows: state.spotRows || [spotRow(1, 'bo')] })
   if (url.indexOf('/journal/cut') >= 0) return reply(200, { match: 1, rules: 1, rows: [cutRow(1), cutRow(2)] })
   return reply(200, { match: 1, rules: 1, rows: [row(1), row(2), ...state.extra] })
 }
@@ -190,6 +201,17 @@ function startCut() {
     () => {}
   )
 }
+// startSpot opens the latest feed and returns it. The key is declared only in
+// the latest scenarios, so the feed is made when a step asks for it.
+function startSpot() {
+  const spot = window.bd.journal('spot')
+  spot.start(
+    (rows) => rows.map((r) => r.id),
+    () => {}
+  )
+  return spot
+}
+
 // exampleRun runs the actual prompt example with drawing stubbed out. It
 // returns the motion tick so a scenario can control when it fires.
 function exampleRun() {
@@ -419,6 +441,52 @@ const steps = {
     window.bd._rows([cutRow(11)])
     await settle()
     results.push(cut.rows.map((r) => r.id))
+  },
+  // A latest key keeps one row per visitor in an open tab, the same rule the
+  // server applies in the append's transaction. Three appends from one visitor
+  // replace their earlier row instead of pushing the parked visitor out of the
+  // window, so the tab folds what a fresh read returns.
+  latestReplace: async () => {
+    const spot = startSpot()
+    await settle()
+    window.bd._rows([spotRow(2, 'me'), spotRow(3, 'me'), spotRow(4, 'me')])
+    await settle()
+    results.push(spot.rows.map((r) => r.id))
+    results.push(spot.rows.map((r) => r.visitor))
+    // The read a fresh tab takes at the same server state.
+    state.spotRows = [spotRow(1, 'bo'), spotRow(4, 'me')]
+    await spot.load()
+    await settle()
+    results.push(spot.rows.map((r) => r.id))
+    results.push(spot.rows.map((r) => r.visitor))
+  },
+  // An append's answer can land after a newer row for the same visitor pushed
+  // from another tab. The older echo must not replace the newer row.
+  latestReorder: async () => {
+    const spot = startSpot()
+    await settle()
+    state.spotID = 5
+    const ack = spot.append({ n: 5 })
+    window.bd._rows([spotRow(6, 'me')])
+    await ack
+    await settle()
+    results.push(spot.rows.map((r) => r.id))
+  },
+  // Replacement and the max window agree with a fresh read: an open tab keeps
+  // the newest max rows overall, one per visitor, the same trim the server runs.
+  latestWindow: async () => {
+    const spot = startSpot()
+    await settle()
+    state.spotRows = [spotRow(1, 'bo'), spotRow(2, 'ca')]
+    await spot.load()
+    await settle()
+    window.bd._rows([spotRow(3, 'di'), spotRow(4, 'ed'), spotRow(5, 'ed')])
+    await settle()
+    results.push(spot.rows.map((r) => r.id))
+    state.spotRows = [spotRow(2, 'ca'), spotRow(3, 'di'), spotRow(5, 'ed')]
+    await spot.load()
+    await settle()
+    results.push(spot.rows.map((r) => r.id))
   },
   // Rows that arrive in one burst cost one draw, on the next frame.
   oneDrawPerFrame: async () => {
@@ -730,6 +798,28 @@ func sameIDs(got, want []int64) bool {
 	return true
 }
 
+func sameList(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// decodeList reads one JSON array a scenario pushed into results.
+func decodeList[T any](t *testing.T, raw json.RawMessage) []T {
+	t.Helper()
+	var out []T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return out
+}
+
 // readsOf counts the feed reads of one key in the requests the harness saw.
 func readsOf(fetches []string, key string) int {
 	n := 0
@@ -858,6 +948,94 @@ func TestJournalRuntimeKeepsTheServerRowWindow(t *testing.T) {
 	}
 	if want := []int64{14, 15, 16}; !sameIDs(ids, want) {
 		t.Fatalf("rows = %v after a trimmed echo, want %v", ids, want)
+	}
+}
+
+// A latest feed keeps one row per visitor on live appends too, so a tab that
+// has been open folds the same visitors a fresh read returns.
+func TestJournalRuntimeKeepsOneRowPerVisitorOnALatestFeed(t *testing.T) {
+	got := runRuntime(t, "latestReplace")
+
+	if len(got.Results) != 4 {
+		t.Fatalf(
+			"results = %s, want the open tab's ids and visitors, then the fresh read's",
+			got.Results,
+		)
+	}
+	open := decodeList[int64](t, got.Results[0])
+	if want := []int64{1, 4}; !sameIDs(open, want) {
+		t.Fatalf("open tab rows = %v, want %v: the parked visitor was trimmed away", open, want)
+	}
+	openVisitors := decodeList[string](t, got.Results[1])
+	if want := []string{"bo", "me"}; !sameList(openVisitors, want) {
+		t.Errorf("open tab visitors = %v, want %v", openVisitors, want)
+	}
+	fresh := decodeList[int64](t, got.Results[2])
+	if !sameIDs(open, fresh) {
+		t.Fatalf("open tab rows = %v, fresh read rows = %v, want the same set", open, fresh)
+	}
+	freshVisitors := decodeList[string](t, got.Results[3])
+	if !sameList(openVisitors, freshVisitors) {
+		t.Errorf(
+			"open tab visitors = %v, fresh read visitors = %v, want the same set",
+			openVisitors,
+			freshVisitors,
+		)
+	}
+}
+
+// An append answer that lands after a newer row for the same visitor must not
+// replace that newer row: a latest feed keeps the newest id, not the last one
+// to arrive.
+func TestJournalRuntimeIgnoresAnOlderLatestEcho(t *testing.T) {
+	got := runRuntime(t, "latestReorder")
+
+	if len(got.Results) != 1 {
+		t.Fatalf("results = %s, want the open tab's rows", got.Results)
+	}
+	if ids := decodeList[int64](t, got.Results[0]); !sameIDs(ids, []int64{1, 6}) {
+		t.Fatalf("rows = %v, want [1 6]: the late echo rolled the visitor back", ids)
+	}
+}
+
+// Replacement and the max window land on the same set a fresh read returns,
+// including the trim that drops the oldest row overall.
+func TestJournalRuntimeLatestWindowMatchesAFreshRead(t *testing.T) {
+	got := runRuntime(t, "latestWindow")
+
+	if len(got.Results) != 2 {
+		t.Fatalf("results = %s, want the open tab's rows then the fresh read's", got.Results)
+	}
+	open := decodeList[int64](t, got.Results[0])
+	if want := []int64{2, 3, 5}; !sameIDs(open, want) {
+		t.Fatalf("open tab rows = %v, want %v", open, want)
+	}
+	if fresh := decodeList[int64](t, got.Results[1]); !sameIDs(open, fresh) {
+		t.Fatalf("open tab rows = %v, fresh read rows = %v, want the same set", open, fresh)
+	}
+}
+
+// The page config carries latest, so the runtime applies the one-row rule the
+// server keeps for that key.
+func TestJournalConfigCarriesLatest(t *testing.T) {
+	conf := journalConfig(Site{
+		JournalSchema: `{"spot":{"max":10,"rules":1,"latest":true},"moves":{"max":10,"rules":1}}`,
+		Journal: map[string]JournalState{
+			"spot":  {Match: 1, Rules: 1, Max: 10},
+			"moves": {Match: 1, Rules: 1, Max: 10},
+		},
+	})
+	var decoded struct {
+		Keys map[string]journalKeyConfig `json:"keys"`
+	}
+	if err := json.Unmarshal(conf, &decoded); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if !decoded.Keys["spot"].Latest {
+		t.Error("latest key spot is not marked latest in the page config")
+	}
+	if decoded.Keys["moves"].Latest {
+		t.Error("moves is marked latest without asking")
 	}
 }
 

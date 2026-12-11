@@ -207,6 +207,9 @@ var JournalRuntime = `<script>
     this.match = def.match || 1
     this.rules = def.rules || 1
     this.max = def.max || 0
+    // latest is true for a feed that keeps one row per visitor, so an append
+    // replaces that visitor's earlier row instead of growing the window.
+    this.latest = !!def.latest
     this.rows = []
     this.seen = {}
     this.reduce = null
@@ -234,8 +237,26 @@ var JournalRuntime = `<script>
     document.dispatchEvent(new CustomEvent('beaverdream:stale', { detail: { key: this.key } }))
   }
 
+  // replace applies a latest key's one-row-per-visitor rule to a row the
+  // client already holds, the same rule the server applies in the append's
+  // transaction. It reports false when a newer row for that visitor is already
+  // here, so an append answer that lands after a push from another tab cannot
+  // roll the visitor back.
+  Journal.prototype.replace = function (row) {
+    for (var i = this.rows.length - 1; i >= 0; i--) {
+      var old = this.rows[i]
+      if (old.visitor !== row.visitor) continue
+      if (old.id > row.id) return false
+      this.rows.splice(i, 1)
+      delete this.seen[old.id]
+    }
+    return true
+  }
+
   // add merges rows without ever repeating one, keeps them in id order, and
-  // trims to max, the same window the server keeps.
+  // trims to max, the same window the server keeps. A latest feed replaces the
+  // visitor's earlier row, so a long-open tab folds the same set a reloaded one
+  // gets from its read.
   Journal.prototype.add = function (rows) {
     var changed = false
     for (var i = 0; i < rows.length; i++) {
@@ -243,10 +264,10 @@ var JournalRuntime = `<script>
       stamp(row)
       if (this.seen[row.id]) continue
       this.seen[row.id] = 1
-      if (row.match === this.match && row.rules === this.rules) {
-        this.rows.push(row)
-        changed = true
-      }
+      if (row.match !== this.match || row.rules !== this.rules) continue
+      if (this.latest && !this.replace(row)) continue
+      this.rows.push(row)
+      changed = true
     }
     if (changed) {
       this.rows.sort(function (a, b) { return a.id - b.id })

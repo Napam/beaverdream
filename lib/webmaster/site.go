@@ -367,11 +367,14 @@ func liveMount(site Site, newestPost int64) string {
 
 // journalKeyConfig is one key as the client runtime gets it. Rules is the
 // number this page's code was written for; the runtime holds it for the life
-// of the tab. Max is the same row window the server keeps.
+// of the tab. Max is the same row window the server keeps. Latest marks a key
+// that keeps one row per visitor, so the runtime replaces a visitor's earlier
+// row on a live append as the server does on the write.
 type journalKeyConfig struct {
-	Match int `json:"match"`
-	Rules int `json:"rules"`
-	Max   int `json:"max,omitempty"`
+	Match  int  `json:"match"`
+	Rules  int  `json:"rules"`
+	Max    int  `json:"max,omitempty"`
+	Latest bool `json:"latest,omitempty"`
 }
 
 // recipeConfig is one recipe as the client runtime gets it, so bd.state.price
@@ -383,12 +386,19 @@ type recipeConfig struct {
 }
 
 // journalConfig is the data the client runtime needs: who is looking, and the
-// declared journal keys with their current match, rules number and row limit.
-// The row count and recent rows the prompt uses stay out of the page.
+// declared journal keys with their current match, rules number, row limit and
+// latest flag. The row count and recent rows the prompt uses stay out of the
+// page.
 func journalConfig(site Site) []byte {
+	schema := ParseJournalSchema(site.JournalSchema)
 	keys := make(map[string]journalKeyConfig, len(site.Journal))
 	for key, state := range site.Journal {
-		keys[key] = journalKeyConfig{Match: state.Match, Rules: state.Rules, Max: state.Max}
+		keys[key] = journalKeyConfig{
+			Match:  state.Match,
+			Rules:  state.Rules,
+			Max:    state.Max,
+			Latest: schema[key].Latest,
+		}
 	}
 	mine, rates, tops := visitorSignals(site)
 	here := site.Here

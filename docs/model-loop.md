@@ -169,7 +169,9 @@ only the env value applies while it is off. See
   turn's edits broke one, `done` is deferred once with the errors, so the
   model can repair it; calling `done` again keeps the page.
 - Once the turn ends, a static scope check (`scopecheck.go`) looks for unbound
-  names, startup TDZ reads and `bd.journal` keys the schema does not declare.
+  names, startup TDZ reads, `bd.journal` keys the schema does not declare,
+  arithmetic on a row's `.at` time string (or `performance.now()` mixed with
+  wall-clock time), and startup member reads of a `var` before it is assigned.
   It compares the page the turn ships with the page it started from, in shadow
   mode: the findings this turn introduced go to the slog log, a capped number
   per turn, and it never defers `done` or changes `pageWarned`.

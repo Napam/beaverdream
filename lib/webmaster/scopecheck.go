@@ -20,6 +20,8 @@ const (
 	scopeNoUndef    = "no-undef"
 	scopeStartupTDZ = "startup-tdz"
 	scopeJournalKey = "journal-key"
+	scopeTimeText   = "time-text"
+	scopeStartupVar = "startup-var"
 )
 
 const (
@@ -134,7 +136,12 @@ func checkScope(ctx context.Context, page string, journalKeys []string) scopeRun
 	classic, modules, _, _ := pageScripts(page)
 	units := scopeUnits(classic, modules)
 	pageNames, external := pageScopeNames(page)
-	applied := map[string]bool{scopeStartupTDZ: true, scopeJournalKey: true}
+	applied := map[string]bool{
+		scopeStartupTDZ: true,
+		scopeJournalKey: true,
+		scopeTimeText:   true,
+		scopeStartupVar: true,
+	}
 	if !external {
 		applied[scopeNoUndef] = true
 	}
@@ -197,6 +204,12 @@ func checkScope(ctx context.Context, page string, journalKeys []string) scopeRun
 		}
 		for name, via := range startupTDZ(unit.ast) {
 			add(scopeStartupTDZ, name, unit, via)
+		}
+		for name, via := range startupVar(unit.ast) {
+			add(scopeStartupVar, name, unit, via)
+		}
+		for name := range timeText(unit.ast) {
+			add(scopeTimeText, name, unit, "")
 		}
 		for _, key := range journalCalls(unit.ast) {
 			if !scopeHasKey(journalKeys, key) {
@@ -466,33 +479,26 @@ func unitImports(ast *js.AST) map[string]bool {
 // went through, or empty for a direct read.
 func startupTDZ(ast *js.AST) map[string]string {
 	declaredAt := map[*js.Var]int{}
-	funcs := map[string]*js.FuncDecl{}
+	funcs := map[*js.Var]*js.FuncDecl{}
 	for i, statement := range ast.List {
 		for _, variable := range topLevelLexicalVars(statement) {
 			if _, ok := declaredAt[variable]; !ok {
 				declaredAt[variable] = i
 			}
 		}
-		if decl, ok := statement.(*js.FuncDecl); ok && decl.Name != nil {
-			funcs[string(decl.Name.Data)] = decl
-		}
-		if export, ok := statement.(*js.ExportStmt); ok {
-			if decl, ok := export.Decl.(*js.FuncDecl); ok && decl.Name != nil {
-				funcs[string(decl.Name.Data)] = decl
-			}
-		}
+		topLevelFuncs(funcs, statement)
 	}
 	if len(declaredAt) == 0 {
 		return nil
 	}
 
-	funcReads := map[string][]*js.Var{}
-	funcCalls := map[string][]string{}
-	for name, decl := range funcs {
+	funcReads := map[*js.Var][]*js.Var{}
+	funcCalls := map[*js.Var][]*js.Var{}
+	for key, decl := range funcs {
 		walker := &tdzWalker{skipFuncs: true}
 		js.Walk(walker, &decl.Body)
-		funcReads[name] = walker.vars
-		funcCalls[name] = walker.calls
+		funcReads[key] = walker.vars
+		funcCalls[key] = walker.calls
 	}
 
 	isTDZ := func(variable *js.Var, statement int) bool {
@@ -512,37 +518,62 @@ func startupTDZ(ast *js.AST) map[string]string {
 		}
 
 		type callEdge struct {
-			name  string
+			key   *js.Var
 			depth int
 		}
 		queue := make([]callEdge, 0, len(walker.calls))
-		for _, name := range walker.calls {
-			queue = append(queue, callEdge{name: name, depth: 1})
+		for _, callee := range walker.calls {
+			queue = append(queue, callEdge{key: resolveVar(callee), depth: 1})
 		}
-		visited := map[string]bool{}
+		visited := map[*js.Var]bool{}
 		for len(queue) > 0 {
 			edge := queue[0]
 			queue = queue[1:]
-			if visited[edge.name] {
+			if visited[edge.key] {
 				continue
 			}
-			visited[edge.name] = true
-			if _, ok := funcs[edge.name]; !ok {
+			visited[edge.key] = true
+			if _, ok := funcs[edge.key]; !ok {
 				continue
 			}
-			for _, variable := range funcReads[edge.name] {
+			for _, variable := range funcReads[edge.key] {
 				if isTDZ(variable, i) {
-					recordTDZ(findings, string(resolveVar(variable).Data), edge.name)
+					recordTDZ(findings, string(resolveVar(variable).Data),
+						string(edge.key.Data))
 				}
 			}
 			if edge.depth < scopeCallDepth {
-				for _, next := range funcCalls[edge.name] {
-					queue = append(queue, callEdge{name: next, depth: edge.depth + 1})
+				for _, callee := range funcCalls[edge.key] {
+					queue = append(queue, callEdge{
+						key:   resolveVar(callee),
+						depth: edge.depth + 1,
+					})
 				}
 			}
 		}
 	}
 	return findings
+}
+
+// topLevelFuncs collects the function declarations a top-level statement can
+// reach without entering a function body: its own declarations and those
+// inside a top-level block. The key is the binding the parser resolves, so a
+// call follows only the declaration it names.
+func topLevelFuncs(funcs map[*js.Var]*js.FuncDecl, statement js.IStmt) {
+	switch stmt := statement.(type) {
+	case *js.FuncDecl:
+		if stmt.Name != nil {
+			funcs[resolveVar(stmt.Name)] = stmt
+		}
+	case *js.BlockStmt:
+		for _, item := range stmt.List {
+			topLevelFuncs(funcs, item)
+		}
+	case *js.ExportStmt:
+		if decl, ok := stmt.Decl.(*js.FuncDecl); ok && decl.Name != nil {
+			funcs[resolveVar(decl.Name)] = decl
+		}
+	}
 }
 
 // recordTDZ keeps the first reason for a name, so a page with many calls into
@@ -553,31 +584,77 @@ func recordTDZ(findings map[string]string, name, via string) {
 	}
 }
 
+// tdzWalker collects the vars read and the names called along one startup
+// path. A return cuts off the rest of its own statement list; a return inside
+// a conditional body cuts only that body, so a call after the if still counts.
 type tdzWalker struct {
 	skipFuncs bool
-	vars      []*js.Var
-	calls     []string
+	// dead marks a statement list whose remaining siblings follow a return.
+	dead []bool
+	// parents is the node stack, so a return can tell a direct sibling from
+	// one inside a conditional body.
+	parents []js.INode
+	vars    []*js.Var
+	calls   []*js.Var
 }
 
 func (w *tdzWalker) Enter(node js.INode) js.IVisitor {
+	if w.isDead() {
+		return nil
+	}
 	if w.skipFuncs {
+		// FuncDecl covers declarations and function expressions, so a handler
+		// passed to addEventListener, onclick or setTimeout is not startup code.
 		switch node.(type) {
 		case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl, *js.ClassDecl, *js.Field:
 			return nil
 		}
 	}
 	switch node := node.(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		w.dead = append(w.dead, false)
 	case *js.Var:
 		w.vars = append(w.vars, node)
 	case *js.CallExpr:
+		// A call after a return in the same body may never run when the
+		// function is called, so it is not a startup path. Direct uses still
+		// count: a call can get past the return.
 		if callee, ok := node.X.(*js.Var); ok {
-			w.calls = append(w.calls, string(callee.Data))
+			w.calls = append(w.calls, callee)
 		}
 	}
+	w.parents = append(w.parents, node)
 	return w
 }
 
-func (w *tdzWalker) Exit(js.INode) {}
+func (w *tdzWalker) Exit(node js.INode) {
+	if _, ok := node.(*js.ReturnStmt); ok && w.directInList() {
+		w.dead[len(w.dead)-1] = true
+	}
+	switch node.(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		w.dead = w.dead[:len(w.dead)-1]
+	}
+	w.parents = w.parents[:len(w.parents)-1]
+}
+
+func (w *tdzWalker) isDead() bool {
+	return len(w.dead) > 0 && w.dead[len(w.dead)-1]
+}
+
+// directInList reports a return written directly in a statement list, not as
+// the single statement of an if or loop body. The parent stack holds the
+// return itself last.
+func (w *tdzWalker) directInList() bool {
+	if len(w.parents) < 2 || len(w.dead) == 0 {
+		return false
+	}
+	switch w.parents[len(w.parents)-2].(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		return true
+	}
+	return false
+}
 
 // topLevelLexicalVars returns the let, const and class bindings a statement
 // declares, including one behind export.
@@ -642,20 +719,439 @@ func resolveVar(variable *js.Var) *js.Var {
 	return variable
 }
 
+// timeText names the patterns that treat a journal row's time string as a
+// number: converting it, subtracting it, comparing it to a number, or asking
+// typeof for a number. The name is the member read, at or now.
+func timeText(ast *js.AST) map[string]bool {
+	visitor := &timeTextVisitor{names: map[string]bool{}}
+	js.Walk(visitor, ast)
+	return visitor.names
+}
+
+type timeTextVisitor struct {
+	names map[string]bool
+}
+
+func (v *timeTextVisitor) Enter(node js.INode) js.IVisitor {
+	switch node := node.(type) {
+	case *js.CallExpr:
+		if scopeConvertsAt(node) {
+			v.names["at"] = true
+		}
+	case *js.UnaryExpr:
+		if node.Op == js.PosToken && scopeAtMember(node.X) {
+			v.names["at"] = true
+		}
+	case *js.BinaryExpr:
+		if scopeAtArithmetic(node) || scopeAtCompare(node) ||
+			scopeAtTypeof(node) {
+			v.names["at"] = true
+		}
+		if scopeMixesClock(node) {
+			v.names["now"] = true
+		}
+	}
+	return v
+}
+
+func (v *timeTextVisitor) Exit(js.INode) {}
+
+// scopeConvertsAt reports Number(row.at), parseInt(row.at) and parseFloat of
+// the same member. Date.parse and new Date keep the string and are fine.
+func scopeConvertsAt(call *js.CallExpr) bool {
+	callee, ok := call.X.(*js.Var)
+	if !ok || resolveVar(callee).Decl != js.NoDecl {
+		return false
+	}
+	switch string(callee.Data) {
+	case "Number", "parseInt", "parseFloat":
+	default:
+		return false
+	}
+	if len(call.Args.List) == 0 {
+		return false
+	}
+	return scopeAtMember(call.Args.List[0].Value)
+}
+
+// scopeAtMember reports a member read named at. A call such as list.at(0) is
+// an array method and not a journal row.
+func scopeAtMember(expr js.IExpr) bool {
+	return scopeMemberName(expr, "at")
+}
+
+func scopeMemberName(expr js.IExpr, name string) bool {
+	dot, ok := expr.(*js.DotExpr)
+	if !ok {
+		return false
+	}
+	member, ok := dotName(dot.Y)
+	return ok && member == name
+}
+
+// scopeAtArithmetic reports subtraction with a time string on either side.
+func scopeAtArithmetic(expr *js.BinaryExpr) bool {
+	return expr.Op == js.SubToken &&
+		(scopeAtMember(expr.X) || scopeAtMember(expr.Y))
+}
+
+// scopeAtCompare reports an ordering comparison between a time string and
+// something that reads as a number. Two at members compare as ISO strings,
+// which sorts correctly.
+func scopeAtCompare(expr *js.BinaryExpr) bool {
+	switch expr.Op {
+	case js.LtToken, js.GtToken, js.LtEqToken, js.GtEqToken:
+	default:
+		return false
+	}
+	return (scopeAtMember(expr.X) && scopeNumberish(expr.Y)) ||
+		(scopeAtMember(expr.Y) && scopeNumberish(expr.X))
+}
+
+func scopeNumberish(expr js.IExpr) bool {
+	if scopeAtMember(expr) {
+		return false
+	}
+	switch expr := expr.(type) {
+	case *js.LiteralExpr:
+		return expr.TokenType != js.StringToken && expr.TokenType != js.TemplateToken
+	case *js.TemplateExpr:
+		return false
+	}
+	return true
+}
+
+// scopeAtTypeof reports typeof row.at === "number", or its !== form.
+func scopeAtTypeof(expr *js.BinaryExpr) bool {
+	if expr.Op != js.EqEqEqToken && expr.Op != js.NotEqEqToken {
+		return false
+	}
+	left := scopeTypeofAt(expr.X) && scopeNumberString(expr.Y)
+	right := scopeTypeofAt(expr.Y) && scopeNumberString(expr.X)
+	return left || right
+}
+
+func scopeTypeofAt(expr js.IExpr) bool {
+	unary, ok := expr.(*js.UnaryExpr)
+	return ok && unary.Op == js.TypeofToken && scopeAtMember(unary.X)
+}
+
+func scopeNumberString(expr js.IExpr) bool {
+	literal, ok := expr.(*js.LiteralExpr)
+	return ok && literal.TokenType == js.StringToken &&
+		scopeStringLiteral(literal.Data) == "number"
+}
+
+// scopeMixesClock reports one binary operation that combines performance.now()
+// with another clock: Date.now(), bd.now() or a .ms field.
+func scopeMixesClock(expr *js.BinaryExpr) bool {
+	switch expr.Op {
+	case js.AddToken, js.SubToken, js.LtToken, js.GtToken,
+		js.LtEqToken, js.GtEqToken:
+	default:
+		return false
+	}
+	return (scopeMethodCall(expr.X, "performance", "now") &&
+		scopeOtherClock(expr.Y)) ||
+		(scopeMethodCall(expr.Y, "performance", "now") &&
+			scopeOtherClock(expr.X))
+}
+
+func scopeOtherClock(expr js.IExpr) bool {
+	return scopeMethodCall(expr, "Date", "now") ||
+		scopeMethodCall(expr, "bd", "now") ||
+		scopeMemberName(expr, "ms")
+}
+
+// scopeMethodCall reports base.method() where base is the global, not a local
+// binding of the same name.
+func scopeMethodCall(expr js.IExpr, base, method string) bool {
+	call, ok := expr.(*js.CallExpr)
+	if !ok {
+		return false
+	}
+	dot, ok := call.X.(*js.DotExpr)
+	if !ok {
+		return false
+	}
+	variable, ok := dot.X.(*js.Var)
+	if !ok || string(variable.Data) != base || resolveVar(variable).Decl != js.NoDecl {
+		return false
+	}
+	return scopeMemberName(dot, method)
+}
+
+// startupVar names top-level var bindings that a top-level read reaches before
+// the statement that assigns them, including reads reached through up to
+// scopeCallDepth hoisted function calls. Only a member access or call on the
+// binding counts: reading undefined alone is harmless. The value is the
+// function a call edge went through, or empty for a direct read.
+func startupVar(ast *js.AST) map[string]string {
+	declared := map[*js.Var]bool{}
+	assignedAt := map[*js.Var]int{}
+	for i, statement := range ast.List {
+		for _, decl := range topLevelVarDecls(statement) {
+			for _, element := range decl.List {
+				for _, variable := range bindingVars(element.Binding) {
+					variable = resolveVar(variable)
+					declared[variable] = true
+					if element.Default == nil {
+						continue
+					}
+					if _, ok := assignedAt[variable]; !ok {
+						assignedAt[variable] = i
+					}
+				}
+			}
+		}
+		if target := topLevelAssignVar(statement); target != nil {
+			target = resolveVar(target)
+			if _, ok := assignedAt[target]; !ok {
+				assignedAt[target] = i
+			}
+		}
+	}
+	if len(declared) == 0 {
+		return nil
+	}
+
+	funcs := map[*js.Var]*js.FuncDecl{}
+	for _, statement := range ast.List {
+		topLevelFuncs(funcs, statement)
+	}
+	funcReads := map[*js.Var][]*js.Var{}
+	funcCalls := map[*js.Var][]*js.Var{}
+	for key, decl := range funcs {
+		walker := &varReadWalker{skipFuncs: true}
+		js.Walk(walker, &decl.Body)
+		funcReads[key] = walker.reads
+		funcCalls[key] = walker.calls
+	}
+
+	isEarly := func(variable *js.Var, statement int) (string, bool) {
+		variable = resolveVar(variable)
+		if !declared[variable] {
+			return "", false
+		}
+		assigned, ok := assignedAt[variable]
+		if !ok || statement >= assigned {
+			return "", false
+		}
+		return string(variable.Data), true
+	}
+
+	findings := map[string]string{}
+	for i, statement := range ast.List {
+		walker := &varReadWalker{skipFuncs: true}
+		js.Walk(walker, statement)
+		for _, variable := range walker.reads {
+			if name, ok := isEarly(variable, i); ok {
+				recordTDZ(findings, name, "")
+			}
+		}
+
+		type callEdge struct {
+			key   *js.Var
+			depth int
+		}
+		queue := make([]callEdge, 0, len(walker.calls))
+		for _, callee := range walker.calls {
+			queue = append(queue, callEdge{key: resolveVar(callee), depth: 1})
+		}
+		visited := map[*js.Var]bool{}
+		for len(queue) > 0 {
+			edge := queue[0]
+			queue = queue[1:]
+			if visited[edge.key] {
+				continue
+			}
+			visited[edge.key] = true
+			if _, ok := funcs[edge.key]; !ok {
+				continue
+			}
+			for _, variable := range funcReads[edge.key] {
+				if name, ok := isEarly(variable, i); ok {
+					recordTDZ(findings, name, string(edge.key.Data))
+				}
+			}
+			if edge.depth < scopeCallDepth {
+				for _, callee := range funcCalls[edge.key] {
+					queue = append(queue, callEdge{
+						key:   resolveVar(callee),
+						depth: edge.depth + 1,
+					})
+				}
+			}
+		}
+	}
+	return findings
+}
+
+// topLevelVarDecls returns the var declaration a top-level statement holds,
+// including one behind export.
+func topLevelVarDecls(statement js.IStmt) []*js.VarDecl {
+	switch stmt := statement.(type) {
+	case *js.VarDecl:
+		if stmt.TokenType == js.VarToken {
+			return []*js.VarDecl{stmt}
+		}
+	case *js.ExportStmt:
+		if decl, ok := stmt.Decl.(*js.VarDecl); ok {
+			return topLevelVarDecls(decl)
+		}
+	}
+	return nil
+}
+
+// topLevelAssignVar returns the binding a top-level `v = ...` statement
+// assigns.
+func topLevelAssignVar(statement js.IStmt) *js.Var {
+	expr, ok := statement.(*js.ExprStmt)
+	if !ok {
+		return nil
+	}
+	assign, ok := expr.Value.(*js.BinaryExpr)
+	if !ok || assign.Op != js.EqToken {
+		return nil
+	}
+	target, _ := assign.X.(*js.Var)
+	return target
+}
+
+// varReadWalker collects the vars read through a member or call and the names
+// called, skipping function bodies when skipFuncs is set. A return cuts off
+// the rest of its own statement list only.
+type varReadWalker struct {
+	skipFuncs bool
+	dead      []bool
+	parents   []js.INode
+	reads     []*js.Var
+	calls     []*js.Var
+}
+
+func (w *varReadWalker) Enter(node js.INode) js.IVisitor {
+	if w.isDead() {
+		return nil
+	}
+	if w.skipFuncs {
+		switch node.(type) {
+		case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl, *js.ClassDecl, *js.Field:
+			return nil
+		}
+	}
+	switch node := node.(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		w.dead = append(w.dead, false)
+	case *js.Var:
+		if w.memberRead(node) {
+			w.reads = append(w.reads, node)
+		}
+	case *js.CallExpr:
+		if callee, ok := node.X.(*js.Var); ok {
+			w.calls = append(w.calls, callee)
+		}
+	}
+	w.parents = append(w.parents, node)
+	return w
+}
+
+func (w *varReadWalker) Exit(node js.INode) {
+	if _, ok := node.(*js.ReturnStmt); ok && w.directInList() {
+		w.dead[len(w.dead)-1] = true
+	}
+	switch node.(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		w.dead = w.dead[:len(w.dead)-1]
+	}
+	w.parents = w.parents[:len(w.parents)-1]
+}
+
+func (w *varReadWalker) isDead() bool {
+	return len(w.dead) > 0 && w.dead[len(w.dead)-1]
+}
+
+func (w *varReadWalker) directInList() bool {
+	if len(w.parents) < 2 || len(w.dead) == 0 {
+		return false
+	}
+	switch w.parents[len(w.parents)-2].(type) {
+	case *js.BlockStmt, *js.CaseClause:
+		return true
+	}
+	return false
+}
+
+// memberRead reports a var used as the base of a member access or the callee.
+// An optional access is safe on an undefined binding, so it is not a crash.
+func (w *varReadWalker) memberRead(variable *js.Var) bool {
+	if len(w.parents) == 0 {
+		return false
+	}
+	switch parent := w.parents[len(w.parents)-1].(type) {
+	case *js.DotExpr:
+		if parent.Optional {
+			return false
+		}
+		base, ok := parent.X.(*js.Var)
+		return ok && base == variable
+	case *js.IndexExpr:
+		if parent.Optional {
+			return false
+		}
+		base, ok := parent.X.(*js.Var)
+		return ok && base == variable
+	case *js.CallExpr:
+		if parent.Optional {
+			return false
+		}
+		callee, ok := parent.X.(*js.Var)
+		return ok && callee == variable
+	}
+	return false
+}
+
 // journalCalls lists the literal keys the page opens with bd.journal("key").
 func journalCalls(ast *js.AST) []string {
-	visitor := &journalVisitor{}
+	visitor := &journalVisitor{caught: map[*js.BlockStmt]bool{}}
 	js.Walk(visitor, ast)
 	return visitor.keys
 }
 
 type journalVisitor struct {
 	keys []string
+	// caught marks the body of a try that has a catch, so a journal call in it
+	// is a probe: the page handles the throw. A finally, a catch body, or a
+	// callback registered inside the try is not covered by that catch.
+	caught map[*js.BlockStmt]bool
+	// depth counts the function bodies the walk is inside.
+	depth int
+	// protected holds the function depth of each entered try body with a
+	// catch. A call is covered only when the innermost one is at the call's
+	// depth: a function defined inside the body runs later, outside the catch.
+	protected []int
 }
 
 func (v *journalVisitor) Enter(node js.INode) js.IVisitor {
+	switch node := node.(type) {
+	case *js.TryStmt:
+		if node.Catch != nil {
+			v.caught[node.Body] = true
+		}
+		return v
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl, *js.ClassDecl, *js.Field:
+		v.depth++
+		return v
+	case *js.BlockStmt:
+		if v.caught[node] {
+			v.protected = append(v.protected, v.depth)
+		}
+		return v
+	}
 	call, ok := node.(*js.CallExpr)
 	if !ok || len(call.Args.List) == 0 {
+		return v
+	}
+	if len(v.protected) > 0 && v.protected[len(v.protected)-1] == v.depth {
 		return v
 	}
 	dot, ok := call.X.(*js.DotExpr)
@@ -679,7 +1175,16 @@ func (v *journalVisitor) Enter(node js.INode) js.IVisitor {
 	return v
 }
 
-func (v *journalVisitor) Exit(js.INode) {}
+func (v *journalVisitor) Exit(node js.INode) {
+	switch node := node.(type) {
+	case *js.FuncDecl, *js.ArrowFunc, *js.MethodDecl, *js.ClassDecl, *js.Field:
+		v.depth--
+	case *js.BlockStmt:
+		if v.caught[node] {
+			v.protected = v.protected[:len(v.protected)-1]
+		}
+	}
+}
 
 // dotName reads a non-computed property name from a dot expression. The
 // parser stores a property name as a value literal in one place and a pointer
@@ -740,10 +1245,15 @@ func scopeLine(unit *scopeUnit, finding ScopeFinding) int {
 	switch finding.Rule {
 	case scopeNoUndef:
 		place, ok = unit.index.reads[finding.Name]
-	case scopeStartupTDZ:
+	case scopeStartupTDZ, scopeStartupVar:
 		place, ok = unit.index.tdz(finding.Name, finding.via)
 	case scopeJournalKey:
 		place, ok = unit.index.strings[finding.Name]
+	case scopeTimeText:
+		place, ok = unit.index.members[finding.Name]
+		if !ok {
+			place, ok = unit.index.reads[finding.Name]
+		}
 	}
 	if !ok {
 		return unit.firstLine
@@ -796,6 +1306,7 @@ type scopeIndex struct {
 	reads   map[string]scopePlace
 	calls   map[string]scopePlace
 	strings map[string]scopePlace
+	members map[string]scopePlace
 }
 
 // tdz places a startup TDZ finding: the call when the read came through one,
@@ -820,6 +1331,7 @@ func (u *scopeUnit) indexTokens(pageLines int) *scopeIndex {
 		reads:   map[string]scopePlace{},
 		calls:   map[string]scopePlace{},
 		strings: map[string]scopePlace{},
+		members: map[string]scopePlace{},
 	}
 	significant := make([]int, 0, len(tokens))
 	for i, token := range tokens {
@@ -835,6 +1347,8 @@ func (u *scopeUnit) indexTokens(pageLines int) *scopeIndex {
 		switch token.tt {
 		case js.IdentifierToken:
 			if k > 0 && scopeDotToken(tokens[significant[k-1]].tt) {
+				index.first(index.members, token.text,
+					u.place(token.line, pageLines))
 				continue
 			}
 			place := u.place(token.line, pageLines)

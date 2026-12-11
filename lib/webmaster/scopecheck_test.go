@@ -190,6 +190,217 @@ bd.journal("nope");
 	}
 }
 
+// Counting a time string, subtracting it or comparing it to a number treats a
+// journal row's ISO text as a timestamp. Any .at member counts; the check is
+// syntactic and does not know the object's type.
+func TestCheckScopeFindsTimeTextArithmetic(t *testing.T) {
+	pages := map[string]string{
+		"Number":      `console.log(Number(r.at));`,
+		"parseInt":    `console.log(parseInt(r.at));`,
+		"parseFloat":  `console.log(parseFloat(r.at));`,
+		"unary plus":  `console.log(+r.at);`,
+		"anchored":    `console.log(r.at - 1);`,
+		"reverse":     `console.log(1 - r.at);`,
+		"less":        `console.log(r.at < 5);`,
+		"greater":     `console.log(r.at > 5);`,
+		"less equal":  `console.log(r.at <= 5);`,
+		"greater eq":  `console.log(r.at >= 5);`,
+		"typeof":      `console.log(typeof r.at === "number");`,
+		"typeof not":  `console.log(typeof r.at !== "number");`,
+		"nested":      `const last = feed.rows; console.log(last.at - 1);`,
+		"local value": `const box = { at: 3 }; console.log(box.at - 1);`,
+	}
+	for name, body := range pages {
+		t.Run(name, func(t *testing.T) {
+			page := "<script>\nconst r = {}; const feed = { rows: {} };\n" +
+				body + "\n</script>"
+			findings := checkScopeForTest(t, page, "")
+			wantScopeFinding(t, findings, scopeTimeText, "at")
+		})
+	}
+}
+
+// performance.now() is a page-relative number; Date.now(), bd.now() and row.ms
+// are wall-clock numbers. One operation that mixes them is the live bug.
+func TestCheckScopeFindsMixedClocks(t *testing.T) {
+	for name, body := range map[string]string{
+		"date":        `console.log(performance.now() - Date.now());`,
+		"bd":          `console.log(bd.now() - performance.now());`,
+		"row ms":      `console.log(performance.now() + row.ms);`,
+		"comparison":  `console.log(performance.now() > row.ms);`,
+		"row reverse": `console.log(row.ms + performance.now());`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := "<script>\nconst row = { ms: 1 };\n" + body + "\n</script>"
+			findings := checkScopeForTest(t, page, "")
+			wantScopeFinding(t, findings, scopeTimeText, "now")
+		})
+	}
+}
+
+// The patterns that keep the ISO strings are not bugs: parsing into a Date,
+// comparing two at members as strings, and calling an array's at method.
+func TestCheckScopeIgnoresSafeTimeText(t *testing.T) {
+	pages := map[string]string{
+		"Date.parse":  `console.log(Date.parse(r.at));`,
+		"new Date":    `console.log(new Date(r.at));`,
+		"two at":      `console.log(a.at < b.at);`,
+		"at method":   `console.log(a.at(0));`,
+		"number ms":   `console.log(Number(r.ms));`,
+		"string type": `console.log(typeof r.at === "string");`,
+		"plain equal": `console.log(r.at === "2026-01-01");`,
+	}
+	for name, body := range pages {
+		t.Run(name, func(t *testing.T) {
+			page := "<script>\nconst r = { ms: 1 }; const a = []; const b = [];\n" +
+				body + "\n</script>"
+			findings := checkScopeForTest(t, page, "")
+			if hasScopeFinding(findings, scopeTimeText, "at") ||
+				hasScopeFinding(findings, scopeTimeText, "now") {
+				t.Fatalf("findings = %+v, want no time-text", findings)
+			}
+		})
+	}
+}
+
+// A var is hoisted as undefined. Reading a member before the top-level
+// statement that assigns it throws.
+func TestCheckScopeFindsAStartupVarRead(t *testing.T) {
+	page := `<script>
+world.spawn();
+var world = createWorld();
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupVar, "world")
+	for _, finding := range findings {
+		if finding.Rule == scopeStartupVar && finding.Name == "world" &&
+			finding.Line != 2 {
+			t.Fatalf("line = %d, want the read at 2", finding.Line)
+		}
+	}
+}
+
+// The minecraft shape: a top-level call reaches a hoisted function that reads
+// the var before its initializer runs.
+func TestCheckScopeFindsAStartupVarThroughAHoistedCall(t *testing.T) {
+	page := `<script>
+advance();
+function advance() { return world.chunks.length; }
+var world = { chunks: [] };
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupVar, "world")
+	for _, finding := range findings {
+		if finding.Rule == scopeStartupVar && finding.Name == "world" &&
+			finding.Line != 2 {
+			t.Fatalf("line = %d, want the call at 2", finding.Line)
+		}
+	}
+}
+
+// Reading the binding itself before assignment is allowed to be undefined; only
+// a member access or call on it crashes.
+func TestCheckScopeIgnoresAPlainStartupVarRead(t *testing.T) {
+	page := `<script>
+console.log(world);
+var world = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupVar, "world") {
+		t.Fatalf("findings = %+v, want no startup-var", findings)
+	}
+}
+
+// A read after the assigning statement is fine.
+func TestCheckScopeAcceptsAStartupVarReadAfterAssignment(t *testing.T) {
+	page := `<script>
+var world = { chunks: [] };
+world.chunks.forEach(console.log);
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupVar, "world") {
+		t.Fatalf("findings = %+v, want no startup-var", findings)
+	}
+}
+
+// A parameter or local of the same name is a different binding.
+func TestCheckScopeIgnoresAShadowedStartupVar(t *testing.T) {
+	page := `<script>
+function init(world) { return world.chunks.length; }
+init();
+var world = { chunks: [] };
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupVar, "world") {
+		t.Fatalf("findings = %+v, want the parameter, not the var", findings)
+	}
+}
+
+// The startup-var call edge follows the resolved binding too, so a callback
+// parameter does not open the top-level function of the same name.
+func TestCheckScopeResolvesStartupVarCallEdgesByBinding(t *testing.T) {
+	page := `<script>
+run(function () { return holder.x });
+function run(cb) { cb() }
+function cb() { return holder.x }
+var holder = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupVar, "holder") {
+		t.Fatalf("findings = %+v, want the parameter, not the top-level cb", findings)
+	}
+}
+
+// A handler that runs later sees the finished page, so its var read is not a
+// startup read.
+func TestCheckScopeIgnoresAStartupVarReadInALaterHandler(t *testing.T) {
+	page := `<script>
+var layer;
+addEventListener("load", function () { layer.clear(); });
+function onKey() { layer.move(); }
+addEventListener("keydown", onKey);
+layer = makeLayer();
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupVar, "layer") {
+		t.Fatalf("findings = %+v, want no startup-var", findings)
+	}
+}
+
+func TestNewScopeFindingsReportsTheNewRules(t *testing.T) {
+	current := Site{HTML: `<script>
+var world = {};
+advance();
+function advance() { return world.chunks.length; }
+</script>`}
+	next := Site{HTML: `<script>
+advance();
+function advance() { return world.chunks.length; }
+var world = { chunks: [] };
+const row = {};
+console.log(Number(row.at));
+</script>`}
+	findings := NewScopeFindings(context.Background(), current, next)
+	wantScopeFinding(t, findings, scopeStartupVar, "world")
+	wantScopeFinding(t, findings, scopeTimeText, "at")
+}
+
+// The same page keeps its findings: only what the turn added is new.
+func TestNewScopeFindingsKeepsTheOldTimeTextQuiet(t *testing.T) {
+	page := `<script>
+const row = {};
+console.log(Number(row.at));
+</script>`
+	findings := NewScopeFindings(
+		context.Background(),
+		Site{HTML: page},
+		Site{HTML: page + `<script>console.log("later");</script>`},
+	)
+	if hasScopeFinding(findings, scopeTimeText, "at") {
+		t.Fatalf("findings = %+v, want the old time-text quiet", findings)
+	}
+}
+
 func TestCheckScopeStopsAfterThreeCallEdges(t *testing.T) {
 	page := `<script>
 f1();
@@ -221,6 +432,188 @@ const late = 1;
 	}
 	if count != 1 {
 		t.Fatalf("findings = %+v, want one late", findings)
+	}
+}
+
+// The call edge follows the binding the parser resolved, not the name. The
+// draw inside canvasTex is its parameter, so it does not open the top-level
+// draw (the counter-strike false warning).
+func TestCheckScopeResolvesTDZCallEdgesByBinding(t *testing.T) {
+	page := `<script>
+const tex = canvasTex(512, function (ctx, size) { return size });
+function canvasTex(size, draw) {
+  draw(size);
+}
+function draw() {
+  return knifeAlt;
+}
+const knifeAlt = 1;
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupTDZ, "knifeAlt") {
+		t.Fatalf("findings = %+v, want the parameter, not the top-level draw", findings)
+	}
+}
+
+// A handler body runs on the event, not at startup.
+func TestCheckScopeIgnoresAFunctionExpressionHandler(t *testing.T) {
+	page := `<script>
+addEventListener("click", function () { setLoadout(false) });
+obj.onclick = function () { return BINDS.forward };
+setTimeout(function () { return BINDS.forward }, 10);
+function setLoadout(on) { return BINDS.forward }
+const BINDS = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupTDZ, "BINDS") {
+		t.Fatalf("findings = %+v, want no startup read from a handler", findings)
+	}
+}
+
+// A call after a conditional return is reachable: the return only leaves that
+// branch, so the startup path still reaches the function it calls.
+func TestCheckScopeKeepsCallsAfterAConditionalReturn(t *testing.T) {
+	page := `<script>
+start(true);
+function start(go) { if (!go) return; useLate(); }
+function useLate() { return late.x; }
+const late = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupTDZ, "late")
+}
+
+// A direct return does end its own block, so nothing after it runs at startup.
+func TestCheckScopeIgnoresCallsAfterADirectReturn(t *testing.T) {
+	page := `<script>
+start();
+function start() {
+  return;
+  useLate();
+}
+function useLate() { return late.x; }
+const late = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	if hasScopeFinding(findings, scopeStartupTDZ, "late") {
+		t.Fatalf("findings = %+v, want the call after the return ignored", findings)
+	}
+}
+
+// The startup-var edge uses the same cutoff: a conditional return does not
+// hide the call that follows the if.
+func TestCheckScopeKeepsAStartupVarAfterAConditionalReturn(t *testing.T) {
+	page := `<script>
+start(true);
+function start(go) { if (!go) return; useWorld(); }
+function useWorld() { return world.x; }
+var world = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupVar, "world")
+}
+
+// An optional access or call is safe while the binding is undefined, so it is
+// not the crash the startup-var rule looks for.
+func TestCheckScopeIgnoresOptionalStartupVarReads(t *testing.T) {
+	for _, read := range []string{
+		"world?.spawn()",
+		"world?.[key]()",
+		"world?.()",
+	} {
+		t.Run(read, func(t *testing.T) {
+			page := `<script>
+` + read + `;
+var world = {};
+</script>`
+			findings := checkScopeForTest(t, page, "")
+			if hasScopeFinding(findings, scopeStartupVar, "world") {
+				t.Fatalf("findings = %+v, want the optional access accepted", findings)
+			}
+		})
+	}
+}
+
+// A direct use after a return still counts: the caller can get past it.
+func TestCheckScopeKeepsADirectUseAfterAReturn(t *testing.T) {
+	page := `<script>
+setHome(true);
+function setHome(on) {
+  if (!on) return;
+  firing = false;
+}
+const firing = false;
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupTDZ, "firing")
+}
+
+// A journal call inside a try is a probe of an optional key: the page handles
+// the throw. A call outside still has to name a declared key.
+func TestCheckScopeIgnoresAJournalProbeInTry(t *testing.T) {
+	page := `<script>
+try { const feed = bd.journal("mp_act") } catch (err) {}
+bd.journal("nope");
+</script>`
+	findings := checkScopeForTest(t, page, `{"known":{}}`)
+	if hasScopeFinding(findings, scopeJournalKey, "mp_act") {
+		t.Fatalf("findings = %+v, want the try probe accepted", findings)
+	}
+	wantScopeFinding(t, findings, scopeJournalKey, "nope")
+}
+
+// A try inside a function still protects its own body: the catch is in the
+// same function as the call, so a missing optional key is handled there.
+func TestCheckScopeIgnoresAJournalProbeInAFunction(t *testing.T) {
+	page := `<script>
+function probe() { try { bd.journal("optional") } catch (err) {} }
+probe();
+</script>`
+	findings := checkScopeForTest(t, page, `{"known":{}}`)
+	if hasScopeFinding(findings, scopeJournalKey, "optional") {
+		t.Fatalf("findings = %+v, want the function's own catch to cover the probe", findings)
+	}
+}
+
+// Only the try body a catch covers is a probe. A finally, the catch body, and
+// a callback registered inside the try all run with that catch gone.
+func TestCheckScopeKeepsJournalCallsACatchCannotHandle(t *testing.T) {
+	page := `<script>
+try { bd.journal("in_try") } catch (err) {}
+try { bd.journal("in_finally") } finally {}
+try { setTimeout(function () { bd.journal("in_callback") }) } catch (err) {}
+try { bd.journal("in_catch_ok") } catch (err) { bd.journal("in_catch") }
+</script>`
+	findings := checkScopeForTest(t, page, `{"known":{}}`)
+	for _, key := range []string{"in_finally", "in_callback", "in_catch"} {
+		if !hasScopeFinding(findings, scopeJournalKey, key) {
+			t.Errorf("findings = %+v, want %q reported", findings, key)
+		}
+	}
+	for _, key := range []string{"in_try", "in_catch_ok"} {
+		if hasScopeFinding(findings, scopeJournalKey, key) {
+			t.Errorf("findings = %+v, want %q accepted as covered by its catch", findings, key)
+		}
+	}
+}
+
+// A function declaration inside a top-level block is hoisted and runs at
+// startup, so a call into it is a startup path (wonderland's hoodSpot).
+func TestCheckScopeFollowsANestedBlockFunction(t *testing.T) {
+	page := `<script>
+{
+  function hoodSpot(a) { return roadSamples[a] }
+  const spot = hoodSpot(0)
+}
+const roadSamples = []
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupTDZ, "roadSamples")
+	for _, finding := range findings {
+		if finding.Rule == scopeStartupTDZ && finding.Name == "roadSamples" &&
+			finding.Line != 4 {
+			t.Fatalf("line = %d, want the call at 4", finding.Line)
+		}
 	}
 }
 

@@ -49,3 +49,62 @@ ORDER BY
   id DESC
 LIMIT
   ?;
+
+-- name: ListLastChangeVersions :many
+-- The newest model changes in the window, plus the version each one replaced.
+-- Joining the turn up front skips carry-forwards, so a run of admin versions
+-- cannot push the changes the post is answering out of the result. Versions
+-- written after the newest post are not answering it and are skipped. The
+-- predecessor is the next lower id of any kind, which is the page the model
+-- started from.
+WITH
+  eligible AS (
+    SELECT
+      v.id
+    FROM
+      site_versions v
+      JOIN turns t ON t.id = v.turn_id
+    WHERE
+      v.id <= sqlc.arg(before_id)
+      AND v.id > 1
+      AND t.kind = 'changeset'
+      AND v.created_at >= sqlc.arg(after)
+      AND v.created_at <= sqlc.arg(until)
+    ORDER BY
+      v.id DESC
+    LIMIT
+      sqlc.arg(limit)
+  ),
+  wanted AS (
+    SELECT
+      id
+    FROM
+      eligible
+    UNION
+    SELECT
+      (
+        SELECT
+          MAX(p.id)
+        FROM
+          site_versions p
+        WHERE
+          p.id < eligible.id
+      )
+    FROM
+      eligible
+  )
+SELECT
+  v.*,
+  COALESCE(t.kind, '') AS turn_kind
+FROM
+  site_versions v
+  LEFT JOIN turns t ON t.id = v.turn_id
+WHERE
+  v.id IN (
+    SELECT
+      id
+    FROM
+      wanted
+  )
+ORDER BY
+  v.id DESC;

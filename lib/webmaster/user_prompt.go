@@ -120,10 +120,10 @@ func userPromptSections(site Site, room Room, triggers []Post) (string, []Prompt
 		}
 	}
 
-	if room.LastChange != nil {
+	if len(room.LastChanges) > 0 {
 		b.WriteString("\n")
 		b.section("last change")
-		b.WriteString(lastChangeText(room.LastChange))
+		b.WriteString(lastChangeText(room.LastChanges))
 	}
 
 	if pageMoves(site.HTML) {

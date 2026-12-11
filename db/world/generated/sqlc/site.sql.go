@@ -117,6 +117,123 @@ func (q *Queries) GetSiteVersion(ctx context.Context, id int64) (SiteVersion, er
 	return i, err
 }
 
+const listLastChangeVersions = `-- name: ListLastChangeVersions :many
+WITH
+  eligible AS (
+    SELECT
+      v.id
+    FROM
+      site_versions v
+      JOIN turns t ON t.id = v.turn_id
+    WHERE
+      v.id <= ?1
+      AND v.id > 1
+      AND t.kind = 'changeset'
+      AND v.created_at >= ?2
+      AND v.created_at <= ?3
+    ORDER BY
+      v.id DESC
+    LIMIT
+      ?4
+  ),
+  wanted AS (
+    SELECT
+      id
+    FROM
+      eligible
+    UNION
+    SELECT
+      (
+        SELECT
+          MAX(p.id)
+        FROM
+          site_versions p
+        WHERE
+          p.id < eligible.id
+      )
+    FROM
+      eligible
+  )
+SELECT
+  v.id, v.css, v.html, v.state_schema, v.journal_schema, v.turn_id, v.reason, v.created_at,
+  COALESCE(t.kind, '') AS turn_kind
+FROM
+  site_versions v
+  LEFT JOIN turns t ON t.id = v.turn_id
+WHERE
+  v.id IN (
+    SELECT
+      id
+    FROM
+      wanted
+  )
+ORDER BY
+  v.id DESC
+`
+
+type ListLastChangeVersionsParams struct {
+	BeforeID int64
+	After    string
+	Until    string
+	Limit    int64
+}
+
+type ListLastChangeVersionsRow struct {
+	ID            int64
+	Css           string
+	Html          string
+	StateSchema   string
+	JournalSchema string
+	TurnID        sql.NullInt64
+	Reason        string
+	CreatedAt     string
+	TurnKind      string
+}
+
+// The newest model changes in the window, plus the version each one replaced.
+// Joining the turn up front skips carry-forwards, so a run of admin versions
+// cannot push the changes the post is answering out of the result. Versions
+// written after the newest post are not answering it and are skipped. The
+// predecessor is the next lower id of any kind, which is the page the model
+// started from.
+func (q *Queries) ListLastChangeVersions(ctx context.Context, arg ListLastChangeVersionsParams) ([]ListLastChangeVersionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLastChangeVersions,
+		arg.BeforeID,
+		arg.After,
+		arg.Until,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLastChangeVersionsRow
+	for rows.Next() {
+		var i ListLastChangeVersionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Css,
+			&i.Html,
+			&i.StateSchema,
+			&i.JournalSchema,
+			&i.TurnID,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.TurnKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSiteVersions = `-- name: ListSiteVersions :many
 SELECT
   id, css, html, state_schema, journal_schema, turn_id, reason, created_at

@@ -226,7 +226,7 @@ func (h *Handlers) runChangesetHeld(
 	room.Play = h.versionPlay(ctx, current)
 	// A post that follows a turn's version is answering that change, so the
 	// prompt carries what the turn wrote.
-	room.LastChange = h.lastChangeForTurn(ctx, current, triggerPosts)
+	room.LastChanges = h.lastChangeForTurn(ctx, current, triggerPosts)
 
 	if !h.acquireModel(ctx) {
 		return webmaster.Result{}, ctx.Err()

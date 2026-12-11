@@ -304,7 +304,10 @@ one `alert` turn per message per stretch, labelled as visitor-reported, and
 never triggers a turn, or a script that throws again would loop forever. The
 beacon carries the page's version; an error from a page that is no longer
 current is dropped. Refusals the page did not cause (closed match, 409, 429,
-401) resolve `append` with null and never reach the beacon.
+401) resolve `append` with null and never reach the beacon. Each report
+carries the error message plus the top two stack frame names, so the admin
+card can show where the page broke; a cross-origin script error arrives
+with neither, and the browser's generic "Script error." is all there is.
 
 The lobby and back-office cards show the open count as an "N alerts open"
 chip. For an admin it links to the alerts card at the top of that world's

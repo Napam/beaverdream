@@ -23,7 +23,8 @@ const (
 	alertBurstWindow  = 10 * time.Minute
 	alertRepeatWindow = 2 * time.Minute
 	// maxAlertStatLen is how much of an alert message the play report keeps.
-	maxAlertStatLen = 80
+	// It leaves room for the stack frame names the beacon appends.
+	maxAlertStatLen = 160
 )
 
 // The reasons a journal append can be refused. They are written into the play

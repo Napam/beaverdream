@@ -95,14 +95,26 @@ var JournalRuntime = `<script>
     return 'failed'
   }
 
-  // No line number: it counts lines of the whole served document, which the
-  // model never sees, so it points nowhere in the html it edits.
+  // describe adds the top stack frame names to a message. No line numbers:
+  // they count lines of the whole served document, which the model never
+  // sees, so they point nowhere in the html it edits. Function names do.
+  function describe(message, err) {
+    var stack = err && err.stack ? String(err.stack) : ''
+    var frames = []
+    var lines = stack.split('\n')
+    for (var i = 0; i < lines.length && frames.length < 2; i++) {
+      var m = lines[i].match(/^\s*at\s+(?:new\s+)?([^\s(]+)/)
+      if (m) frames.push(m[1])
+    }
+    return frames.length ? message + ' @ ' + frames.join(', ') : message
+  }
+
   window.addEventListener('error', function (e) {
-    report(e.message || 'script error')
+    report(describe(e.message || 'script error', e.error))
   })
   window.addEventListener('unhandledrejection', function (e) {
     var r = e.reason
-    report('unhandled rejection: ' + (r && r.message ? r.message : r))
+    report(describe('unhandled rejection: ' + (r && r.message ? r.message : r), r))
   })
 
   function read(key) {
@@ -191,13 +203,13 @@ var JournalRuntime = `<script>
     try {
       state = this.reduce ? this.reduce(this.rows) : this.rows
     } catch (e) {
-      report('reduce(' + this.key + '): ' + (e && e.message ? e.message : e))
+      report(describe('reduce(' + this.key + '): ' + (e && e.message ? e.message : e), e))
       return
     }
     try {
       this.render(state, this)
     } catch (e) {
-      report('render(' + this.key + '): ' + (e && e.message ? e.message : e))
+      report(describe('render(' + this.key + '): ' + (e && e.message ? e.message : e), e))
     }
   }
 

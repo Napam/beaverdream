@@ -2,6 +2,7 @@ package webmaster
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
@@ -34,6 +35,7 @@ html.getAttribute = (name) => (name === 'data-version' ? '7' : null)
 
 const fetches = []
 const beacons = []
+const bodies = []
 const handlers = {}
 const stored = {}
 if (scenario === 'world') {
@@ -53,7 +55,13 @@ global.document = {
 global.window = global
 global.addEventListener = (name, fn) => { handlers[name] = fn }
 Object.defineProperty(global, 'navigator', {
-  value: { sendBeacon: (url) => { beacons.push(url); return true } },
+  value: {
+    sendBeacon: (url, blob) => {
+      beacons.push(url)
+      bodies.push(blob && blob.body ? JSON.parse(blob.body).message : '')
+      return true
+    }
+  },
   configurable: true
 })
 global.Blob = function (parts) { this.body = parts[0] }
@@ -98,6 +106,16 @@ const feed = window.bd.journal('moves')
   window.bd._rows([{ id: 2, key: 'moves', visitor: 'them', payload: {}, match: 1, rules: 1 }])
   await settle()
 
+  // A window error arrives with its stack; the beacon carries the message
+  // plus the top frame names.
+  if (handlers.error) {
+    handlers.error({
+      message: 'ReferenceError: nope is not defined',
+      error: { stack: 'ReferenceError: nope is not defined\n    at playBall (https://example.test/worlds/heroes/:10:5)\n    at tick (https://example.test/worlds/heroes/:20:5)\n    at main (https://example.test/worlds/heroes/:30:5)' }
+    })
+  }
+  await settle()
+
   const loaded = window.bd.load('spot', null)
   window.bd.save('new', { y: 2 })
   if (handlers.pagehide) handlers.pagehide()
@@ -106,16 +124,18 @@ const feed = window.bd.journal('moves')
     loaded: loaded,
     keys: Object.keys(stored).sort(),
     fetches: fetches,
-    beacons: beacons
+    beacons: beacons,
+    messages: bodies
   }))
 })()
 `
 
 type worldResult struct {
-	Loaded  map[string]float64 `json:"loaded"`
-	Keys    []string           `json:"keys"`
-	Fetches []string           `json:"fetches"`
-	Beacons []string           `json:"beacons"`
+	Loaded   map[string]float64 `json:"loaded"`
+	Keys     []string           `json:"keys"`
+	Fetches  []string           `json:"fetches"`
+	Beacons  []string           `json:"beacons"`
+	Messages []string           `json:"messages"`
 }
 
 func runWorld(t *testing.T, scenario string) worldResult {
@@ -140,7 +160,7 @@ func TestWorldRuntimePrefixesItsRoutes(t *testing.T) {
 			t.Errorf("fetches = %v, want %q", got.Fetches, want)
 		}
 	}
-	if len(got.Beacons) != 1 || got.Beacons[0] != "/worlds/heroes/errors" {
+	if len(got.Beacons) != 2 || got.Beacons[0] != "/worlds/heroes/errors" {
 		t.Errorf("beacons = %v, want the world's error route", got.Beacons)
 	}
 }
@@ -174,12 +194,40 @@ func TestRootRuntimeKeepsRootRoutes(t *testing.T) {
 			t.Errorf("fetches = %v, want %q", got.Fetches, want)
 		}
 	}
-	if len(got.Beacons) != 1 || got.Beacons[0] != "/errors" {
+	if len(got.Beacons) != 2 || got.Beacons[0] != "/errors" {
 		t.Errorf("beacons = %v, want the root error route", got.Beacons)
 	}
 	if got.Loaded["x"] != 9 {
 		t.Errorf("loaded = %v, want the root saved value", got.Loaded)
 	}
+}
+
+// A window error's beacon carries the message and the top stack frame
+// names, so the admin card can say where the page broke. Deeper frames are
+// left out.
+func TestWorldRuntimeReportsErrorFrames(t *testing.T) {
+	got := runWorld(t, "world")
+	report, ok := findMessage(got.Messages, "nope is not defined")
+	if !ok {
+		t.Fatalf("messages = %v, want the window error report", got.Messages)
+	}
+	for _, frame := range []string{"playBall", "tick"} {
+		if !strings.Contains(report, frame) {
+			t.Errorf("report %q does not name stack frame %q", report, frame)
+		}
+	}
+	if strings.Contains(report, "main") {
+		t.Errorf("report %q carries frames past the top two", report)
+	}
+}
+
+func findMessage(messages []string, part string) (string, bool) {
+	for _, message := range messages {
+		if strings.Contains(message, part) {
+			return message, true
+		}
+	}
+	return "", false
 }
 
 func contains(items []string, want string) bool {

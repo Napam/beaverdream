@@ -306,6 +306,14 @@ beacon carries the page's version; an error from a page that is no longer
 current is dropped. Refusals the page did not cause (closed match, 409, 429,
 401) resolve `append` with null and never reach the beacon.
 
+The lobby and back-office cards show the open count as an "N alerts open"
+chip. For an admin it links to the alerts card at the top of that world's
+admin overview: the reports against the current page grouped by message,
+with counts and first and last times, and a fix button per group that sends
+the message to the model as an admin instruction. Shipping a new page
+version clears the count; there is no dismiss, because the reports stay in
+the version stats the next prompt reads.
+
 ## Admin data page
 
 The admin data page (`/admin/worlds/{slug}/journal`, labelled "data") shows the
@@ -321,4 +329,5 @@ admin picked. The stream waits a second after each patch, because every append
 publishes and the stats scan every key.
 
 The site tab holds only versions and the reset; the overview shows the room
-summary and the latest notes.
+summary and the latest notes, with the open browser alerts card first when
+the current page has any.

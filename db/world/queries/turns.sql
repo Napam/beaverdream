@@ -207,6 +207,23 @@ ORDER BY
 LIMIT
   ?;
 
+-- name: ListAlertsSince :many
+-- The browser error reports at or after one moment, oldest first. The admin
+-- overview groups these to show what is open against the current page.
+SELECT
+  id,
+  body,
+  created_at
+FROM
+  turns
+WHERE
+  kind = 'alert'
+  AND created_at >= ?
+ORDER BY
+  id ASC
+LIMIT
+  ?;
+
 -- name: LatestNotes :one
 SELECT
   notes

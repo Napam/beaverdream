@@ -349,6 +349,58 @@ func (q *Queries) LatestPostID(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const listAlertsSince = `-- name: ListAlertsSince :many
+SELECT
+  id,
+  body,
+  created_at
+FROM
+  turns
+WHERE
+  kind = 'alert'
+  AND created_at >= ?
+ORDER BY
+  id ASC
+LIMIT
+  ?
+`
+
+type ListAlertsSinceParams struct {
+	CreatedAt string
+	Limit     int64
+}
+
+type ListAlertsSinceRow struct {
+	ID        int64
+	Body      string
+	CreatedAt string
+}
+
+// The browser error reports at or after one moment, oldest first. The admin
+// overview groups these to show what is open against the current page.
+func (q *Queries) ListAlertsSince(ctx context.Context, arg ListAlertsSinceParams) ([]ListAlertsSinceRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertsSince, arg.CreatedAt, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertsSinceRow
+	for rows.Next() {
+		var i ListAlertsSinceRow
+		if err := rows.Scan(&i.ID, &i.Body, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChangesets = `-- name: ListChangesets :many
 SELECT
   t.id, t.kind, t.author, t.body, t.said, t.changes, t.notes, t.status, t.error_text, t.messages, t.duration_ms, t.created_at,

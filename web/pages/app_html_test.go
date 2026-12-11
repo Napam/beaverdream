@@ -140,11 +140,42 @@ func TestLobbyGalleryShowsHealthInOrder(t *testing.T) {
 	if got := htmlAttr(alerts, "data-alerts"); got != "2" {
 		t.Errorf("alerts chip count = %q, want 2", got)
 	}
+	if alerts.Data != "span" {
+		t.Errorf(
+			"a member's alerts chip is a %s, want a plain span, not a link into admin",
+			alerts.Data,
+		)
+	}
 
 	for _, card := range cards {
 		if findHTML(card, hasPageSize) != nil {
 			t.Error("a member card carries the page-size bar")
 		}
+	}
+}
+
+// An admin's alerts chip links to the alerts card on that world's admin
+// overview, where the reports themselves are listed.
+func TestLobbyAlertsChipLinksForAdmins(t *testing.T) {
+	view := AppView{
+		Name:  "Ada",
+		CSRF:  "csrf-1",
+		Admin: true,
+		Worlds: []AppWorld{
+			{Slug: "buzzy", HealthKnown: true, LastStatus: "alert", Alerts: 2},
+		},
+	}
+	_, cards := renderLobby(t, view)
+	chip := findHTML(cards[0], byAttr("data-chip", "alerts"))
+	if chip == nil {
+		t.Fatal("the admin card has no alerts chip")
+	}
+	if chip.Data != "a" || htmlAttr(chip, "href") != "/admin/worlds/buzzy/#admin-alerts" {
+		t.Errorf(
+			"admin alerts chip = %s %q, want a link to the world's alerts card",
+			chip.Data,
+			htmlAttr(chip, "href"),
+		)
 	}
 }
 

@@ -225,6 +225,7 @@ func (h *Handlers) loadAdmin(
 			return view, fmt.Errorf("load current site: %w", err)
 		}
 		view.Metrics = pages.NewMetrics(turns)
+		view.Alerts = h.adminAlerts(ctx, site)
 		view.Budget = h.adminBudget(ctx, site)
 		view.Summary, view.SummaryThrough = h.adminSummary(ctx)
 		view.Notes = h.adminNotes(ctx)

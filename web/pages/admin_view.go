@@ -1019,6 +1019,24 @@ func plural(n int, word string) string {
 	return strconv.Itoa(n) + " " + word + "s"
 }
 
+func alertTotal(groups []AlertGroup) int {
+	total := 0
+	for _, group := range groups {
+		total += group.Count
+	}
+	return total
+}
+
+// FixInstruction is the admin instruction the alerts card sends for one
+// group: the message, how often it arrived, and the page it was reported
+// against.
+func (g AlertGroup) FixInstruction(version int64) string {
+	return "Visitors' browsers reported this error from the current page (v" +
+		strconv.FormatInt(version, 10) + "), " + plural(g.Count, "report") +
+		": " + g.Message +
+		". Find what throws and fix it. If the message is generic and names no line, work out which in-page code can throw outside a try block."
+}
+
 // stallNote explains a round that was thrown away and asked for again.
 func stallNote(stats webmaster.RoundStats) string {
 	t := stats.Trace

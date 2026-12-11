@@ -215,7 +215,7 @@ templ worldHealthCard(view AppView, world AppWorld) {
 			if world.HealthState() == "error" {
 				<span class="inline-flex shrink-0 rounded-sm bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
 			} else if world.Alerts > 0 {
-				<span class="inline-flex shrink-0 rounded-sm bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
+				<a href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/#admin-alerts") } title="Visitors' browsers reported errors in this page. Open to see them." class="inline-flex shrink-0 rounded-sm bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70">{ itoa(world.Alerts) + " alerts open" }</a>
 			} else if world.Status != "ready" {
 				<span class={ "inline-flex shrink-0 rounded-sm px-1.5 py-px text-[11px] font-medium " + worldStatusTone(world.Status) }>{ world.Status }</span>
 			}

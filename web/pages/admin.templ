@@ -41,6 +41,16 @@ type HolderView struct {
 	Amount  int64
 }
 
+// AlertGroup is one browser error message reported against the current page,
+// with how many times it arrived and when it first and last did. FirstAt and
+// LastAt are the stored stamps.
+type AlertGroup struct {
+	Message string
+	Count   int
+	FirstAt string
+	LastAt  string
+}
+
 // StateOpView is one key one op changed, for the picked visitor's op log.
 type StateOpView struct {
 	OpID   int64
@@ -259,13 +269,16 @@ type AdminView struct {
 	Worlds []WorldChoice
 	// States, Journal and Browse are the data page: the shared values, a
 	// card per journal key, and the rows of the picked key.
-	States         []StateView
-	Journal        []JournalKeyView
-	Holdings       []HoldingView
-	StateOps       []StateOpView
-	Browse         *JournalBrowse
-	Turns          []TurnRow
-	Turn           *TurnDetail
+	States   []StateView
+	Journal  []JournalKeyView
+	Holdings []HoldingView
+	StateOps []StateOpView
+	Browse   *JournalBrowse
+	Turns    []TurnRow
+	Turn     *TurnDetail
+	// Alerts is the browser errors open against the current page, grouped by
+	// message. Empty when the current page has reported none.
+	Alerts         []AlertGroup
 	Metrics        MetricsView
 	Budget         BudgetView
 	Versions       []sqlc.SiteVersion
@@ -439,10 +452,51 @@ templ worldSwitcher(view AdminView) {
 // history and its own notes.
 templ overviewPage(view AdminView) {
 	<div class="flex flex-col gap-6">
+		if len(view.Alerts) > 0 {
+			@AdminAlerts(view.Alerts, view.Site.ID, view.CSRF, view.Panel)
+		}
 		@AdminMetrics(view.Metrics, view.Panel)
 		@AdminBudget(view.Budget)
 		@AdminMemory(view.Summary, view.SummaryThrough, view.Notes)
 	</div>
+}
+
+// AdminAlerts is the browser errors open against the current page: what the
+// page reported, how often, and a button that sends one to the model. The
+// stream does not patch it; a reload after a visit shows the new reports.
+templ AdminAlerts(groups []AlertGroup, version int64, csrf string, panel Panel) {
+	<section id="admin-alerts" class={ adminCard + " flex flex-col gap-3 border-amber-500/40 dark:border-amber-500/30" }>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class={ adminLabel }>browser alerts</p>
+			<p class={ adminMuted }>{ plural(alertTotal(groups), "report") } on v{ i64(version) }, the page visitors have now</p>
+		</div>
+		<p class={ adminMuted }>
+			A visitor's browser hit an error in this page's code and reported it here. It does not fix itself: post in the world or use a fix button below, and the webmaster sees the open alerts on that turn. Shipping a new page clears the count on the lobby cards.
+		</p>
+		for _, group := range groups {
+			<div class="flex flex-wrap items-start justify-between gap-3 border-t border-gray-200 pt-3 dark:border-neutral-800">
+				<div class="min-w-0 flex-1">
+					<p class="font-mono text-sm break-words text-gray-900 dark:text-neutral-100">{ group.Message }</p>
+					<p class={ adminMuted + " mt-1" }>
+						{ plural(group.Count, "report") } · first @localStamp(group.FirstAt, "datetime", clock(group.FirstAt)+" UTC")
+						if group.LastAt != group.FirstAt {
+							{ " · last " }@localStamp(group.LastAt, "datetime", clock(group.LastAt)+" UTC")
+						}
+					</p>
+				</div>
+				<form
+					method="post"
+					action={ templ.SafeURL(panel.Action("/changeset")) }
+					data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form'})" }
+					data-indicator:_fixing
+				>
+					@csrfInput(csrf)
+					<input type="hidden" name="instruction" value={ group.FixInstruction(version) }/>
+					<button type="submit" data-attr:disabled="$_fixing" class={ adminButton } title="send this error to the model as an admin instruction">ask Naps to fix this</button>
+				</form>
+			</div>
+		}
+	</section>
 }
 
 // changesetsPage is where an admin talks to Naps, then the list of recent

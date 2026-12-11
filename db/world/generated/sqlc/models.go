@@ -71,18 +71,22 @@ type StateOp struct {
 }
 
 type Turn struct {
-	ID         int64
-	Kind       string
-	Author     string
-	Body       string
-	Said       string
-	Changes    string
-	Notes      string
-	Status     string
-	ErrorText  string
-	Messages   string
-	DurationMs int64
-	CreatedAt  string
+	ID                int64
+	Kind              string
+	Author            string
+	Body              string
+	Said              string
+	Changes           string
+	Notes             string
+	Status            string
+	ErrorText         string
+	Messages          string
+	DurationMs        int64
+	CreatedAt         string
+	IdentityID        string
+	ReportedVersionID sql.NullInt64
+	ReportedVersionAt string
+	Origin            string
 }
 
 type TurnTrigger struct {

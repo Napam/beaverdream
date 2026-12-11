@@ -268,6 +268,43 @@ func (h *Handlers) SubscribersForTest() int { return h.hub.subscriberCount() }
 
 func (h *Handlers) RemoveInstructionForTest(text, author string) { h.removeWaiting(text, author) }
 
+// ForgetAlertForTest clears the beacon's repeat window for one message, so a
+// test can report the same error twice.
+func (h *Handlers) ForgetAlertForTest(message string) {
+	h.liveMu.Lock()
+	for key := range h.alertSeen {
+		if key.message == message {
+			delete(h.alertSeen, key)
+		}
+	}
+	h.liveMu.Unlock()
+}
+
+// ReopenForTest builds a second runtime over the same world database, the way
+// a request after an idle unload does. The caller closes the first runtime.
+func (h *Handlers) ReopenForTest() *Handlers {
+	return New(Deps{
+		Logger:   h.logger,
+		Registry: h.reg,
+		World:    h.worldInfo(),
+		DB:       h.db,
+		Queries:  h.queries,
+		Runner:   h.runner,
+		Config:   h.cfg,
+		Budget:   h.budget,
+		ModelSem: h.modelSem,
+	})
+}
+
+// SetAlertBeforeInsertHookForTest pauses a beacon after it chooses the page
+// for its report and before it stores it, so a test can start a reset. Nil
+// clears the hook.
+func SetAlertBeforeInsertHookForTest(hook func()) { alertBeforeInsert = hook }
+
+// DailyRepairCapForTest is how many automatic repairs one world may start a
+// day.
+func DailyRepairCapForTest() int { return autoRepairDailyCap }
+
 // DrainPendingForTest takes the queued posts the way the worker does just
 // before it starts their turn, and leaves the turn unstarted.
 func (h *Handlers) DrainPendingForTest() { h.drainPending() }

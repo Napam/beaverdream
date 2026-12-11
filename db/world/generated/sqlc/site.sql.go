@@ -92,6 +92,33 @@ func (q *Queries) CurrentVersionID(ctx context.Context) (interface{}, error) {
 	return max, err
 }
 
+const currentVersionStamp = `-- name: CurrentVersionStamp :one
+SELECT
+  id,
+  created_at
+FROM
+  site_versions
+ORDER BY
+  id DESC
+LIMIT
+  1
+`
+
+type CurrentVersionStampRow struct {
+	ID        int64
+	CreatedAt string
+}
+
+// The current version's id and when it was written, without its page bodies.
+// The error beacon uses the stamp to tell one page from a later page that
+// reused the id.
+func (q *Queries) CurrentVersionStamp(ctx context.Context) (CurrentVersionStampRow, error) {
+	row := q.db.QueryRowContext(ctx, currentVersionStamp)
+	var i CurrentVersionStampRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
 const getSiteVersion = `-- name: GetSiteVersion :one
 SELECT
   id, css, html, state_schema, journal_schema, turn_id, reason, created_at

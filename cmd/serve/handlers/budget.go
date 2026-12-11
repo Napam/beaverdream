@@ -53,7 +53,7 @@ func (h *Handlers) recordUsage(
 	res webmaster.Result,
 ) {
 	world := h.worldInfo()
-	if h.reg == nil || origin == "admin" || world.ID == "" {
+	if h.reg == nil || origin == "admin" || origin == autoRepairOrigin || world.ID == "" {
 		return
 	}
 	ids := postAuthorIDs(triggers)

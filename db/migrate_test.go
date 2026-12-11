@@ -358,3 +358,130 @@ func TestHoldingSettledMigrationStartsExistingBalancesNow(t *testing.T) {
 		t.Errorf("holding after the downgrade = %d, %v", amount, err)
 	}
 }
+
+// A world that ran before alerts carried a source keeps its room. The upgrade
+// gives every old turn an empty identity and no version: those reports predate
+// the binding and cannot corroborate a repair. The downgrade drops only the
+// new columns.
+func TestTurnAlertSourceMigrationKeepsOldReportsDiagnostic(t *testing.T) {
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "world.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, beaverdream.WorldMigrationsFS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 4); err != nil {
+		t.Fatalf("migrate to version 4: %v", err)
+	}
+	var versionID int64
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO site_versions (html, reason) VALUES ('<p>old</p>', 'before the source')
+		 RETURNING id`,
+	).Scan(&versionID); err != nil {
+		t.Fatalf("insert version: %v", err)
+	}
+	var alertID int64
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO turns (kind, author, body) VALUES ('alert', 'browser', 'old error')
+		 RETURNING id`,
+	).Scan(&alertID); err != nil {
+		t.Fatalf("insert alert: %v", err)
+	}
+	// The old marker for a repair was the generated instruction plus the
+	// author name. A normal changeset by a person with the same display name
+	// has neither, so only the repair is backfilled.
+	var repairID, normalID int64
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO turns (kind, author, body)
+		 VALUES ('changeset', 'browser alert',
+		   'Visitors'' browsers reported this error from the current page (v2), 2 reports: boom. Find what throws and fix it.')
+		 RETURNING id`,
+	).Scan(&repairID); err != nil {
+		t.Fatalf("insert old repair: %v", err)
+	}
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO turns (kind, author, body)
+		 VALUES ('changeset', 'browser alert', '') RETURNING id`,
+	).Scan(&normalID); err != nil {
+		t.Fatalf("insert normal turn: %v", err)
+	}
+
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	var identity, reportedAt string
+	var reported sql.NullInt64
+	if err := conn.QueryRowContext(ctx,
+		`SELECT identity_id, reported_version_id, reported_version_at
+		 FROM turns WHERE id = ?`, alertID,
+	).Scan(&identity, &reported, &reportedAt); err != nil {
+		t.Fatalf("read old alert: %v", err)
+	}
+	if identity != "" || reported.Valid || reportedAt != "" {
+		t.Errorf("old alert = %q, %+v %q, want an empty source", identity, reported, reportedAt)
+	}
+	for id, want := range map[int64]string{repairID: "alert", normalID: ""} {
+		var origin string
+		if err := conn.QueryRowContext(ctx,
+			`SELECT origin FROM turns WHERE id = ?`, id,
+		).Scan(&origin); err != nil {
+			t.Fatalf("read origin: %v", err)
+		}
+		if origin != want {
+			t.Errorf("turn %d origin = %q, want %q", id, origin, want)
+		}
+	}
+
+	var bound int64
+	if err := conn.QueryRowContext(ctx,
+		`INSERT INTO turns
+		   (kind, author, body, identity_id, reported_version_id, reported_version_at)
+		 VALUES ('alert', 'browser', 'new error', 'dave', ?, '2026-12-11T10:00:00.000Z')
+		 RETURNING id`, versionID,
+	).Scan(&bound); err != nil {
+		t.Fatalf("insert bound alert: %v", err)
+	}
+	var gotVersion sql.NullInt64
+	var gotIdentity, gotAt string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT identity_id, reported_version_id, reported_version_at
+		 FROM turns WHERE id = ?`, bound,
+	).Scan(&gotIdentity, &gotVersion, &gotAt); err != nil {
+		t.Fatalf("read bound alert: %v", err)
+	}
+	if gotIdentity != "dave" || gotVersion.Int64 != versionID || !gotVersion.Valid ||
+		gotAt != "2026-12-11T10:00:00.000Z" {
+		t.Errorf(
+			"bound alert = %q, %+v %q, want dave on version %d",
+			gotIdentity,
+			gotVersion,
+			gotAt,
+			versionID,
+		)
+	}
+
+	if _, err := provider.DownTo(ctx, 4); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	for _, query := range []string{
+		`SELECT identity_id FROM turns`,
+		`SELECT origin FROM turns`,
+		`SELECT reported_version_at FROM turns`,
+	} {
+		if _, err := conn.ExecContext(ctx, query); err == nil {
+			t.Errorf("%s survived the downgrade", query)
+		}
+	}
+	var body string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT body FROM turns WHERE id = ?`, alertID,
+	).Scan(&body); err != nil || body != "old error" {
+		t.Errorf("old alert after the downgrade = %q, %v", body, err)
+	}
+}

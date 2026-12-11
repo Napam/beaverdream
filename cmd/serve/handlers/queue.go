@@ -92,6 +92,12 @@ func (h *Handlers) announceQueued(posts []sqlc.Post, pending int) {
 		)
 	}
 
+	h.wakeWorker()
+}
+
+// wakeWorker asks the worker to drain its queue. The channel holds one signal,
+// so a burst of callers costs one wake.
+func (h *Handlers) wakeWorker() {
 	select {
 	case h.wake <- struct{}{}:
 	default:
@@ -157,9 +163,13 @@ func (h *Handlers) runPending() {
 	// A batch that turns out empty never starts a run, so the spinner hears
 	// about the drained queue here. A batch that runs is published by
 	// beginRun, and stays counted as queued until then, so nothing reads idle
-	// in between.
+	// in between. An empty batch is also when a queued alert repair gets its
+	// turn.
 	batch = h.liveOnly(context.Background(), batch)
 	if len(batch) == 0 {
+		if h.runQueuedRepair() {
+			return
+		}
 		h.clearDraining()
 		return
 	}
@@ -241,6 +251,7 @@ func (h *Handlers) stopWork(cause error) {
 	h.liveMu.Lock()
 	h.stopped++
 	h.pending = nil
+	h.pendingRepair = nil
 	h.draining = 0
 	cancel := h.cancelRun
 	h.cancelRun = nil
@@ -283,18 +294,16 @@ func (h *Handlers) resumeWork() {
 	if h.stopped > 0 {
 		h.stopped--
 	}
-	queued := h.stopped == 0 && len(h.pending) > 0
+	queued := h.stopped == 0 && (len(h.pending) > 0 || h.pendingRepair != nil)
 	h.liveMu.Unlock()
 	if queued {
-		select {
-		case h.wake <- struct{}{}:
-		default:
-		}
+		h.wakeWorker()
 	}
 }
 
-// hasWork reports a queued post, an admin instruction waiting for the lock,
-// or a turn in flight. A world with any of them is not idle.
+// hasWork reports a queued post, a queued alert repair, an admin instruction
+// waiting for the lock, or a turn in flight. A world with any of them is not
+// idle.
 func (h *Handlers) hasWork() bool {
 	h.liveMu.Lock()
 	defer h.liveMu.Unlock()
@@ -303,7 +312,8 @@ func (h *Handlers) hasWork() bool {
 
 // busyLocked is hasWork for a caller that holds h.liveMu.
 func (h *Handlers) busyLocked() bool {
-	return h.running != nil || len(h.pending) > 0 || h.draining > 0 || len(h.waiting) > 0
+	return h.running != nil || len(h.pending) > 0 || h.pendingRepair != nil ||
+		h.draining > 0 || len(h.waiting) > 0
 }
 
 // queuedWork copies the posts waiting for the next turn and the admin

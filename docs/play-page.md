@@ -328,11 +328,28 @@ row from an older match it has not read, which covers a stream that was down.
 ## Error beacon
 
 A browser error is a turn, not a console line. `/worlds/{slug}/errors` records
-one `alert` turn per message per stretch, labelled as visitor-reported, and
-never triggers a turn, or a script that throws again would loop forever. The
-beacon carries the page's version; an error from a page that is no longer
-current is dropped. Refusals the page did not cause (closed match, 409, 429,
-401) resolve `append` with null and never reach the beacon. Each report
+one `alert` turn per message per visitor per stretch, labelled as
+visitor-reported, and caps the burst. The beacon carries the page's version,
+and the report also stores that page's creation stamp: an error from a page
+that is no longer current is dropped, and a reset that reuses the id cannot
+fold an old report into the new page. Two different visitors
+reporting the same message on the current page start one repair turn on
+their own, with the instruction the admin fix button sends. The turn is
+authored `browser alert` and costs no player budget; its stored origin, not the
+author name a person can choose, marks it as a repair. One visitor repeating the
+same error is one source, and a report with no version stays diagnostic. The
+database holds the once-per-page rule: a page that already had a repair gets no
+second one, and a page a repair wrote gets none at all, so a broken fix goes to
+the admin card instead of another model turn. A world also gets at most three
+automatic repairs per UTC day, which bounds the server's unmetered spend no
+matter how many accounts report. The trust model is invite-gated reporters,
+two distinct visitors on the same page, one repair per page, and three per
+world per UTC day. A reset clears that history, and
+an idle unload or restart does not forget it. The repair queues behind the
+worker, admin work goes first, and the repair is dropped when the page it named
+was replaced before its turn started. Refusals the page did not cause (closed
+match, 409, 429, 401) resolve
+`append` with null and never reach the beacon. Each report
 carries the error message plus the top two stack frame names, so the admin
 card can show where the page broke; a cross-origin script error arrives
 with neither, and the browser's generic "Script error." is all there is.

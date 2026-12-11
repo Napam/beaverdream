@@ -30,6 +30,11 @@ func (h *Handlers) ResetWorld(w http.ResponseWriter, r *http.Request) {
 	// rendered after both locks are released, so a slow admin client does not
 	// block posts or state writes.
 	message, ok := func() (string, bool) {
+		// A beacon reads the page and stores its report under the read side,
+		// so a reset cannot land between them. The critical section is a few
+		// short writes, and an admin reset can wait for it.
+		h.resetMu.Lock()
+		defer h.resetMu.Unlock()
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.stateMu.Lock()

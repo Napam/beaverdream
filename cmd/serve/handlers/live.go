@@ -562,6 +562,7 @@ func (h *Handlers) resetLive(version int64) {
 	h.running = nil
 	h.lastError = ""
 	h.liveMu.Unlock()
+	h.resetGen.Add(1)
 	h.hub.publish(topicAll)
 }
 

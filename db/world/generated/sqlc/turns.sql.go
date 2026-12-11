@@ -27,6 +27,36 @@ func (q *Queries) AddTurnTrigger(ctx context.Context, arg AddTurnTriggerParams) 
 	return err
 }
 
+const countAlertSenders = `-- name: CountAlertSenders :one
+SELECT
+  COUNT(DISTINCT identity_id)
+FROM
+  turns
+WHERE
+  kind = 'alert'
+  AND reported_version_id = ?
+  AND reported_version_at = ?
+  AND body = ?
+  AND identity_id != ''
+`
+
+type CountAlertSendersParams struct {
+	ReportedVersionID sql.NullInt64
+	ReportedVersionAt string
+	Body              string
+}
+
+// How many distinct visitors reported one message against one version. The
+// version stamp keeps a report bound to a replaced page out of the count after
+// a reset reuses the id. The repair needs two: one visitor's repeated reports
+// are one source.
+func (q *Queries) CountAlertSenders(ctx context.Context, arg CountAlertSendersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAlertSenders, arg.ReportedVersionID, arg.ReportedVersionAt, arg.Body)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countChangedSinceHeal = `-- name: CountChangedSinceHeal :one
 SELECT
   count(*)
@@ -70,6 +100,82 @@ func (q *Queries) CountChangesetsSince(ctx context.Context, createdAt string) (i
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countRepairsSince = `-- name: CountRepairsSince :one
+SELECT
+  COUNT(*)
+FROM
+  turns
+WHERE
+  kind = 'changeset'
+  AND origin = 'alert'
+  AND created_at >= ?
+`
+
+// How many automatic repairs started at or after one moment. The origin marks
+// a repair, never the author name.
+func (q *Queries) CountRepairsSince(ctx context.Context, createdAt string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRepairsSince, createdAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const createAlert = `-- name: CreateAlert :one
+INSERT INTO
+  turns (
+    kind,
+    author,
+    body,
+    identity_id,
+    reported_version_id,
+    reported_version_at
+  )
+VALUES
+  ('alert', 'browser', ?, ?, ?, ?)
+RETURNING
+  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at, identity_id, reported_version_id, reported_version_at, origin
+`
+
+type CreateAlertParams struct {
+	Body              string
+	IdentityID        string
+	ReportedVersionID sql.NullInt64
+	ReportedVersionAt string
+}
+
+// One browser error report, bound to the visitor who sent it, the version
+// their page declared, and the stamp that version had when the beacon was
+// accepted. A report with no version leaves the binding NULL and empty and can
+// never count as corroboration.
+func (q *Queries) CreateAlert(ctx context.Context, arg CreateAlertParams) (Turn, error) {
+	row := q.db.QueryRowContext(ctx, createAlert,
+		arg.Body,
+		arg.IdentityID,
+		arg.ReportedVersionID,
+		arg.ReportedVersionAt,
+	)
+	var i Turn
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Author,
+		&i.Body,
+		&i.Said,
+		&i.Changes,
+		&i.Notes,
+		&i.Status,
+		&i.ErrorText,
+		&i.Messages,
+		&i.DurationMs,
+		&i.CreatedAt,
+		&i.IdentityID,
+		&i.ReportedVersionID,
+		&i.ReportedVersionAt,
+		&i.Origin,
+	)
+	return i, err
 }
 
 const createPost = `-- name: CreatePost :one
@@ -135,7 +241,7 @@ INSERT INTO
 VALUES
   (?, ?, ?)
 RETURNING
-  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at
+  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at, identity_id, reported_version_id, reported_version_at, origin
 `
 
 type CreateTurnParams struct {
@@ -160,6 +266,10 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		&i.Messages,
 		&i.DurationMs,
 		&i.CreatedAt,
+		&i.IdentityID,
+		&i.ReportedVersionID,
+		&i.ReportedVersionAt,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -245,7 +355,7 @@ func (q *Queries) FinishTurn(ctx context.Context, arg FinishTurnParams) error {
 
 const getChangeset = `-- name: GetChangeset :one
 SELECT
-  t.id, t.kind, t.author, t.body, t.said, t.changes, t.notes, t.status, t.error_text, t.messages, t.duration_ms, t.created_at,
+  t.id, t.kind, t.author, t.body, t.said, t.changes, t.notes, t.status, t.error_text, t.messages, t.duration_ms, t.created_at, t.identity_id, t.reported_version_id, t.reported_version_at, t.origin,
   v.id AS version_id
 FROM
   turns t
@@ -256,19 +366,23 @@ WHERE
 `
 
 type GetChangesetRow struct {
-	ID         int64
-	Kind       string
-	Author     string
-	Body       string
-	Said       string
-	Changes    string
-	Notes      string
-	Status     string
-	ErrorText  string
-	Messages   string
-	DurationMs int64
-	CreatedAt  string
-	VersionID  sql.NullInt64
+	ID                int64
+	Kind              string
+	Author            string
+	Body              string
+	Said              string
+	Changes           string
+	Notes             string
+	Status            string
+	ErrorText         string
+	Messages          string
+	DurationMs        int64
+	CreatedAt         string
+	IdentityID        string
+	ReportedVersionID sql.NullInt64
+	ReportedVersionAt string
+	Origin            string
+	VersionID         sql.NullInt64
 }
 
 func (q *Queries) GetChangeset(ctx context.Context, id int64) (GetChangesetRow, error) {
@@ -287,6 +401,10 @@ func (q *Queries) GetChangeset(ctx context.Context, id int64) (GetChangesetRow, 
 		&i.Messages,
 		&i.DurationMs,
 		&i.CreatedAt,
+		&i.IdentityID,
+		&i.ReportedVersionID,
+		&i.ReportedVersionAt,
+		&i.Origin,
 		&i.VersionID,
 	)
 	return i, err
@@ -310,6 +428,44 @@ func (q *Queries) GetPost(ctx context.Context, id int64) (Post, error) {
 		&i.Body,
 		&i.CreatedAt,
 		&i.Kind,
+	)
+	return i, err
+}
+
+const latestAlert = `-- name: LatestAlert :one
+SELECT
+  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at, identity_id, reported_version_id, reported_version_at, origin
+FROM
+  turns
+WHERE
+  kind = 'alert'
+ORDER BY
+  id DESC
+LIMIT
+  1
+`
+
+// The newest browser error report, for a test and the admin card.
+func (q *Queries) LatestAlert(ctx context.Context) (Turn, error) {
+	row := q.db.QueryRowContext(ctx, latestAlert)
+	var i Turn
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Author,
+		&i.Body,
+		&i.Said,
+		&i.Changes,
+		&i.Notes,
+		&i.Status,
+		&i.ErrorText,
+		&i.Messages,
+		&i.DurationMs,
+		&i.CreatedAt,
+		&i.IdentityID,
+		&i.ReportedVersionID,
+		&i.ReportedVersionAt,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -403,7 +559,7 @@ func (q *Queries) ListAlertsSince(ctx context.Context, arg ListAlertsSinceParams
 
 const listChangesets = `-- name: ListChangesets :many
 SELECT
-  t.id, t.kind, t.author, t.body, t.said, t.changes, t.notes, t.status, t.error_text, t.messages, t.duration_ms, t.created_at,
+  t.id, t.kind, t.author, t.body, t.said, t.changes, t.notes, t.status, t.error_text, t.messages, t.duration_ms, t.created_at, t.identity_id, t.reported_version_id, t.reported_version_at, t.origin,
   v.id AS version_id
 FROM
   turns t
@@ -417,19 +573,23 @@ LIMIT
 `
 
 type ListChangesetsRow struct {
-	ID         int64
-	Kind       string
-	Author     string
-	Body       string
-	Said       string
-	Changes    string
-	Notes      string
-	Status     string
-	ErrorText  string
-	Messages   string
-	DurationMs int64
-	CreatedAt  string
-	VersionID  sql.NullInt64
+	ID                int64
+	Kind              string
+	Author            string
+	Body              string
+	Said              string
+	Changes           string
+	Notes             string
+	Status            string
+	ErrorText         string
+	Messages          string
+	DurationMs        int64
+	CreatedAt         string
+	IdentityID        string
+	ReportedVersionID sql.NullInt64
+	ReportedVersionAt string
+	Origin            string
+	VersionID         sql.NullInt64
 }
 
 func (q *Queries) ListChangesets(ctx context.Context, limit int64) ([]ListChangesetsRow, error) {
@@ -454,6 +614,10 @@ func (q *Queries) ListChangesets(ctx context.Context, limit int64) ([]ListChange
 			&i.Messages,
 			&i.DurationMs,
 			&i.CreatedAt,
+			&i.IdentityID,
+			&i.ReportedVersionID,
+			&i.ReportedVersionAt,
+			&i.Origin,
 			&i.VersionID,
 		); err != nil {
 			return nil, err
@@ -833,7 +997,7 @@ func (q *Queries) SaveRunningMessages(ctx context.Context, arg SaveRunningMessag
 
 const startTurn = `-- name: StartTurn :one
 INSERT INTO
-  turns (kind, author, body, status, notes)
+  turns (kind, author, body, status, notes, origin)
 VALUES
   (
     ?,
@@ -855,20 +1019,27 @@ VALUES
           1
       ),
       ''
-    )
+    ),
+    ?
   )
 RETURNING
-  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at
+  id, kind, author, body, said, changes, notes, status, error_text, messages, duration_ms, created_at, identity_id, reported_version_id, reported_version_at, origin
 `
 
 type StartTurnParams struct {
 	Kind   string
 	Author string
 	Body   string
+	Origin string
 }
 
 func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (Turn, error) {
-	row := q.db.QueryRowContext(ctx, startTurn, arg.Kind, arg.Author, arg.Body)
+	row := q.db.QueryRowContext(ctx, startTurn,
+		arg.Kind,
+		arg.Author,
+		arg.Body,
+		arg.Origin,
+	)
 	var i Turn
 	err := row.Scan(
 		&i.ID,
@@ -883,6 +1054,10 @@ func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (Turn, err
 		&i.Messages,
 		&i.DurationMs,
 		&i.CreatedAt,
+		&i.IdentityID,
+		&i.ReportedVersionID,
+		&i.ReportedVersionAt,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -903,4 +1078,22 @@ func (q *Queries) TurnForPost(ctx context.Context, postID int64) (int64, error) 
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const versionTurnOrigin = `-- name: VersionTurnOrigin :one
+SELECT
+  COALESCE(t.origin, '')
+FROM
+  site_versions v
+  LEFT JOIN turns t ON t.id = v.turn_id
+WHERE
+  v.id = ?
+`
+
+// What started the turn that wrote one version, or empty for the seed.
+func (q *Queries) VersionTurnOrigin(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRowContext(ctx, versionTurnOrigin, id)
+	var origin string
+	err := row.Scan(&origin)
+	return origin, err
 }

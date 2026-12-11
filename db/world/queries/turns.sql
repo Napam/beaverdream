@@ -106,7 +106,7 @@ RETURNING
 
 -- name: StartTurn :one
 INSERT INTO
-  turns (kind, author, body, status, notes)
+  turns (kind, author, body, status, notes, origin)
 VALUES
   (
     ?,
@@ -128,7 +128,8 @@ VALUES
           1
       ),
       ''
-    )
+    ),
+    ?
   )
 RETURNING
   *;
@@ -206,6 +207,76 @@ ORDER BY
   t.id DESC
 LIMIT
   ?;
+
+-- name: CreateAlert :one
+-- One browser error report, bound to the visitor who sent it, the version
+-- their page declared, and the stamp that version had when the beacon was
+-- accepted. A report with no version leaves the binding NULL and empty and can
+-- never count as corroboration.
+INSERT INTO
+  turns (
+    kind,
+    author,
+    body,
+    identity_id,
+    reported_version_id,
+    reported_version_at
+  )
+VALUES
+  ('alert', 'browser', ?, ?, ?, ?)
+RETURNING
+  *;
+
+-- name: LatestAlert :one
+-- The newest browser error report, for a test and the admin card.
+SELECT
+  *
+FROM
+  turns
+WHERE
+  kind = 'alert'
+ORDER BY
+  id DESC
+LIMIT
+  1;
+
+-- name: CountAlertSenders :one
+-- How many distinct visitors reported one message against one version. The
+-- version stamp keeps a report bound to a replaced page out of the count after
+-- a reset reuses the id. The repair needs two: one visitor's repeated reports
+-- are one source.
+SELECT
+  COUNT(DISTINCT identity_id)
+FROM
+  turns
+WHERE
+  kind = 'alert'
+  AND reported_version_id = ?
+  AND reported_version_at = ?
+  AND body = ?
+  AND identity_id != '';
+
+-- name: CountRepairsSince :one
+-- How many automatic repairs started at or after one moment. The origin marks
+-- a repair, never the author name.
+SELECT
+  COUNT(*)
+FROM
+  turns
+WHERE
+  kind = 'changeset'
+  AND origin = 'alert'
+  AND created_at >= ?;
+
+-- name: VersionTurnOrigin :one
+-- What started the turn that wrote one version, or empty for the seed.
+SELECT
+  COALESCE(t.origin, '')
+FROM
+  site_versions v
+  LEFT JOIN turns t ON t.id = v.turn_id
+WHERE
+  v.id = ?;
 
 -- name: ListAlertsSince :many
 -- The browser error reports at or after one moment, oldest first. The admin

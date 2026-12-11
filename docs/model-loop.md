@@ -28,6 +28,16 @@ budget); see [architecture.md](architecture.md) for the file map.
   record an event turn in the same transaction as the version they carry. The
   webmaster's notes survive heal and failed turns; reset deletes them with the
   room.
+- Repeated browser alerts on the current version start one repair turn on
+  their own: the admin fix instruction, authored `browser alert`, exempt from
+  the player budget. The turn's stored origin, not the author name, marks it as
+  a repair. Two different visitors must report the same message, and the
+  database holds the once-per-page rule: a page a repair wrote is not repaired
+  again, and a world gets at most three automatic repairs per UTC day. The
+  repair runs on the world's worker and waits while any admin instruction is
+  queued, so shutdown cancels it and waits for its failure record before the
+  database closes; reset drops a queued repair and clears the rule with the
+  rest of the history.
 - Stop turn cancels the running turn with the cause `errAdminStop`. It names
   the turn id, so a late click cannot stop the next turn, and it never takes
   `h.mu`. The turn is stored as an error labeled "stopped by admin".

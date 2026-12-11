@@ -56,9 +56,13 @@ func (h *Handlers) endRun(err error) {
 	if err != nil {
 		h.lastError = err.Error()
 	}
+	repair := h.pendingRepair != nil
 	h.liveMu.Unlock()
 	// The run's turn and any summary have landed by now, version or not.
 	h.hub.publish(topicBusy | topicTurns)
+	if repair {
+		h.wakeWorker()
+	}
 }
 
 // startRun remembers how to cancel the model call. It returns false when a

@@ -4,6 +4,20 @@ SELECT
 FROM
   site_versions;
 
+-- name: CurrentVersionStamp :one
+-- The current version's id and when it was written, without its page bodies.
+-- The error beacon uses the stamp to tell one page from a later page that
+-- reused the id.
+SELECT
+  id,
+  created_at
+FROM
+  site_versions
+ORDER BY
+  id DESC
+LIMIT
+  1;
+
 -- name: CurrentSite :one
 SELECT
   *

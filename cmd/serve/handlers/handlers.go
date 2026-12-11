@@ -136,8 +136,20 @@ type Handlers struct {
 	// stateCooldown is the gap between one browser's writes to one key.
 	stateCooldown time.Duration
 	journalBucket map[string]*journalBucket
-	// alertSeen collapses repeated browser errors into one event each.
-	alertSeen map[string]time.Time
+	// alertSeen collapses repeated browser errors from one visitor into one
+	// event each.
+	alertSeen map[alertKey]time.Time
+	// pendingRepair is the automatic repair the worker will run when the page
+	// it was reported against is still current. The database holds the
+	// once-per-page rule; this is only the handoff to the worker.
+	pendingRepair *alertRepair
+	// resetGen counts world resets. A repair queued before a reset carries the
+	// generation it saw, so an id the reset reused cannot revive it.
+	resetGen atomic.Int64
+	// resetMu separates a reset from the beacon's page read and report
+	// insert. Reset takes the write side; a beacon takes a read lock, so the
+	// page it binds cannot be reset under it.
+	resetMu sync.RWMutex
 	// draftQueued is true while a draft publish waits out draftEvery.
 	draftQueued bool
 	// cancelRun stops the model call in flight; stopped counts the resets
@@ -187,7 +199,7 @@ func New(d Deps) *Handlers {
 		stateCooldown: stateCooldown,
 		now:           time.Now,
 		journalBucket: make(map[string]*journalBucket),
-		alertSeen:     make(map[string]time.Time),
+		alertSeen:     make(map[alertKey]time.Time),
 		wake:          make(chan struct{}, 1),
 		stop:          make(chan struct{}),
 
@@ -225,11 +237,12 @@ func New(d Deps) *Handlers {
 	return h
 }
 
-// Close stops the background workers and waits for them to finish. Tests call
-// it; the server can too.
+// Close stops the background workers, cancels a turn in flight, and waits for
+// them to finish. Tests call it; the server can too.
 func (h *Handlers) Close() {
 	h.closeOnce.Do(func() {
 		close(h.stop)
+		h.stopWork(errWorldClosed)
 		h.workerWG.Wait()
 	})
 }

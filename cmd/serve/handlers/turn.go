@@ -76,8 +76,11 @@ func (h *Handlers) runChangesetLocked(
 	defer h.clearRun()
 
 	runAuthors := postAuthors(triggers)
-	if origin == "admin" {
+	switch origin {
+	case "admin":
 		runAuthors = []string{adminAuthor(ctx)}
+	case autoRepairOrigin:
+		runAuthors = []string{autoRepairAuthor}
 	}
 	h.beginRun(origin, runAuthors)
 	res, err := h.runChangesetHeld(ctx, origin, instruction, triggers)
@@ -106,7 +109,11 @@ func (h *Handlers) runChangesetHeld(
 		triggers = append(triggers, h.postFromRow(ctx, post))
 	}
 	if len(triggers) == 0 {
-		triggers = []webmaster.Post{{Author: "admin", Body: instruction}}
+		author := "admin"
+		if origin == autoRepairOrigin {
+			author = autoRepairAuthor
+		}
+		triggers = []webmaster.Post{{Author: author, Body: instruction}}
 	}
 
 	// Reserving the turn before reading the log is what makes the transcript
@@ -116,11 +123,13 @@ func (h *Handlers) runChangesetHeld(
 	// The author column names who the turn answers, so the admin panel can
 	// tell turns apart after they finish.
 	turnBody := ""
-	if origin == "admin" {
+	if origin == "admin" || origin == autoRepairOrigin {
 		turnBody = instruction
 	}
 	authors := []string{adminAuthor(ctx)}
-	if origin != "admin" && len(triggerPosts) > 0 {
+	if origin == autoRepairOrigin {
+		authors = []string{autoRepairAuthor}
+	} else if origin != "admin" && len(triggerPosts) > 0 {
 		authors = h.postAuthorNames(ctx, triggerPosts)
 	}
 	var turn sqlc.Turn
@@ -130,6 +139,7 @@ func (h *Handlers) runChangesetHeld(
 			Kind:   webmaster.TurnChangeset,
 			Author: strings.Join(authors, ", "),
 			Body:   turnBody,
+			Origin: origin,
 		})
 		if err != nil {
 			return err

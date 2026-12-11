@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -437,6 +438,201 @@ func TestRunAcceptsDoneOnTheLastRound(t *testing.T) {
 	}
 	if got := res.Messages[2].ToolCalls[1].Result; got != "ok" {
 		t.Errorf("done result = %q, want ok", got)
+	}
+}
+
+// scopeLog records the shadow-mode scope findings a run logs. The rule and the
+// name are the data the section exists for, so the test reads those, not the
+// message text.
+type scopeLog struct {
+	findings []string
+}
+
+func (l *scopeLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *scopeLog) Handle(_ context.Context, record slog.Record) error {
+	if record.Level != slog.LevelWarn {
+		return nil
+	}
+	rule, name := "", ""
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "rule":
+			rule = attr.Value.String()
+		case "name":
+			name = attr.Value.String()
+		}
+		return true
+	})
+	if rule != "" {
+		l.findings = append(l.findings, rule+"\x00"+name)
+	}
+	return nil
+}
+
+func (l *scopeLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *scopeLog) WithGroup(string) slog.Handler      { return l }
+
+func (l *scopeLog) has(rule, name string) bool {
+	for _, finding := range l.findings {
+		if finding == rule+"\x00"+name {
+			return true
+		}
+	}
+	return false
+}
+
+// captureScopeLog runs fn with the default logger replaced and returns what it
+// logged.
+func captureScopeLog(t *testing.T, fn func()) *scopeLog {
+	t.Helper()
+	log := &scopeLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(log))
+	defer slog.SetDefault(previous)
+	fn()
+	return log
+}
+
+// The last round is the last time the scope check can see the change, and a
+// turn that edits and calls done in one round is still a change.
+func TestRunLogsScopeFindingsOnTheLastRound(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{
+				name:      "edit",
+				arguments: `{"target":"html","old":"","new":"<script>neverDeclared;</script>"}`,
+			},
+			testCall{name: "done", arguments: `{"reason":"added a script"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 1, "")
+
+	var err error
+	log := captureScopeLog(t, func() {
+		_, err = m.Run(
+			context.Background(),
+			Site{HTML: PostsPlaceholder},
+			Room{},
+			Post{Body: "hi"},
+		)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !log.has(scopeNoUndef, "neverDeclared") {
+		t.Errorf("logged = %q, want the undeclared read", log.findings)
+	}
+}
+
+// Dropping a journal key leaves the literal bd.journal call that opens it with
+// no row behind it, so a schema-only change is a change the check sees too.
+func TestRunLogsAJournalKeyTheSchemaChangeDropped(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{name: "set_journal_schema", arguments: `{"keys":[]}`},
+			testCall{name: "done", arguments: `{"reason":"dropped the feed"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 2, "")
+
+	var err error
+	log := captureScopeLog(t, func() {
+		_, err = m.Run(
+			context.Background(),
+			Site{
+				HTML:          `<script>bd.journal("chat");</script>`,
+				JournalSchema: `{"chat":{"max":10}}`,
+			},
+			Room{},
+			Post{Body: "hi"},
+		)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !log.has(scopeJournalKey, "chat") {
+		t.Errorf("logged = %q, want the dropped journal key", log.findings)
+	}
+}
+
+// One rewrite can introduce many findings at once. The log keeps a few and
+// counts the rest instead of writing a record for every name.
+func TestRunCapsScopeWarningsPerTurn(t *testing.T) {
+	var names strings.Builder
+	for i := 0; i < scopeLogLimit+10; i++ {
+		fmt.Fprintf(&names, "missing%d;", i)
+	}
+	edit := fmt.Sprintf(
+		`{"target":"html","old":"","new":"<script>%s</script>"}`,
+		names.String(),
+	)
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{name: "edit", arguments: edit},
+			testCall{name: "done", arguments: `{"reason":"added a script"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 1, "")
+
+	var err error
+	log := captureScopeLog(t, func() {
+		_, err = m.Run(
+			context.Background(),
+			Site{HTML: PostsPlaceholder},
+			Room{},
+			Post{Body: "hi"},
+		)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	logged := 0
+	for _, finding := range log.findings {
+		if strings.HasPrefix(finding, scopeNoUndef+"\x00") {
+			logged++
+		}
+	}
+	if logged == 0 || logged > scopeLogLimit {
+		t.Errorf("logged %d scope findings, want 1 to %d", logged, scopeLogLimit)
+	}
+}
+
+// A turn that runs out of rounds never calls done, and its page is written
+// anyway, so the scope check looks at what the turn ships, not at done.
+func TestRunLogsScopeFindingsWhenTheRoundsRunOut(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{
+				name:      "edit",
+				arguments: `{"target":"html","old":"","new":"<script>neverDeclared;</script>"}`,
+			},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 1, "")
+
+	var res Result
+	var err error
+	log := captureScopeLog(t, func() {
+		res, err = m.Run(
+			context.Background(),
+			Site{HTML: PostsPlaceholder},
+			Room{},
+			Post{Body: "hi"},
+		)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Done || !res.Changed {
+		t.Fatalf("done %v, changed %v, want an unfinished turn that ships", res.Done, res.Changed)
+	}
+	if !log.has(scopeNoUndef, "neverDeclared") {
+		t.Errorf("logged = %q, want the undeclared read", log.findings)
 	}
 }
 

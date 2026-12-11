@@ -19,6 +19,7 @@ require (
 	github.com/openai/openai-go/v3 v3.111.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/starfederation/datastar-go v1.2.2
+	github.com/tdewolff/parse/v2 v2.25.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	modernc.org/sqlite v1.64.0

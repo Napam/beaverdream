@@ -148,8 +148,8 @@ wholesale: no full reset drops the auth tables.
     live mount and `SiteDoc`), `progress_popup.go` (the busy spinner and the
     progress button and panel), `live_script.go` (the browser stream script),
     `journal_runtime.go` (the code-owned `bd` runtime: journal, `bd.state` and
-    `bd.save`), `localtime.go`, `pagecheck.go` (`CheckPage`) and `swallow.go`
-    (`PostsSwallowedBy`).
+    `bd.save`), `localtime.go`, `pagecheck.go` (`CheckPage`), `scopecheck.go`
+    (the shadow-mode scope check) and `swallow.go` (`PostsSwallowedBy`).
   - `lib/webmaster/skills` holds the skills and their registry;
     `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun.
 - `cmd/serve/handlers` owns HTTP. Two receivers share the package: `*App` owns

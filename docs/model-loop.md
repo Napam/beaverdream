@@ -168,6 +168,11 @@ only the env value applies while it is off. See
 - `CheckPage` parses the page's scripts the way a browser would. When this
   turn's edits broke one, `done` is deferred once with the errors, so the
   model can repair it; calling `done` again keeps the page.
+- Once the turn ends, a static scope check (`scopecheck.go`) looks for unbound
+  names, startup TDZ reads and `bd.journal` keys the schema does not declare.
+  It compares the page the turn ships with the page it started from, in shadow
+  mode: the findings this turn introduced go to the slog log, a capped number
+  per turn, and it never defers `done` or changes `pageWarned`.
 - Every declared journal key must be opened by a `bd.journal("key")` call in
   the page, and a `done` whose page drops one is deferred (see
   [play-page.md](play-page.md#journal)).

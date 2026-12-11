@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -439,6 +440,32 @@ func (m *ChangesetRunner) RunPosts(
 		work++
 	}
 
+	// Shadow mode: log the scope problems this turn introduced and never defer
+	// or pause on them. The check runs on the page the turn ships, whatever
+	// ended it, and a schema-only change moves the journal keys the scripts
+	// open. One rewrite can introduce many findings at once, so the log keeps
+	// scopeLogLimit of them and counts the rest.
+	if ed.site.HTML != current.HTML ||
+		ed.site.JournalSchema != current.JournalSchema {
+		shown, more := 0, 0
+		for _, finding := range NewScopeFindings(ctx, current, ed.site) {
+			if shown == scopeLogLimit {
+				more++
+				continue
+			}
+			shown++
+			slog.WarnContext(ctx, "Page scope problem",
+				slog.String("rule", finding.Rule),
+				slog.String("name", finding.Name),
+				slog.Int("line", finding.Line),
+			)
+		}
+		if more > 0 {
+			slog.WarnContext(ctx, "Page scope problems not shown",
+				slog.Int("count", more))
+		}
+	}
+
 	res.Site = ed.site
 	res.Done = ed.done
 	res.Notes = ed.notes
@@ -497,6 +524,10 @@ func (m *ChangesetRunner) RunPosts(
 	}
 	return res, nil
 }
+
+// scopeLogLimit is how many scope findings one turn logs. A rewrite can
+// introduce many at once, and a record per name would flood the log.
+const scopeLogLimit = 20
 
 // callTruncated is the result of a call the output cap cut off.
 const callTruncated = "rejected: the reply hit the output cap and this call was cut off. " +

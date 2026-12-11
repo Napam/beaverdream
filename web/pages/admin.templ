@@ -465,7 +465,7 @@ templ overviewPage(view AdminView) {
 // page reported, how often, and a button that sends one to the model. The
 // stream does not patch it; a reload after a visit shows the new reports.
 templ AdminAlerts(groups []AlertGroup, version int64, csrf string, panel Panel) {
-	<section id="admin-alerts" class={ adminCard + " flex flex-col gap-3 border-amber-500/40 dark:border-amber-500/30" }>
+	<section id="admin-alerts" class={ adminCard + " flex flex-col gap-3 border-amber-500/40 scroll-mt-36 dark:border-amber-500/30" }>
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
 			<p class={ adminLabel }>browser alerts</p>
 			<p class={ adminMuted }>{ plural(alertTotal(groups), "report") } on v{ i64(version) }, the page visitors have now</p>

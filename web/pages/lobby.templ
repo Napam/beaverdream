@@ -3,6 +3,7 @@ package pages
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 // AppLobby lists every ready world as a card with an enter button.
@@ -135,85 +136,111 @@ templ LobbySessionEnded() {
 
 // LobbyWorldCard is one world in the lobby. The upvote answer patches it in
 // place, so it carries everything the card needs, including the search, sort
-// and created world its vote form returns to.
+// and created world its vote form returns to. The top row is the name with
+// who is online and the vote at its right; the bottom row is one meta line
+// and the way in.
 templ LobbyWorldCard(view AppView, world AppWorld) {
 	<article
 		id={ "world-" + world.Slug }
 		data-health={ world.HealthState() }
-		class={ appUserCard + " scroll-mt-24 flex flex-col gap-4 p-5" }
+		class={ appUserCard + " relative scroll-mt-24 flex flex-col gap-3 p-4" }
 	>
 		<div class="flex items-start gap-3">
-			<span aria-hidden="true" class={ "flex h-10 w-10 shrink-0 items-center justify-center rounded-[0.5rem] text-lg font-semibold " + worldTone(world.Slug) }>{ avatarInitial(world.Slug) }</span>
+			<span aria-hidden="true" class={ "flex h-9 w-9 shrink-0 items-center justify-center rounded-[0.5rem] text-base font-semibold " + worldTone(world.Slug) }>{ avatarInitial(world.Slug) }</span>
 			<div class="min-w-0 flex-1">
-				<div class="flex items-start justify-between gap-2">
-					<h2 class="min-w-0 break-words pt-0.5 font-mono text-sm font-semibold leading-snug text-[#3b2a20] dark:text-[#f5ece1]">{ world.Slug }</h2>
+				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+					<h2 class="min-w-0 break-words font-mono text-sm font-semibold leading-snug text-[#3b2a20] dark:text-[#f5ece1]">{ world.Slug }</h2>
 					@lobbyChip(view, world)
 				</div>
 				if world.Creator() != "" {
 					<p class={ appUserMuted + " mt-0.5 truncate text-xs" }>by { world.Creator() }</p>
 				}
 			</div>
-		</div>
-		<dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-y-1 text-sm">
-			<dt class={ appUserMuted }>posts</dt>
-			<dd data-posts={ itoa(world.PostCount) } class="tabular-nums">{ itoa(world.PostCount) }</dd>
-			<dt class={ appUserMuted }>online</dt>
-			if world.Online > 0 {
-				<dd data-online={ itoa(world.Online) } class="inline-flex items-center gap-1.5 tabular-nums text-emerald-700 dark:text-emerald-400">
-					<span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-					{ itoa(world.Online) }
-				</dd>
-			} else {
-				<dd class={ appUserMuted + " tabular-nums" }>0</dd>
-			}
-			<dt class={ appUserMuted }>active</dt>
-			if world.LastActiveAt.IsZero() {
-				<dd class={ appUserMuted }>never played</dd>
-			} else {
-				<dd class="truncate">@localTime(world.LastActiveAt, "short", world.LastActiveAt.UTC().Format("Jan 2 15:04")+" UTC")</dd>
-			}
-		</dl>
-		if view.Admin {
-			<div data-page-size={ itoa(world.PagePercent()) }>
-				<div class="flex items-baseline justify-between gap-2">
-					<span class={ appUserLabel }>page size</span>
-					<span class={ "text-xs font-medium " + appPagePercentTone(world) }>{ itoa(world.PagePercent()) + "%" }</span>
-				</div>
-				<div class="mt-1 h-1.5 w-full overflow-hidden rounded-xl bg-[#f1e3d2] dark:bg-[#2b221b]">
-					<div class={ "h-full rounded-xl " + appPageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
-				</div>
+			<div class="flex shrink-0 items-center gap-2">
+				if world.Online > 0 {
+					<span data-online={ itoa(world.Online) } title={ itoa(world.Online) + " online" } class="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+						<span aria-hidden="true" class="h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20"></span>
+						{ itoa(world.Online) }
+						<span class="sr-only">online</span>
+					</span>
+				}
+				@lobbyUpvote(view, world)
 			</div>
-		}
+		</div>
 		<div class="mt-auto flex items-center gap-2">
-			@lobbyUpvote(view, world)
-			<form method="post" action={ templ.SafeURL(WorldPlayPath(world.Slug)) } class="min-w-0 flex-1">
-				@csrfInput(view.CSRF)
-				<button type="submit" class={ appUserButton + " w-full" }>enter</button>
-			</form>
+			@lobbyMeta(world)
 			if view.Admin {
-				<a class={ appUserQuiet + " shrink-0" } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/") }>manage</a>
+				<a href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/") } title="manage" class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#e0cdb6] text-[#7a5b45] hover:border-[#c9a683] hover:text-[#3b2a20] dark:border-[#3a2e25] dark:text-[#c4af9c] dark:hover:text-[#f0e6da]">
+					<svg aria-hidden="true" viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 11.5h11"></path><circle cx="10.5" cy="4.5" r="1.75" fill="currentColor"></circle><circle cx="5.5" cy="11.5" r="1.75" fill="currentColor"></circle></svg>
+					<span class="sr-only">manage { world.Slug }</span>
+				</a>
 			}
+			<form method="post" action={ templ.SafeURL(WorldPlayPath(world.Slug)) } class="shrink-0">
+				@csrfInput(view.CSRF)
+				<button type="submit" class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl bg-[#f6e6d3] px-3 text-xs font-medium text-[#8a4a1c] hover:bg-[#a35f2b] hover:text-white dark:bg-[#33251a] dark:text-[#f0c9a4] dark:hover:bg-[#d9a066] dark:hover:text-[#241a12]">
+					enter
+					<svg aria-hidden="true" viewBox="0 0 12 12" class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h7.5M6.5 3l3 3-3 3"></path></svg>
+				</button>
+			</form>
 		</div>
 		if world.Slug == view.CreatedSlug {
 			@userNotice("your world is ready. press enter.")
 		}
+		if view.Admin {
+			@lobbyPageSize(world)
+		}
 	</article>
+}
+
+// lobbyMeta is the card's one muted line: posts and when the world was last
+// active. A world nobody played says so.
+templ lobbyMeta(world AppWorld) {
+	<p data-posts={ itoa(world.PostCount) } class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[#8a6f5c] tabular-nums dark:text-[#a6907d]">
+		if world.LastActiveAt.IsZero() && world.PostCount == 0 {
+			<span>never played</span>
+		} else {
+			<span title={ plural(world.PostCount, "post") } class="inline-flex items-center gap-1">
+				<svg aria-hidden="true" viewBox="0 0 12 12" class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 2.5h8v5.5H5.5L3 10V8H2z"></path></svg>
+				{ spaced(world.PostCount) }
+				if world.PostCount == 1 {
+					<span class="sr-only">post</span>
+				} else {
+					<span class="sr-only">posts</span>
+				}
+			</span>
+			if !world.LastActiveAt.IsZero() {
+				<span aria-hidden="true">·</span>
+				<time datetime={ world.LastActiveAt.UTC().Format(time.RFC3339) } title={ "last active " + world.LastActiveAt.UTC().Format("Jan 2, 15:04") + " UTC" }>{ shortAge(time.Since(world.LastActiveAt)) }</time>
+			}
+		}
+	</p>
+}
+
+// lobbyPageSize is an admin's thin bar along the card's bottom edge: the page
+// against the model's cap, red once it is nearly full.
+templ lobbyPageSize(world AppWorld) {
+	<div data-page-size={ itoa(world.PagePercent()) } title={ "page " + itoa(world.PagePercent()) + "% of the cap" } class="absolute inset-x-0 bottom-0 h-[3px] overflow-hidden rounded-b-[calc(0.5rem-1px)] bg-[#f1e3d2] dark:bg-[#2b221b]">
+		<div class={ "h-full " + appPageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
+		<span class="sr-only">{ "page " + itoa(world.PagePercent()) + "% full" }</span>
+	</div>
 }
 
 // lobbyChip is the card's one status chip: new, failed or open alerts.
 templ lobbyChip(view AppView, world AppWorld) {
 	if world.Slug == view.CreatedSlug {
-		<span data-chip="new" class="shrink-0 rounded-xl bg-emerald-100 px-1.5 py-px text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">new</span>
+		<span data-chip="new" class={ lobbyChipBase + "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" }>new</span>
 	} else if world.HealthState() == "error" {
-		<span data-chip="failed" class="shrink-0 rounded-xl bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
+		<span data-chip="failed" class={ lobbyChipBase + "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300" }>failed</span>
 	} else if world.Alerts > 0 {
 		if view.Admin {
-			<a data-chip="alerts" data-alerts={ itoa(world.Alerts) } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/#admin-alerts") } title="Visitors' browsers reported errors in this page. Open to see them." class="shrink-0 rounded-xl bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70">{ itoa(world.Alerts) + " alerts open" }</a>
+			<a data-chip="alerts" data-alerts={ itoa(world.Alerts) } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/#admin-alerts") } title="Visitors' browsers reported errors in this page. Open to see them." class={ lobbyChipBase + "bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70" }>{ plural(world.Alerts, "alert") }</a>
 		} else {
-			<span data-chip="alerts" data-alerts={ itoa(world.Alerts) } title="Visitors' browsers reported errors in this page." class="shrink-0 rounded-xl bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
+			<span data-chip="alerts" data-alerts={ itoa(world.Alerts) } title="Visitors' browsers reported errors in this page." class={ lobbyChipBase + "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300" }>{ plural(world.Alerts, "alert") }</span>
 		}
 	}
 }
+
+const lobbyChipBase = "shrink-0 rounded-xl px-1.5 py-px text-[11px] leading-4 font-medium "
 
 // lobbyUpvote posts the vote state the reader wants, never a toggle, so a
 // double click lands on the same state. The count changes only when the
@@ -250,7 +277,7 @@ templ lobbyUpvote(view AppView, world AppWorld) {
 			data-attr:aria-busy={ "$" + upvoteSignal(world.Slug) + " ? 'true' : false" }
 			class={ upvoteTone(world.Upvoted) }
 		>
-			<svg aria-hidden="true" viewBox="0 0 12 12" class="h-3 w-3" fill="currentColor"><path d="M6 2 11 9H1z"></path></svg>
+			<svg aria-hidden="true" viewBox="0 0 12 12" class="h-2.5 w-2.5" fill="currentColor"><path d="M6 2 11 9H1z"></path></svg>
 			<span>{ itoa(world.Upvotes) }</span>
 		</button>
 	</form>
@@ -263,9 +290,9 @@ func upvoteSignal(slug string) string {
 }
 
 func upvoteTone(upvoted bool) string {
-	base := "inline-flex min-w-16 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-medium tabular-nums aria-busy:cursor-wait aria-busy:opacity-60 "
+	base := "inline-flex h-7 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-xl border px-2 text-xs font-medium tabular-nums aria-busy:cursor-wait aria-busy:opacity-60 "
 	if upvoted {
-		return base + "border-[#a35f2b] bg-[#f6ddc2] text-[#8a4a1c] hover:bg-[#f0cfae] dark:border-[#d9a066] dark:bg-[#4a2f1c] dark:text-[#f0c9a4] dark:hover:bg-[#573823]"
+		return base + "border-[#a35f2b] bg-[#a35f2b] text-white hover:bg-[#8a4f22] dark:border-[#d9a066] dark:bg-[#d9a066] dark:text-[#241a12] dark:hover:bg-[#e6b07a]"
 	}
 	return base + "border-[#e0cdb6] text-[#7a5b45] hover:border-[#c9a683] hover:text-[#3b2a20] dark:border-[#3a2e25] dark:text-[#c4af9c] dark:hover:text-[#f0e6da]"
 }
@@ -277,13 +304,6 @@ func appPageBarTone(world AppWorld) string {
 		return "bg-red-500 dark:bg-red-500"
 	}
 	return "bg-[#a35f2b] dark:bg-[#d9a066]"
-}
-
-func appPagePercentTone(world AppWorld) string {
-	if world.PageNearlyFull() {
-		return "text-red-700 dark:text-red-400"
-	}
-	return "text-[#8a6f5c] dark:text-[#a6907d]"
 }
 
 // lobbyCreateWorld is the create form inside the new world panel. A refused

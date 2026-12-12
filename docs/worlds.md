@@ -60,8 +60,9 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
 - Every signed-in account can upvote a world once and take the vote back.
   Votes go with the world and with the account.
 - The lobby card shows the world's creator, votes, post count, players on its
-  page now and when it was last active (the later of the last post and the
-  last turn). A search matches the world name and the creator's display name
+  page now (a green dot, only when someone is there) and how long ago it was
+  last active (the later of the last post and the last turn). An admin also
+  sees the page size as a thin bar along the card's bottom edge. A search matches the world name and the creator's display name
   or username, ignoring case. The sort is recently active (the default), most
   upvoted, newest, name, most online or most posts, with the name breaking
   ties. Any signed-in account can read

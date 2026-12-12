@@ -157,6 +157,43 @@ func TestLobbyGalleryShowsHealthInOrder(t *testing.T) {
 	}
 }
 
+// A card marks who is online only when someone is there, and carries its last
+// active time as a machine-readable time. A world nobody played has no time.
+func TestLobbyCardOnlineAndLastActive(t *testing.T) {
+	active := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	_, cards := renderLobby(t, AppView{
+		Name: "Ada",
+		Worlds: []AppWorld{
+			{Slug: "busy", Online: 2, PostCount: 9, LastActiveAt: active},
+			{Slug: "quiet", PostCount: 3, LastActiveAt: active},
+			{Slug: "fresh"},
+		},
+	})
+	if len(cards) != 3 {
+		t.Fatalf("cards = %d, want 3", len(cards))
+	}
+	hasOnline := func(n *html.Node) bool { return htmlAttr(n, "data-online") != "" }
+	online := findHTML(cards[0], hasOnline)
+	if online == nil || htmlAttr(online, "data-online") != "2" {
+		t.Error("the busy card does not mark 2 online")
+	}
+	for _, card := range cards[1:] {
+		if findHTML(card, hasOnline) != nil {
+			t.Errorf("%s marks someone online with nobody there", htmlAttr(card, "id"))
+		}
+	}
+	for i, want := range []string{"2026-03-04T05:06:07Z", "2026-03-04T05:06:07Z", ""} {
+		stamp := findHTML(cards[i], func(n *html.Node) bool { return n.Data == "time" })
+		got := ""
+		if stamp != nil {
+			got = htmlAttr(stamp, "datetime")
+		}
+		if got != want {
+			t.Errorf("%s last active = %q, want %q", htmlAttr(cards[i], "id"), got, want)
+		}
+	}
+}
+
 // An admin's alerts chip links to the alerts card on that world's admin
 // overview, where the reports themselves are listed.
 func TestLobbyAlertsChipLinksForAdmins(t *testing.T) {

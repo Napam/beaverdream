@@ -402,8 +402,8 @@ An alert bumps only the open count: it does not move the lobby card's
 last-turn time, which stays when the last changeset finished (the changesets
 page stamps turn start times, so a long turn reads earlier there).
 
-The lobby and back-office cards show the open count as an "N alerts open"
-chip. For an admin it links to the alerts card at the top of that world's
+The lobby card shows the open count as an "N alerts" chip and the
+back-office card as "N alerts open". For an admin it links to the alerts card at the top of that world's
 admin overview: the reports against the current page grouped by message,
 with counts and first and last times, and a fix button per group that sends
 the message to the model as an admin instruction. Shipping a new page

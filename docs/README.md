@@ -22,7 +22,8 @@ Start with the [README](../README.md). These pages go deeper.
 - [The model loop](model-loop.md): turns, the prompt, edits, streaming,
   compaction, skills, the queue, retries and the daily budget.
 - [The play page](play-page.md): the document, posts, the live stream, the
-  progress popup, state, visitor counters, the journal and browser saves.
+  progress popup, built-in page modules, state, visitor counters, the journal
+  and browser saves.
 - [Auth](auth.md): identities, sessions, the play handoff, the admin identity,
   CSRF, API tokens and invite redemption.
 

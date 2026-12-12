@@ -93,6 +93,22 @@ func TestCheckPageAcceptsTheShellImportNames(t *testing.T) {
 	}
 }
 
+// Every built-in module resolves without a map of the page's own, and a name
+// outside the list is still refused.
+func TestCheckPageAcceptsTheBuiltinModules(t *testing.T) {
+	page := `<script type="module">`
+	for _, name := range builtinModules {
+		page += `import * as ` + name + ` from "` + moduleSpecifier(name) + `";`
+	}
+	page += `</script>`
+	if problems := CheckPage(page); problems != nil {
+		t.Fatalf("problems = %q, want none", problems)
+	}
+
+	problems := CheckPage(`<script type="module">import "beaverdream/pets";</script>`)
+	assertProblem(t, problems, "beaverdream/pets")
+}
+
 // A script whose type is data is not JavaScript. CheckPage must not parse it,
 // or every page with a JSON state tag would look broken.
 func TestCheckPageSkipsNonJavaScriptBlocks(t *testing.T) {
@@ -132,6 +148,8 @@ func TestCheckPageAcceptsACleanPage(t *testing.T) {
 
 // The bare names CheckPage accepts have to be the ones the code-owned import
 // map actually declares, or a page that imports a new shell name is refused.
+// The reverse matters too: a name in the map that CheckPage does not know
+// would be refused on a page that uses it.
 func TestShellImportNamesMatchThePageImportMap(t *testing.T) {
 	doc := SiteDoc(Site{HTML: PostsPlaceholder}, nil)
 	_, _, raw, _ := pageScripts(doc)
@@ -142,6 +160,11 @@ func TestShellImportNamesMatchThePageImportMap(t *testing.T) {
 	for key := range keys {
 		if !importAllowed(key, shellImportKeys()) {
 			t.Errorf("shell import map declares %q, which CheckPage does not allow", key)
+		}
+	}
+	for key := range shellImportKeys() {
+		if !keys[key] {
+			t.Errorf("CheckPage allows %q, which the page's import map does not declare", key)
 		}
 	}
 }

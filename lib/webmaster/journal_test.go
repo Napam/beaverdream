@@ -392,6 +392,75 @@ func TestJournalSchemaKeepsOmittedNumbers(t *testing.T) {
 const journalPage = `<main><h2>moves</h2><div id="game"></div>` +
 	`<script>var feed = bd.journal("moves")</script>{{posts}}</main>`
 
+// moduleJournalPage opens its feeds a module script, the way a page that
+// imports a built-in helper does. The journal calls stay literal, so the
+// declared-but-unopened and undeclared-key checks see them without reading
+// the module's source.
+func moduleJournalPage(keys ...string) string {
+	calls := ""
+	for i, key := range keys {
+		if i > 0 {
+			calls += ", "
+		}
+		calls += `"` + key + `": bd.journal("` + key + `")`
+	}
+	return `<main><div id="stage"></div>{{posts}}</main>` +
+		`<script type="module">` +
+		`import { createNet } from "beaverdream/net";` +
+		`const net = createNet({` + calls + `});` +
+		`net.frame(0.016);` +
+		`</script>`
+}
+
+// The pair checks that gate done and publish work on a page that imports a
+// module: a declared key the page never opens is named, and a literal the
+// schema does not declare is a scope error.
+func TestModulePageJournalPairChecks(t *testing.T) {
+	const schema = `{"moves":{"rules":1,"latest":true},"board":{"max":1000,"rules":1}}`
+	// The baseline opens the same keys without a module, so the scope rules
+	// run and a new finding would be introduced by the module page.
+	classic := Site{
+		HTML: `<main><div id="stage"></div><script>` +
+			`const net = bd.journal("moves"); bd.journal("board");` +
+			`</script>{{posts}}</main>`,
+		JournalSchema: schema,
+	}
+	good := Site{HTML: moduleJournalPage("moves", "board"), JournalSchema: schema}
+
+	problems, findings := ShipProblems(context.Background(), classic, good)
+	if len(problems) != 0 || len(findings) != 0 {
+		t.Fatalf("problems = %+v, findings = %+v, want none", problems, findings)
+	}
+
+	// A schema key the module page no longer opens.
+	dropped := good
+	dropped.HTML = moduleJournalPage("moves")
+	problems, _ = ShipProblems(context.Background(), good, dropped)
+	var journalProblem string
+	for _, problem := range problems {
+		if problem.check == "journal" {
+			journalProblem = problem.Message
+		}
+	}
+	if !strings.Contains(journalProblem, "board") {
+		t.Fatalf("problems = %+v, want a journal problem naming board", problems)
+	}
+
+	// A key the page opens but the schema does not declare.
+	undeclared := good
+	undeclared.HTML = moduleJournalPage("moves", "board", "chat")
+	problems, _ = ShipProblems(context.Background(), good, undeclared)
+	var scopeProblem string
+	for _, problem := range problems {
+		if problem.check == "scope" {
+			scopeProblem = problem.Message
+		}
+	}
+	if !strings.Contains(scopeProblem, "chat") {
+		t.Fatalf("problems = %+v, want a scope problem naming chat", problems)
+	}
+}
+
 func runChangesetWith(t *testing.T, site Site, rounds [][]fakeToolCall) Result {
 	t.Helper()
 	server := fakeModel(t, rounds)

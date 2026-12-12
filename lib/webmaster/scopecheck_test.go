@@ -117,6 +117,80 @@ func TestCheckScopeAcceptsAClassicGlobalInAModule(t *testing.T) {
 	}
 }
 
+// An imported name is a binding of its own module, so a page can call a
+// built-in export without a no-undef finding.
+func TestCheckScopeAcceptsABuiltinModuleImport(t *testing.T) {
+	page := `<script type="module">
+import { createNet } from "beaverdream/net";
+const net = createNet(
+  { moves: bd.journal("moves") },
+  { me: { x: 50, y: 50, look: "scout" } }
+);
+net.frame(0.016);
+</script>`
+	if findings := checkScopeForTest(t, page, `{"moves":{"rules":1}}`); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none", findings)
+	}
+}
+
+// An alias binds only the local name it names. The original export stays out
+// of this module, and a read of it is an unknown global.
+func TestCheckScopeAcceptsAnImportAlias(t *testing.T) {
+	page := `<script type="module">
+import { createNet as net } from "beaverdream/net";
+const game = net({ moves: bd.journal("moves") });
+game.frame(0.016);
+</script>`
+	if findings := checkScopeForTest(t, page, `{"moves":{"rules":1}}`); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none", findings)
+	}
+
+	original := `<script type="module">
+import { createNet as net } from "beaverdream/net";
+const game = net({});
+console.log(createNet);
+</script>`
+	wantScopeFinding(t, checkScopeForTest(t, original, ""), scopeNoUndef, "createNet")
+}
+
+// Importing a library does not declare its exports as globals. Only the
+// importing module sees the name.
+func TestCheckScopeReadsAModuleBindingOnlyInItsModule(t *testing.T) {
+	page := `<script type="module">
+import { createNet } from "beaverdream/net";
+const net = createNet({});
+</script>
+<script>
+console.log(createNet, net);
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeNoUndef, "createNet")
+	wantScopeFinding(t, findings, scopeNoUndef, "net")
+}
+
+// A namespace import binds its local name the same way a named import does.
+func TestCheckScopeAcceptsANamespaceImport(t *testing.T) {
+	page := `<script type="module">
+import * as paths from "beaverdream/paths";
+function open(x, y) { return true; }
+const route = paths.map(8, 8, 16, open);
+console.log(paths.follow(route, 0, 0, 1));
+</script>`
+	if findings := checkScopeForTest(t, page, ""); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none", findings)
+	}
+}
+
+// Calling a library without importing it is the copy the module replaced, and
+// it fails at the first line that runs.
+func TestCheckScopeFindsAnUnimportedBuiltinName(t *testing.T) {
+	page := `<script type="module">
+const net = createNet({});
+net.frame(0.016);
+</script>`
+	wantScopeFinding(t, checkScopeForTest(t, page, ""), scopeNoUndef, "createNet")
+}
+
 func TestCheckScopeAcceptsWindowAssignmentsElementIDsAndImplicitGlobals(t *testing.T) {
 	page := `<div id="stage"></div>
 <script>

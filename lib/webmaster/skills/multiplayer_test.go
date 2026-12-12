@@ -6,11 +6,22 @@ import (
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-const multiplayerHarness = `
-const assert = require('node:assert/strict')
-const fs = require('node:fs')
-const vm = require('node:vm')
-const src = fs.readFileSync(process.argv[2], 'utf8')
+// netModule is the served multiplayer source imported by these cases. The
+// path is relative to this package's directory when go test runs.
+const netModule = "../../../web/assets/bd/net.mjs"
+
+// multiplayerHarness builds fake tabs and runs one named case against the
+// module. Each tab owns its feeds and browser services, so two tabs share the
+// scripted server without sharing the core's state.
+const multiplayerHarness = `// Harness for web/assets/bd/net.mjs. It builds fake tabs (server, feeds and
+// browser services), creates one core per tab, and frames them together.
+//
+// node harness.mjs /abs/path/net.mjs ScenarioName
+
+const scenario = process.argv[3]
+const modulePath = process.argv[2]
+let assert, createNet, inertTouches
+
 const max = { moves: 300, board: 1000, acts: 60, sim: 5, rounds: 60 }
 const log = Object.fromEntries(Object.keys(max).map(key => [key, []]))
 const attempts = [], pages = [], rate = new Map()
@@ -29,7 +40,7 @@ function merge(key, rows, row) {
   return [...rows, row].sort((a, b) => a.id - b.id).slice(-max[key])
 }
 
-function tab(name, saved = {}) {
+function tab(name, saved = {}, setup = {}) {
   const P = {
     here: ['ann', 'bob'], host: false, feeds: {}, saved, pending: [],
     actors: [], boards: [], peers: new Map(), gone: [], acts: [], hurts: [],
@@ -102,11 +113,7 @@ function tab(name, saved = {}) {
     load: (k, fallback) => P.saved[k] ?? fallback,
     save: (k, v) => { P.saved[k] = copy(v) }, journal: feed,
   }
-  const ctx = vm.createContext({ bd, TextEncoder, window, document, setTimeout, clearTimeout })
-  vm.runInContext(src, ctx)
-  assert.deepEqual(Object.keys(ctx).sort(), ['TextEncoder', 'bd', 'clearTimeout', 'document', 'net', 'setTimeout', 'window'])
-  P.net = ctx.net
-  Object.assign(P.net.hooks, {
+  const hooks = {
     draw: (board, actors, host) => {
       P.boards.push(copy(board))
       if (actors) P.actors.push({ x: actors[0]?.x ?? actors.x, host })
@@ -120,7 +127,15 @@ function tab(name, saved = {}) {
     load: copy,
     step: (s, dt) => { P.steps.push(s[0].x); s[0].x += dt * 100 },
     refused: key => P.refused.push(key),
-  })
+  }
+  Object.assign(hooks, setup.hooks || {})
+  P.net = createNet(
+    { moves: feed('moves'), board: feed('board'), acts: feed('acts'), sim: feed('sim') },
+    {
+      me: setup.me || { x: 0, y: 0 }, hooks, bd, document, window,
+      setTimeout, clearTimeout, TextEncoder,
+    }
+  )
   P.read = () => { for (const f of Object.values(P.feeds)) f.read() }
   P.journal = feed
   P.stream = () => {
@@ -150,6 +165,77 @@ async function run(list, ms) {
 }
 
 const cases = {
+  async InertImport() {
+    assert.equal(typeof createNet, 'function')
+    assert.deepEqual(inertTouches, [], 'importing must not read browser services')
+    assert.deepEqual(attempts, [], 'importing must not write a feed')
+    assert.deepEqual(pages, [], 'importing must not create a page')
+  },
+
+  async SetupOrder() {
+    const order = []
+    const seen = []
+    function feed(key) {
+      return {
+        key, rows: [], match: 1,
+        start(reduce, render) {
+          order.push(key)
+          this.reduce = reduce
+          this.render = render
+          render(reduce(this.rows))
+        },
+        append(payload) {
+          const row = { id: ++id, key, visitor: 'ann', payload: copy(payload), match: this.match, rules: 1, ms: clock }
+          this.rows.push(row)
+          return Promise.resolve(row)
+        },
+        newMatch(payload) { return this.append(payload) },
+      }
+    }
+    const hooks = {
+      spawn: p => seen.push(['spawn', p.x, p.y, p.look]),
+      board: () => { seen.push(['board']); return {} },
+      draw: () => seen.push(['draw']),
+      drawPeer: () => {}, drop: () => {}, act: () => {}, hurt: () => {},
+      accept: () => true, seed: () => [], load: copy, step: () => {}, snap: () => [],
+      refused: () => {},
+    }
+    const bd = {
+      visitor: 'ann', now: () => clock, here: () => ['ann'], host: () => false,
+      load: (_k, fallback) => fallback, save: () => {}, journal: feed,
+    }
+    const document = { hidden: false, addEventListener: () => {} }
+    const window = { addEventListener: () => {} }
+    const net = createNet(
+      { moves: feed('moves'), board: feed('board'), acts: feed('acts'), sim: feed('sim') },
+      { me: { x: 12, y: 34, look: 'scout' }, hooks, bd, document, window, setTimeout, clearTimeout, TextEncoder }
+    )
+    assert.deepEqual(order, ['moves', 'board', 'acts', 'sim'], 'the four feeds start in order')
+    assert.deepEqual(seen, [['spawn', 12, 34, 'scout'], ['board']], 'hooks and pose exist before feeds start')
+    seen.length = 0
+    net.frame(0.016)
+    assert.deepEqual(seen.at(-1), ['draw'], 'the configured hooks drive the first frame')
+  },
+
+  async SeparateInstances() {
+    const A = tab('ann'), B = tab('bob')
+    A.read(); B.read()
+    const round = A.net.round(A.journal('rounds'))
+    await tick([A, B])
+    assert.equal(await A.net.fx({ k: 'wave' }), null, 'Ann is waiting for a round')
+    assert(await B.net.fx({ k: 'wave' }), 'Bob has no round and can play')
+    await tick([A, B])
+    assert.deepEqual(A.acts, [], 'the lobby effect stays local')
+    assert.deepEqual(B.acts, [['wave', 'bob']])
+    assert.notEqual(A.net.me, B.net.me)
+    assert.notEqual(A.net.hooks, B.net.hooks)
+    A.net.me = { x: 4, y: 5 }
+    assert.equal(B.net.me.x, 0, 'a pose change stays in its tab')
+    A.net.hooks.draw = () => {}
+    B.net.hooks.draw = () => {}
+    assert.equal(round.state, null)
+  },
+
   async ReassignHooksAndPose() {
     const A = tab('ann'), B = tab('bob')
     A.net.me = { x: 20, y: 40, look: 'green' }
@@ -356,6 +442,17 @@ const cases = {
     assert.equal(last(B.boards).early, 'keep')
   },
 
+  async BoardRefusesWithJournalKey() {
+    const A = tab('ann')
+    A.feeds.board.key = 'tiles'
+    assert.equal(await A.net.set('tile', 1), null)
+    A.read()
+    await tick([A])
+    assert.equal(await A.net.set('__proto__', 1), null)
+    assert.deepEqual(A.refused, ['tiles', 'tiles'])
+    assert.deepEqual(A.feeds.board.rows, [])
+  },
+
   async BoardCompaction() {
     const A = tab('ann'), B = tab('bob')
     A.read(); B.read()
@@ -493,17 +590,43 @@ const cases = {
   },
 }
 
-cases[process.argv[3]]().catch(err => { console.error(err); process.exitCode = 1 })
+async function main() {
+  assert = (await import('node:assert/strict')).default
+  const trapKeys = ['bd', 'document', 'window']
+  if (scenario === 'InertImport') {
+    inertTouches = []
+    for (const key of trapKeys) {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        get() { inertTouches.push(key); return undefined },
+      })
+    }
+  }
+  try {
+    const { pathToFileURL } = await import('node:url')
+    createNet = (await import(pathToFileURL(modulePath).href)).createNet
+    const runCase = cases[scenario]
+    if (!runCase) throw new Error('unknown scenario: ' + scenario)
+    await runCase()
+  } finally {
+    if (scenario === 'InertImport') for (const key of trapKeys) delete globalThis[key]
+  }
+}
+
+main().catch(err => { console.error(err); process.exitCode = 1 })
 `
 
-func TestMultiplayerReferenceCore(t *testing.T) {
+func TestMultiplayerModule(t *testing.T) {
 	for _, scenario := range []string{
-		"ReassignHooksAndPose", "HostHurtReceivesActors", "HiddenPoseHeartbeat",
-		"LobbyEffectIsLocal", "BoardAcceptsOnlyLegalTurns",
-		"NonHostActors", "OutOfOrderActs", "OversizeSnapshots", "BoardCompaction", "RestoreCadenceAndPresence", "Rounds",
+		"InertImport", "SetupOrder", "SeparateInstances",
+		"ReassignHooksAndPose", "HostHurtReceivesActors",
+		"HiddenPoseHeartbeat", "LobbyEffectIsLocal",
+		"BoardAcceptsOnlyLegalTurns", "NonHostActors",
+		"OutOfOrderActs", "OversizeSnapshots", "BoardRefusesWithJournalKey", "BoardCompaction",
+		"RestoreCadenceAndPresence", "Rounds",
 	} {
 		t.Run(scenario, func(t *testing.T) {
-			jsrun.Run(t, multiplayerReference, multiplayerHarness, scenario)
+			jsrun.RunModule(t, netModule, multiplayerHarness, scenario)
 		})
 	}
 }

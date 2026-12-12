@@ -2,6 +2,8 @@ package webmaster
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -138,31 +140,67 @@ func TestACSSOnlySiteCarriesBothStamps(t *testing.T) {
 	}
 }
 
-// The import map gives model scripts "three", "three/addons" and "zzfx". It
-// comes before every module script, or the browser ignores it.
-func TestSiteDocMapsThree(t *testing.T) {
-	doc := SiteDoc(Site{HTML: PostsPlaceholder}, nil)
-	want := `<script type="importmap">{"imports":{"three":"/static/three.module.js",` +
-		`"three/addons":"/static/three-addons.js","zzfx":"/static/zzfx.js"}}</script>`
-	at := strings.Index(doc, want)
-	if at < 0 {
-		t.Fatalf("no import map for three in %.400q", doc)
-	}
-	if first := strings.Index(doc, `type="module"`); first < at {
-		t.Error("a module script comes before the import map")
-	}
-
-	hashed := SiteDoc(Site{
+// The import map gives model scripts "three", "three/addons" and "zzfx", and a
+// bare name for every built-in module. It comes before every module script, or
+// the browser ignores it.
+func TestSiteDocWritesTheImportMap(t *testing.T) {
+	doc := SiteDoc(Site{
 		HTML:        PostsPlaceholder,
 		Three:       "/static/three-abc.module.js",
 		ThreeAddons: "/static/three-addons-def.js",
 		Zzfx:        "/static/zzfx-ghi.js",
 	}, nil)
-	if !strings.Contains(
-		hashed,
-		`{"three":"/static/three-abc.module.js","three/addons":"/static/three-addons-def.js","zzfx":"/static/zzfx-ghi.js"}`,
-	) {
-		t.Error("the page ignores the hashed three.js paths")
+	_, _, raw, _ := pageScripts(doc)
+	var parsed struct {
+		Imports map[string]string `json:"imports"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("read the page's import map: %v", err)
+	}
+	want := map[string]string{
+		"three":        "/static/three-abc.module.js",
+		"three/addons": "/static/three-addons-def.js",
+		"zzfx":         "/static/zzfx-ghi.js",
+	}
+	for key, value := range want {
+		if parsed.Imports[key] != value {
+			t.Errorf("import map %s = %q, want %q", key, parsed.Imports[key], value)
+		}
+	}
+	for _, name := range builtinModules {
+		specifier := moduleSpecifier(name)
+		value := parsed.Imports[specifier]
+		// A production build inserts the content hash before the extension, so
+		// the test checks the served directory and the module suffix.
+		if !strings.HasPrefix(value, "/static/assets/bd/"+name) ||
+			!strings.HasSuffix(value, ".mjs") {
+			t.Errorf(
+				"import map %s = %q, want a file named %s.mjs under static/assets/bd",
+				specifier, value, name,
+			)
+		}
+	}
+	if got := len(parsed.Imports); got != len(want)+len(builtinModules) {
+		t.Errorf("import map has %d entries, want %d", got, len(want)+len(builtinModules))
+	}
+	mapAt := strings.Index(doc, `type="importmap"`)
+	if mapAt < 0 {
+		t.Fatal("no import map")
+	}
+	if first := strings.Index(doc, `type="module"`); first < mapAt {
+		t.Error("a module script comes before the import map")
+	}
+}
+
+// The import map must only name files the web build can serve. The source
+// files live under web/assets, which build.ts exposes under static/assets as
+// they are.
+func TestEveryBuiltinModuleHasASourceFile(t *testing.T) {
+	for _, name := range builtinModules {
+		path := filepath.Join("..", "..", "web", "assets", "bd", name+".mjs")
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("built-in module %s has no source: %v", name, err)
+		}
 	}
 }
 

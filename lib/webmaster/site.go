@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Napam/beaverdream"
 )
 
 // PostsPlaceholder marks where the code-owned post list goes inside the page.
@@ -293,6 +295,43 @@ const ZzfxPath = "/static/zzfx.js"
 // static root, and a 885-byte icon is not worth threading one through.
 const FaviconPath = "/static/assets/beaver.svg"
 
+// builtinModules are the opt-in page libraries served from static/assets/bd.
+// The code-owned import map gives each one the bare specifier
+// "beaverdream/<name>", and CheckPage accepts the same names.
+var builtinModules = []string{
+	"audio",
+	"canvas",
+	"characters",
+	"controls",
+	"entities",
+	"feel",
+	"net",
+	"paths",
+	"random",
+	"space",
+}
+
+// moduleSpecifier is the bare name the import map gives a built-in module.
+func moduleSpecifier(name string) string {
+	return "beaverdream/" + name
+}
+
+// moduleSpecifiers lists every built-in specifier in builtinModules order.
+func moduleSpecifiers() []string {
+	specifiers := make([]string, len(builtinModules))
+	for i, name := range builtinModules {
+		specifiers[i] = moduleSpecifier(name)
+	}
+	return specifiers
+}
+
+// modulePath is where a built-in module is served. A production build puts the
+// content hash in the file name, so a page loads the release it was built
+// with; a development build serves the source unhashed.
+func modulePath(name string) string {
+	return beaverdream.StaticRootPath("static/assets/bd/" + name + ".mjs")
+}
+
 // LiveCursor is what an open page has already shown. The page holds it as the
 // _bd signal and sends it whenever its stream opens, so a reconnect resumes
 // from the page, not from the start.
@@ -497,6 +536,11 @@ func SiteDoc(site Site, posts []Post) string {
 	}
 	if imports["zzfx"] == "" {
 		imports["zzfx"] = ZzfxPath
+	}
+	// The built-in modules are always mapped. An entry alone does not fetch a
+	// module: the page's own import does.
+	for _, name := range builtinModules {
+		imports[moduleSpecifier(name)] = modulePath(name)
 	}
 	// A map of strings always marshals, and Marshal escapes < and >, so a
 	// path cannot close the script tag.

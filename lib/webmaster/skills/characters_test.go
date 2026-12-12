@@ -10,21 +10,18 @@ import (
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-// charactersHarness runs the core from charactersReference with the vendored
-// three.js and drives every plan through scripted movement.
+// charactersHarness imports the characters module with the vendored three.js
+// and drives every plan through scripted movement. Importing the module alone
+// must add no globals and touch no browser service.
 const charactersHarness = `
-const fs = require('fs')
-const vm = require('vm')
-const { pathToFileURL } = require('url')
+import { pathToFileURL } from 'node:url'
 
 ;(async () => {
+const before = new Set(Object.keys(globalThis))
+const mod = await import(pathToFileURL(process.argv[2]).href)
+const out = { exports: Object.keys(mod), inert: Object.keys(globalThis).filter((k) => !before.has(k)) }
 const THREE = await import(pathToFileURL(process.argv[3]).href)
-const src = fs.readFileSync(process.argv[2], 'utf8')
-const ctx = {}
-vm.createContext(ctx)
-vm.runInContext(src, ctx)
-const out = { globals: Object.keys(ctx) }
-const kit = ctx.characterKit(THREE)
+const kit = mod.characterKit(THREE)
 const DT = 1 / 60, v = new THREE.Vector3()
 
 function world(obj) { obj.updateWorldMatrix(true, false); return obj.getWorldPosition(new THREE.Vector3()) }
@@ -67,7 +64,7 @@ function walk(r, speed, seconds, yaw, rec) {
   }
 }
 
-// The skill text's horse and recipes, built as a page would.
+// Test fixtures: a horse and a few built figures, made the way a page would.
 const horse = { plan: 'quadruped', height: 2, leg: 0.38, head: 0.15, eyes: 0.2, snout: 1.3, hoof: true, extras: ['ears', 'tail', 'mane'],
   colors: { main: '#a0704a', second: '#4b3426', muzzle: '#ead9c4' } }
 const dog = { plan: 'quadruped', height: 0.7, head: 0.27, leg: 0.32, build: 1, snout: 0.55, extras: ['floppy', 'tail'],
@@ -376,31 +373,6 @@ function blend(fps) {
   out.blob = [hi - lo > 0.1, bottom > -0.01]
 }
 
-// 2D: a kit made without three.js still has motion, and the documented
-// drawing math puts the lowest foot on the ground and a planted foot stays
-// put.
-{
-  const m = ctx.characterKit().motion({ legs: [{ L: 16, phase: 0 }, { L: 16, phase: 0.5 }], arms: 2, H: 48 })
-  let x = 0, worst = 0, under = 0, slide = 0
-  const planted = [null, null]
-  for (let f = 0; f < 240; f++) {
-    x += 40 * DT
-    m.update(DT, { speed: 40, vy: 0, grounded: true })
-    if (f < 60) continue
-    const hipY = m.hip + m.bodyY  // height above the ground
-    const feet = m.legs.map((l) => ({
-      x: x + 8 * Math.sin(l.thigh) + 8 * Math.sin(l.thigh - l.knee),
-      y: hipY - 8 * Math.cos(l.thigh) - 8 * Math.cos(l.thigh - l.knee),
-    }))
-    worst = Math.max(worst, Math.abs(Math.min(feet[0].y, feet[1].y)))
-    under = Math.min(under, feet[0].y, feet[1].y)
-    feet.forEach((p, i) => {
-      if (p.y < 0.01) { if (planted[i] == null) planted[i] = p.x; else slide = Math.max(slide, Math.abs(p.x - planted[i])) } else planted[i] = null
-    })
-  }
-  out.flat = [worst < 0.02, under > -0.02, slide < 0.2, m.arms.length]
-}
-
 // The 2D arm recipe (rotate by -swing, then -elbow) puts the hand where the
 // 3D rig does, seen from the side.
 {
@@ -443,7 +415,7 @@ function blend(fps) {
     knee = Math.min(knee, local(biped, world(l.knee)).z - (local(biped, world(l.hip)).z + local(biped, world(l.sole)).z) / 2)
   }))
   out.bend = {
-    'pet walk': bends({ plan: 'quadruped' }, 1.2), 'pet run': bends({ plan: 'quadruped' }, 5),
+    'pet walk': bends({ plan: 'quadruped', head: 0.28, leg: 0.3 }, 1.2), 'pet run': bends({ plan: 'quadruped', head: 0.28, leg: 0.3 }, 5),
     'dog walk': bends(dog, 1), 'dog run': bends(dog, 4), 'horse walk': bends(horse, 2), 'horse run': bends(horse, 8),
     'tall horse run': bends({ ...horse, leg: 0.5 }, 8),
   }
@@ -460,10 +432,10 @@ function blend(fps) {
     const head = bounds(r.parts.head[0]), torso = bounds(r.parts.torso[0])
     return { head: (head.max.y - head.min.y) / h, belly: torso.min.y / h, top: all.max.y }
   }
-  const pet = shareOf(kit.rig({ plan: 'quadruped', height: 1 }))
-  const plain = shareOf(kit.rig({ plan: 'quadruped', height: 1, extras: [] }))
+  const pet = shareOf(kit.rig({ plan: 'quadruped', height: 1, head: 0.28, leg: 0.3, eyes: 0.26 }))
+  const plain = shareOf(kit.rig({ plan: 'quadruped', height: 1, head: 0.28, leg: 0.3, eyes: 0.26, extras: [] }))
   const tall = shareOf(kit.rig({ plan: 'quadruped', height: 1, leg: 0.5, head: 0.14 }))
-  const bird = shareOf(kit.rig({ plan: 'flyer', height: 1 }))
+  const bird = shareOf(kit.rig({ plan: 'flyer', height: 1, head: 0.18, eyes: 0.24 }))
   out.pet = [pet.head > 0.45, pet.belly < 0.3, plain.top > 0.9 && plain.top < 1.05, tall.belly > 0.4, bird.head > 0.3]
 }
 
@@ -743,13 +715,13 @@ const lowest = (m) => { m.updateWorldMatrix(true, false); const pos = m.geometry
   walk(h, 2, 1, 0)
   const root = world(h.tail[0]).y, tipH = world(h.tailTip)
   const hooves = h.parts.foot.every((f) => f.geometry.type === 'CylinderGeometry')
-  const cat = kit.rig({ plan: 'quadruped' }), last = world(cat.tail[2]), end = world(cat.tailTip), base = world(cat.tail[0])
+  const cat = kit.rig({ plan: 'quadruped', extras: ['tail'] }), last = world(cat.tail[2]), end = world(cat.tailTip), base = world(cat.tail[0])
   out.horse = [hooves, tipH.y < root - 0.4, end.distanceTo(base) > last.distanceTo(base) + 0.05]
 }
 {
-  // Default bug: a ladybug on short legs with spots and antennae; the
-  // spider recipe keeps its long legs and no spots.
-  const bug = kit.rig({ plan: 'bug', height: 1 }), sp = kit.rig(recipes.spider[0])
+  // A bug with spots and antennae named in the spec; the spider fixture adds
+  // neither and keeps its long legs.
+  const bug = kit.rig({ plan: 'bug', height: 1, extras: ['spots', 'antennae'] }), sp = kit.rig(recipes.spider[0])
   bug.pose(DT, { grounded: true })
   out.ladybug = [bug.parts.spot.length === 5, bug.parts.antenna.length === 4, bug.motion.legs[0].L < 0.7, !sp.parts.spot,
     sp.motion.legs[0].L > 0.6]
@@ -775,7 +747,7 @@ const lowest = (m) => { m.updateWorldMatrix(true, false); const pos = m.geometry
   out.crab = [worst < 0.004, slide < 0.02, lifted > 50, Math.abs(r.motion.speed - 0.25) < 0.03]
 }
 
-// The text's recipes build, pose, and stand where they should.
+// The text's fixtures build, pose, and stand where they should.
 {
   const build = ([spec, fn]) => { const r = kit.rig(spec); fn(r, spec.height || 1.8); walk(r, 0.5, 1, 0); r.root.updateMatrixWorld(true); return r }
   const floor = (r) => Math.abs(bounds(r.root).min.y) < 0.05
@@ -793,56 +765,135 @@ const lowest = (m) => { m.updateWorldMatrix(true, false); const pos = m.geometry
   ]
 }
 
+// Customization stays reachable: spec proportions, colors, materials, shapes,
+// extras and face; every r.add kind and option; scale and remove.
+{
+  const colors = { main: '#123456', second: '#654321', skin: '#abcdef', hair: '#fedcba', muzzle: '#0f0f0f', eye: '#111111',
+    outline: '#222222', horn: '#333333', glass: '#444444' }
+  const r = kit.rig({ plan: 'biped', height: 1.6, build: 0.8, head: 0.2, eyes: 0.3, shade: 'smooth', outline: true,
+    colors, extras: ['cape', 'hat', 'ears', 'floppy', 'horns', 'tail', 'wings'], shapes: { head: 'box', torso: 'box' } })
+  r.pose(DT, { grounded: true }); r.root.updateMatrixWorld(true)
+  const torso = r.parts.torso[0]
+  const line = torso.children.find((c) => c.material.side === THREE.BackSide)
+  const bare = kit.rig({ plan: 'biped', colors, face: false, outline: false })
+  bare.pose(DT); bare.root.updateMatrixWorld(true)
+  out.custom = [
+    '#' + torso.material.color.getHexString() === '#123456',
+    torso.material.type === 'MeshStandardMaterial',
+    !!line && line.material.side === THREE.BackSide,
+    torso.geometry.type === 'BoxGeometry' && r.parts.head[0].geometry.type === 'BoxGeometry',
+    Math.abs(r.headR - 1.6 * 0.2) < 1e-9,
+    Math.abs(r.eyes[0].geometry.parameters.radius - 0.3 * r.headR) < 1e-9,
+    ['cape', 'hat', 'ears', 'horns', 'tail', 'wing'].every((n) => r.parts[n] && r.parts[n].length) && r.parts.ears.length === 4,
+    bare.eyes.length === 0 && !bare.parts.torso[0].children.some((c) => c.material.side === THREE.BackSide),
+  ]
+  const quad = kit.rig({ plan: 'quadruped', height: 1.4, leg: 0.42, snout: 1.2, hoof: true, length: 2,
+    extras: ['mane', 'tail', 'ears'] })
+  quad.pose(DT, { grounded: true }); quad.root.updateMatrixWorld(true)
+  out.quad = [Math.abs(quad.motion.legs[0].L - 1.4 * 0.42) < 1e-9,
+    quad.parts.foot.every((f) => f.geometry.type === 'CylinderGeometry'), quad.parts.snout.length > 0,
+    quad.parts.mane.length > 0, quad.tailHang === true, bounds(quad.root).getSize(new THREE.Vector3()).z > 1.5]
+  const bug = kit.rig({ plan: 'bug', height: 0.8, legs: 4, sideways: true, extras: ['spots', 'antennae'] })
+  out.bugFields = [bug.legs.length === 4, bug.motion.legs.every((l) => l.across !== 0), bug.parts.spot.length === 5,
+    bug.parts.antenna.length === 4]
+  out.flyer = [kit.rig({ plan: 'flyer', legs: 0 }).legs.length, kit.rig({ plan: 'flyer' }).legs.length > 0]
+
+  const add = kit.rig({ plan: 'biped', outline: true })
+  const kinds = { ball: [0.1], cap: [0.05, 0.2], box: [0.2, 0.1, 0.3], cone: [0.1, 0.2], cyl: [0.05, 0.2] }
+  const names = Object.keys(kinds)
+  const made = names.map((kind, i) => add.add({ on: i % 2 ? 'chest' : add.joints.head, kind, size: kinds[kind],
+    color: '#00ff00', at: [0, i * 0.1, 0], scale: [1, 2, 1], turn: [0, 0.2, 0], name: 'probe' + i }))
+  const spinner = add.add({ name: 'spinner', kind: 'box', size: [0.2, 0.02, 0.02], color: '#00ff00', at: [0, 1, 0], spin: ['z', 10] })
+  add.pose(DT)
+  const spun = spinner.parent.rotation.z
+  add.pose(DT)
+  const geometry = ['SphereGeometry', 'CapsuleGeometry', 'BoxGeometry', 'ConeGeometry', 'CylinderGeometry']
+  out.add = [
+    made.every((m, i) => m.geometry.type === geometry[i] && add.parts['probe' + i].length === 1),
+    made.every((m) => '#' + m.material.color.getHexString() === '#00ff00'),
+    made.every((m, i) => Math.abs(m.position.y - i * 0.1) < 1e-9 && Math.abs(m.position.x) < 1e-9),
+    made.every((m) => Math.abs(m.scale.y - 2) < 1e-9 && Math.abs(m.rotation.y - 0.2) < 1e-9),
+    made[0].parent === add.joints.head && made[1].parent === add.joints.chest,
+    add.parts.spinner.length === 1 && spinner.parent !== add.joints.chest && spinner.parent.rotation.z !== spun,
+  ]
+  const s = kit.rig({ plan: 'biped', outline: true }), body = s.parts.torso[0], ring = body.children[0], before = ring.scale.x
+  const scaled = s.scale(body, 2, 1, 1)
+  const scene = new THREE.Scene()
+  scene.add(s.root)
+  s.remove()
+  out.scale = [scaled === body, Math.abs(body.scale.x - 2) < 1e-9, ring.scale.x < before, s.root.parent === null]
+  const car = kit.rig({ plan: 'vehicle', colors })
+  out.specColors = ['#' + car.parts.cabin[0].material.color.getHexString() === '#444444',
+    '#' + car.parts.wheel[0].material.color.getHexString() === '#111111']
+}
+
 console.log(JSON.stringify(out))
 })().catch((e) => { console.error(e); process.exit(1) })
 `
 
-func TestCharactersReferenceCore(t *testing.T) {
+// charactersModule is the module the served page loads.
+func charactersModule(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.Abs("../../../web/assets/bd/characters.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCharactersRigAndMotion(t *testing.T) {
 	three, err := filepath.Abs("../../../web/vendor/three-v0.187.0.module.min.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := jsrun.Run(t, charactersReference, charactersHarness, three)
+	out := jsrun.RunModule(t, charactersModule(t), charactersHarness, three)
 	t.Logf("%s", out)
 	var got struct {
-		Globals []string
-		Plans   map[string][]bool
-		Ghost   bool
-		Walk    map[string][]bool
-		Remote  []bool
-		Arm2d   bool
-		Biped   []bool
-		Trot    []bool
-		Lean    []bool
-		Jump    []bool
-		Blend   []bool
-		Shapes  []bool
-		Look    []bool
-		Act     []bool
-		HandAct []float64
-		Vehicle []any
-		Wings   []any
-		Blob    []bool
-		Flat    []any
-		Pet     []bool
-		Eyes    []bool
-		EyesOn  []bool
-		Bend    map[string][]bool
-		Knee    bool
-		Serpent []bool
-		Fish    []bool
-		Ghostly []bool
-		Rolling []bool
-		Plane   []bool
-		Heli    []bool
-		Boat    []bool
-		Rocket  []bool
-		Balloon []bool
-		Recipes []bool
-		Clear   []bool
-		Horse   []bool
-		Ladybug []bool
-		Crab    []bool
+		Exports    []string
+		Inert      []string
+		Plans      map[string][]bool
+		Ghost      bool
+		Walk       map[string][]bool
+		Remote     []bool
+		Arm2d      bool
+		Biped      []bool
+		Trot       []bool
+		Lean       []bool
+		Jump       []bool
+		Blend      []bool
+		Shapes     []bool
+		Look       []bool
+		Act        []bool
+		HandAct    []float64
+		Vehicle    []any
+		Wings      []any
+		Blob       []bool
+		Pet        []bool
+		Eyes       []bool
+		EyesOn     []bool
+		Bend       map[string][]bool
+		Knee       bool
+		Serpent    []bool
+		Fish       []bool
+		Ghostly    []bool
+		Rolling    []bool
+		Plane      []bool
+		Heli       []bool
+		Boat       []bool
+		Rocket     []bool
+		Balloon    []bool
+		Recipes    []bool
+		Clear      []bool
+		Horse      []bool
+		Ladybug    []bool
+		Crab       []bool
+		Custom     []bool
+		Quad       []bool
+		BugFields  []bool
+		Flyer      []any
+		Add        []bool
+		Scale      []bool
+		SpecColors []bool
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)
@@ -853,7 +904,8 @@ func TestCharactersReferenceCore(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, s, want)
 		}
 	}
-	check("globals", got.Globals, "[characterKit]")
+	check("exports", got.Exports, "[characterKit]")
+	check("import adds no globals", got.Inert, "[]")
 	plans := []string{
 		"biped", "quadruped", "bug", "flyer", "blob", "serpent", "fish", "ghost",
 		"vehicle", "train", "plane", "helicopter", "boat", "rocket", "balloon",
@@ -929,7 +981,6 @@ func TestCharactersReferenceCore(t *testing.T) {
 	check("vehicle [wheels-roll nose-up legs eyes]", got.Vehicle, "[true true 0 0]")
 	check("wings [fold-narrower flap hover-flap hover-legs]", got.Wings, "[true true true 0]")
 	check("blob [hops above-ground]", got.Blob, "[true true]")
-	check("2D [on-ground none-under no-slide arms]", got.Flat, "[true true true 2]")
 	check(
 		"pet [big-head short-legs fits-height tall-legs-opt-in bird-head]",
 		got.Pet,
@@ -954,7 +1005,7 @@ func TestCharactersReferenceCore(t *testing.T) {
 	)
 	check("horse [hooves tail-hangs tail-tip-at-the-end]", got.Horse, "[true true true]")
 	check(
-		"bug [ladybug-spots antennae short-legs spider-unspotted spider-long-legs]",
+		"bug [spots antennae short-legs spider-unspotted spider-long-legs]",
 		got.Ladybug,
 		"[true true true true true]",
 	)
@@ -1005,4 +1056,100 @@ func TestCharactersReferenceCore(t *testing.T) {
 		got.Recipes,
 		"[true true true true true true true]",
 	)
+	check(
+		"custom [main-color material outline shapes head-size eye-size extras no-face]",
+		got.Custom,
+		"[true true true true true true true true]",
+	)
+	check(
+		"quadruped spec [leg hooves snout mane tail-hangs length]",
+		got.Quad,
+		"[true true true true true true]",
+	)
+	check("bug spec [leg-count sideways spots antennae]", got.BugFields, "[true true true true]")
+	check("flyer [legs-0 hovers normal-legs]", got.Flyer, "[0 true]")
+	check(
+		"add [kinds names colors at scale-turn joint spin]",
+		got.Add,
+		"[true true true true true true]",
+	)
+	check("scale and remove [scale stretch outline root-gone]", got.Scale, "[true true true true]")
+	check("spec colors [glass tire]", got.SpecColors, "[true true]")
+}
+
+// characters2DHarness imports the same module with no three.js and draws a
+// walk from motion alone.
+const characters2DHarness = `
+import { pathToFileURL } from 'node:url'
+
+;(async () => {
+const before = new Set(Object.keys(globalThis))
+const mod = await import(pathToFileURL(process.argv[2]).href)
+const out = { exports: Object.keys(mod), inert: Object.keys(globalThis).filter((k) => !before.has(k)) }
+const kit = mod.characterKit()
+out.shape = [typeof kit.motion, typeof kit.look, typeof kit.rig, Array.isArray(kit.plans), kit.plans.length]
+const pal = ['#111111', '#222222']
+const look = kit.look('ada', { palette: pal, extras: ['cape'], chance: 1 })
+out.look = [pal.includes(look.colors.main), pal.includes(look.colors.second), look.extras.length === 1]
+const neutral = kit.look('ada'), neutralPal = ['#8f8f8f', '#5f5f5f']
+out.lookNeutral = [neutralPal.includes(neutral.colors.main), neutralPal.includes(neutral.colors.second), neutral.colors.main !== neutral.colors.second]
+
+const DT = 1 / 60
+const m = kit.motion({ legs: [{ L: 16, phase: 0 }, { L: 16, phase: 0.5 }], arms: 2, H: 48 })
+let x = 0, worst = 0, under = 0, slide = 0
+const planted = [null, null]
+for (let f = 0; f < 240; f++) {
+  x += 40 * DT
+  m.update(DT, { speed: 40, vy: 0, grounded: true })
+  if (f < 60) continue
+  const hipY = m.hip + m.bodyY  // height above the ground
+  const feet = m.legs.map((l) => ({
+    x: x + 8 * Math.sin(l.thigh) + 8 * Math.sin(l.thigh - l.knee),
+    y: hipY - 8 * Math.cos(l.thigh) - 8 * Math.cos(l.thigh - l.knee),
+  }))
+  worst = Math.max(worst, Math.abs(Math.min(feet[0].y, feet[1].y)))
+  under = Math.min(under, feet[0].y, feet[1].y)
+  feet.forEach((p, i) => {
+    if (p.y < 0.01) { if (planted[i] == null) planted[i] = p.x; else slide = Math.max(slide, Math.abs(p.x - planted[i])) } else planted[i] = null
+  })
+}
+out.flat = [worst < 0.02, under > -0.02, slide < 0.2, m.arms.length]
+const n = kit.motion({ legs: [{ L: 10 }], H: 20 })
+out.separate = [n !== m, n.t === 0, n.legs.length === 1, m.legs.length === 2]
+console.log(JSON.stringify(out))
+})().catch((e) => { console.error(e); process.exit(1) })
+`
+
+func TestCharacters2D(t *testing.T) {
+	out := jsrun.RunModule(t, charactersModule(t), characters2DHarness, "")
+	t.Logf("%s", out)
+	var got struct {
+		Exports     []string
+		Inert       []string
+		Shape       []any
+		Look        []bool
+		LookNeutral []bool
+		Flat        []any
+		Separate    []bool
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	check := func(name string, have any, want string) {
+		t.Helper()
+		if s := fmt.Sprint(have); s != want {
+			t.Errorf("%s = %s, want %s", name, s, want)
+		}
+	}
+	check("exports", got.Exports, "[characterKit]")
+	check("import adds no globals", got.Inert, "[]")
+	check(
+		"kit without three.js [motion look rig plans plan-count]",
+		got.Shape,
+		"[function function function true 15]",
+	)
+	check("look without three.js [main second extras]", got.Look, "[true true true]")
+	check("look defaults stay neutral [main second apart]", got.LookNeutral, "[true true true]")
+	check("2D [on-ground none-under no-slide arms]", got.Flat, "[true true true 2]")
+	check("two motions [independent fresh legs legs]", got.Separate, "[true true true true]")
 }

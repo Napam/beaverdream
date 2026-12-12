@@ -2,124 +2,72 @@ package skills
 
 // controlsReference is the controls skill: how a page with movement should
 // feel. The model reads it with load_skill, so it arrives as a tool result
-// and never in the prompt prefix. The script block is run by
-// controls_test.go, which checks the landing, the wall, the jump height,
-// the coyote time, the buffer, frame-rate independence and the keys: typing
-// in a form, shortcuts, a stray keyup and keys let go under Cmd; change both
-// together.
+// and never in the prompt prefix. controls_test.go runs the module behind it
+// and checks the landing, the wall, the jump height, the coyote time, the
+// buffer, frame-rate independence and the input guards: two keys for one
+// action, held and repeat edges, a form, shortcuts, focus loss and keys
+// outside the play area; change both together.
 const controlsReference = `CONTROLS REFERENCE:
 Use this when you build or change a world someone moves through. Make it feel
 good without being asked. Start from the nearest GENRES line, then tune it to
 this world with TUNING: a heavy mech and a squirrel should not move alike.
 
-This platformer core is tested. Reuse helpers already on the page. Copy only
-the functions you need, with their dependencies intact, for any genre:
+Import the tested helpers. The page owns the bindings, its one frame loop and
+its drawing; neither helper draws or starts a loop of its own:
 
-<script>
-var game = (function () {
-  var T = 32, MAP = [  // constant, never random
-    '##########',
-    '#........#',
-    '#........#',
-    '#....###.#',
-    '#........#',
-    '##########']
-  var W = MAP[0].length * T, H = MAP.length * T
-  var SPEED = 220, START = 14, STOP = 18  // px/s, ease rates per second
-  var GRAVITY = 1800, MAX_FALL = 900, JUMP = Math.sqrt(2 * GRAVITY * 80)  // 80px
-  var KEYS = { ArrowLeft: 1, ArrowRight: 1, KeyA: 1, KeyD: 1, ArrowUp: 2, Space: 2, KeyW: 2 }  // 2 jumps
-  var me = { x: 48, y: 132, w: 20, h: 28, vx: 0, vy: 0, ground: false, coyote: 0, buffer: 0 }
-  var keys = {}
+<script type="module">
+import { bindKeys, platformer } from 'beaverdream/controls'
 
-  function press(code) {
-    if (!keys[code] && KEYS[code] === 2) me.buffer = 0.12
-    keys[code] = true
-  }
-  function release(code) {
-    if (!keys[code]) return  // never pressed here: typed into a form
-    if (KEYS[code] === 2 && me.vy < 0) me.vy *= 0.5
-    keys[code] = false
-  }
-  addEventListener('keydown', function (e) {
-    if (!KEYS[e.code] || e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return
-    if (e.metaKey || e.ctrlKey || e.altKey) return  // a shortcut, and macOS sends no keyup after Cmd
-    if (e.code.indexOf('Key') !== 0) e.preventDefault()  // arrows and Space scroll
-    press(e.code)
-  })
-  addEventListener('keyup', function (e) {
-    if (e.key === 'Meta') keys = {}  // macOS sent no keyup for keys let go under Cmd
-    release(e.code)
-  })
-  addEventListener('blur', function () { keys = {} })
+const MAP = [  // constant, never random
+  '##########',
+  '#........#',
+  '#........#',
+  '#....###.#',
+  '#........#',
+  '##########']
+let inPlay = true  // false while a menu, a dialog or a field should own the keys
+const keys = bindKeys({
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right',
+  ArrowUp: 'jump', KeyW: 'jump', Space: 'jump'
+}, { active: () => inPlay })
+const player = platformer({
+  map: MAP, tileSize: 32,
+  body: { x: 48, y: 132, w: 20, h: 28 },
+  speed: 220, start: 14, stop: 18,
+  gravity: 1800, maxFall: 900, jumpSpeed: Math.sqrt(2 * 1800 * 80)
+})
 
-  function held(a, b) { return keys[a] || keys[b] ? 1 : 0 }
-  function ease(v, target, k, dt) { return target + (v - target) * Math.exp(-k * dt) }
-  function solid(tx, ty) { return !MAP[ty] || !MAP[ty][tx] || MAP[ty][tx] === '#' }
-  function hits() {
-    for (var ty = Math.floor(me.y / T); ty <= Math.floor((me.y + me.h - 0.001) / T); ty++)
-      for (var tx = Math.floor(me.x / T); tx <= Math.floor((me.x + me.w - 0.001) / T); tx++)
-        if (solid(tx, ty)) return true
-    return false
-  }
-
-  function update(dt) {
-    var dir = held('ArrowRight', 'KeyD') - held('ArrowLeft', 'KeyA')
-    var vx = me.vx, vy = me.vy
-    me.vx = ease(vx, dir * SPEED, (dir ? START : STOP) * (me.ground ? 1 : 0.6), dt)
-    me.coyote = me.ground ? 0.1 : me.coyote - dt
-    me.buffer -= dt
-    if (me.buffer > 0 && me.coyote > 0) { vy = -JUMP; me.buffer = me.coyote = 0 }
-    me.vy = Math.min(vy + GRAVITY * dt, MAX_FALL)
-
-    var dx = (vx + me.vx) / 2 * dt  // the average speed is right at any fps
-    me.x += dx
-    if (hits()) {
-      me.x = dx > 0 ? Math.floor((me.x + me.w) / T) * T - me.w : (Math.floor(me.x / T) + 1) * T
-      me.vx = 0
-    }
-    var dy = (vy + me.vy) / 2 * dt
-    me.y += dy
-    me.ground = false
-    if (hits()) {
-      if (dy > 0) { me.y = Math.floor((me.y + me.h) / T) * T - me.h; me.ground = true }
-      else me.y = (Math.floor(me.y / T) + 1) * T
-      me.vy = 0
-    }
-  }
-
-  var last = 0
-  function frame(now) {
-    var dt = last ? Math.min((now - last) / 1000, 1 / 30) : 0
-    last = now
-    update(dt)
-    draw(me)
-    requestAnimationFrame(frame)
-  }
+let last = 0
+function frame(now) {
+  const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 0
+  last = now
+  for (const a of ['left', 'right', 'jump'])
+    if (keys.held(a)) player.press(a)
+    else player.release(a)
+  player.update(dt)
+  draw(player.me)  // the page's own canvas or DOM
+  keys.clearEdges()
   requestAnimationFrame(frame)
-  return { me: me, press: press, release: release, update: update, W: W, H: H }
-})()
+}
+requestAnimationFrame(frame)
 </script>
 
-- draw(me) is your canvas or DOM and only draws. game wraps the core so it
-  can share a page with the shared-play example in the system prompt. Then
-  that example's me is game.me, its bounds are game.W and game.H, not 100,
-  and one frame loop runs.
-- Stopping eases at least as fast as starting, both 0.6 as fast in the air.
-  Keep any speed times 1/30 under one tile, or bodies pass through walls.
-- If the world does not fill the page, skip keys while it is off screen.
-- Top-down: no gravity, ease vy like vx, divide the input by Math.hypot(dx, dy)
-  when it is over 1. Facing is the last nonzero input.
-- Grid: move to the next tile center at a fixed speed. A step that would pass
-  it stops there, takes the queued turn if open, and spends the rest. Never
-  test x % T === 0.
-- Steps: one tile per press, tweened over 0.1s. A held key repeats after 0.18s,
-  then 8 a second; a press mid-step is kept. Snake: a fixed tick, two queued
-  turns, no reversing.
-- 3D: import * as THREE from 'three' in a module script. rotation.order
-  'YXZ'; yaw and pitch -= movementX and movementY * 0.0025, pitch clamped to
-  -1.4..1.4. Forward (-sin yaw, 0, -cos yaw) and right (cos yaw, 0, -sin yaw)
-  sum, normalized, eased. Move x then z, each against walls, so the player
-  slides.
+- Input: a binding maps KeyboardEvent.code to an action, so two keys can share
+  one action. held is read every frame; pressed and released are edges since
+  the last clearEdges, for one-shot actions like use or attack. A repeated
+  keydown keeps held and adds no edge, and press ignores an already held
+  action, so holding jump does not bounce on landing. Touch feeds the same
+  check, for example const on = a => keys.held(a) || touch[a], so a held
+  touch button behaves like a held key.
+- active runs on each keydown. While it returns false, bound keys and scroll
+  prevention stay with the page: a field, a menu, a shortcut or a seam
+  outside the play area keeps its own keys. Losing focus releases what was
+  held, so a missed keyup cannot run the body on.
+- dt is seconds. Clamp it to 1/30 so a stalled tab does not step the body
+  through a wall. Run the camera in the same frame: no second loop.
+- The box: stopping eases at least as fast as starting, both 0.6 as fast in
+  the air. Keep speed times 1/30 under one tile. Air control is the 0.6.
 
 CAMERAS: after the player moves, lerp(goal, 1 - Math.exp(-k * dt)). Snap on
 the first frame and after a respawn. A fixed factor like 0.1 jitters.
@@ -140,8 +88,6 @@ listed below.
 - Weight is how fast speed changes. A high START and STOP is snappy and
   light; a low one is heavy, icy or a vehicle. A STOP lower than START
   slides. Never zero: instant speed feels like a cursor, not a body.
-- Air control is the 0.6 in the core: 1 steers freely, 0.2 commits to the
-  jump. Lower suits weight, higher suits a precise platformer.
 - Design a jump by height and time to the top, then work out the rest:
   GRAVITY = 2 * height / time^2, JUMP = GRAVITY * time. 0.3s is snappy, 0.5s
   floaty. Falling faster than rising (gravity x1.5 to x2 on the way down)
@@ -156,14 +102,36 @@ listed below.
   pendulum, a ghost passes through walls, a tank turns before it drives.
   Build that from the same parts: ease rates, gravity, what blocks.
 
+From the same parts, other styles:
+- Top-down: no gravity, ease vy like vx, divide the input by Math.hypot(dx, dy)
+  when it is over 1. Facing is the last nonzero input.
+- Grid: move to the next tile center at a fixed speed. A step that would pass
+  it stops there, takes the queued turn if open, and spends the rest. Never
+  test x % T === 0.
+- Steps: one tile per press, tweened over 0.1s. A held key repeats after
+  0.18s, then 8 a second; a press mid-step is kept. Snake: a fixed tick, two
+  queued turns, no reversing.
+- 3D: import * as THREE from 'three' in a module script. rotation.order
+  'YXZ'; yaw and pitch -= movementX and movementY * 0.0025, pitch clamped to
+  -1.4..1.4. Forward (-sin yaw, 0, -cos yaw) and right (cos yaw, 0, -sin yaw)
+  sum, normalized, eased. Move x then z, each against walls, so the player
+  slides.
+
+SHARED PLAY: your avatar, physics and camera are local. With the net helper,
+the module already posts a pose at most every 80 ms while moving and every
+1.5 s at rest, with a timer while hidden. Send a lasting world change as one
+row and let it own the cadence; never add a second loop or send timer for
+movement. Load the multiplayer skill for presence, rounds, hits and shared
+actors.
+
 GENRES: starting points, not rules.
 - FPS: first person. Walk 4.5 m/s, Shift x1.6, Space jump, C crouch at half
   speed, start k 10, stop k 15, FOV 75.
-- Third-person action: third person, jumps like the core.
+- Third-person action: third person, jumps like the box.
 - Farm or cozy sim: top-down at k 4 from a high 3/4 view, 3 to 4 tiles/s, E
   uses the highlighted tile in front. No mouse look.
 - Top-down RPG: 8-way, 4 to 6 tiles/s, k 15.
-- Platformer: the core with side-scroll, jumps 2 to 3 tiles, x1.5 gravity
+- Platformer: the box with side-scroll, jumps 2 to 3 tiles, x1.5 gravity
   while falling.
 - Pacman: grid, the whole maze in view, 7 to 8 tiles/s.
 - Sokoban, roguelike: steps, and the camera snaps per room.
@@ -171,14 +139,4 @@ GENRES: starting points, not rules.
   sideways speed eased to 0 at k 6 (2 to drift). Never instant top speed.
 - Flight, space: chase at k 6. W thrusts along facing, A/D roll, mouse pitch.
   No gravity, drag k 0.3, a top speed, no stop on release.
-- Multiplayer: your avatar, physics and camera are local. A row carries
-  position, facing and look; others ease to their newest row at k 10 and snap
-  past a few tiles. Load the multiplayer skill for cadence, presence and
-  shared actors.
-
-ROWS: a step or grid world sends one row per step, and again every 2s while
-still. A world change (a block, a pellet, a lap) is one row in a slow key. Only
-a purely time-driven ambient mover can follow one server clock everywhere.
-Draw another visitor only while bd.here() lists them. Run shared reactive
-actors only where bd.host() is true, and resume them from the newest snapshot.
 `

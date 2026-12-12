@@ -11,10 +11,11 @@ the error beacon. The document is built in `lib/webmaster/site.go`; see
   CSS and JavaScript run as the page. Do not reintroduce an iframe or strip
   scripts; sabotage is the point. Post bodies stay escaped.
 - The only fixed markup is the document shell, the import map that gives
-  `three` and `three/addons` to three.js 0.187 and `zzfx` to ZzFX 1.4.0
-  (vendored in `web/vendor`, so pages need no CDN), Datastar and the live
-  stream mount, the live script, the `bd-posts` container, the `bd-state` JSON
-  tag, the small account link, and the busy spinner.
+  `three` and `three/addons` to three.js 0.187 and `zzfx` to ZzFX 1.4.0 (both
+  vendored in `web/vendor`), `beaverdream/<name>` to each built-in page
+  library, Datastar and the live stream mount, the live script, the `bd-posts`
+  container, the `bd-state` JSON tag, the small account link, and the busy
+  spinner.
 - The spinner is inline-styled and patched by the stream while a rewrite is
   queued or running, so a model stylesheet cannot move or hide it.
 - `BaseCSS` styles only code-owned markup (posts, the account link) and the
@@ -37,6 +38,29 @@ The seed page reads like a plain light page with a post form. Do not mention
 rewriting, AI, or the gimmick in its header, form or footer; the first post is
 the reveal. Keep the seed in the world's `000001_init.sql` and the form example
 in the system prompt in sync.
+
+### Built-in page modules
+
+- `beaverdream/net`, `beaverdream/random`, `beaverdream/paths`,
+  `beaverdream/space`, `beaverdream/canvas`, `beaverdream/characters`,
+  `beaverdream/audio`, `beaverdream/feel`, `beaverdream/controls` and
+  `beaverdream/entities` are opt-in ES modules. The source is
+  `web/assets/bd/<name>.mjs`, and the production URL carries the content hash.
+- The import map always holds an entry for each, but an entry fetches nothing.
+  A page imports a factory and calls it; that call starts the feeds, input or
+  loop it needs. A module adds no global, and it reads `bd`, the document and
+  timers when constructed, so two tabs stay independent.
+- Keep setup, input handlers and the frame loop together in the module script.
+  Its names are private: wire buttons there with `addEventListener`.
+- The library hands back the page's own look. `characterKit` falls back to
+  neutral gray shapes with no outline or extras, and `createMusic` ships the
+  player and instrument rows, not a song; the page supplies palette, art and
+  the song data.
+- The module and its import path are a contract. A deploy fixes a module for
+  the next load, an open tab keeps what it loaded, and saved rows and names
+  keep their shape under the same import.
+- A page that still copies a helper into its own script keeps working. Only an
+  explicit edit moves it to the module.
 
 ## Posts
 
@@ -295,11 +319,15 @@ the shared values; restores keep them and take the old schema.
   window, the match and rules handling and the error reports. The model writes
   `reduce`, `render`, its send cadence and when to offer the next match, so
   those are the parts a bad page can get wrong.
-- The multiplayer skill's core restores the visitor on the first moves render
-  and owns the send cadence, including a timer heartbeat when the tab is
-  hidden. Only the host steps shared actors; other pages ease toward its
-  snapshots. The board can validate moves in row order. The optional rounds
-  feed accepts one start per match and folds host-written departures.
+- `createNet` from `beaverdream/net` restores the visitor on the first moves
+  render and owns the send cadence, including a timer heartbeat when the tab is
+  hidden. It copies the starting pose; update `net.me` or call `net.pose(x, y)`
+  after construction. Only the host steps shared actors; other pages ease
+  toward its snapshots. The board can validate moves in row order. The optional
+  rounds feed accepts one start per match and folds host-written departures.
+- The `refused` hook gets the feed's journal key for a refused write, or the
+  key with `-full` appended for an oversized payload. A change that would
+  grow a board too big to snapshot reports `board-full`.
 - The log is public, so the reducer, not the server, rejects illegal rows.
 
 ### Clearing a key
@@ -325,8 +353,8 @@ row from an older match it has not read, which covers a stream that was down.
   is too long is refused and reported once per name.
 - The prompt has the model save what a reload would lose (position, camera,
   picks, settings) and restore it, unasked; it forbids touching localStorage
-  directly. The multiplayer core restores from the viewer's newest motion
-  row, then the save, then the fixed spawn.
+  directly. `createNet` restores from the viewer's newest motion row, then the
+  save, then the fixed spawn.
 - Save names are namespaced by the world id, not the slug, so a reused slug
   does not load a deleted world's saves. Saves outlive world reset; pages
   check what they load.

@@ -3,20 +3,22 @@ package webmaster
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
-	"github.com/Napam/beaverdream/lib/webmaster/skills"
 )
+
+// netModule is the served multiplayer source the example imports. The path
+// is relative to this package's directory when go test runs.
+const netModule = "../../web/assets/bd/net.mjs"
 
 // runtimeHarness runs the real client runtime against a scripted server. Each
 // scenario names the steps a page takes and the rows the live stream pushes;
 // the harness reports the feed, what the server was asked, the beacons sent,
 // the events dispatched and what each append resolved to.
 const runtimeHarness = `
-const fs = require('fs')
-const src = fs.readFileSync(process.argv[2], 'utf8')
 const scenario = process.argv[3]
 
 const config = JSON.stringify({
@@ -216,10 +218,15 @@ function startSpot() {
   return spot
 }
 
-// exampleRun attaches the multiplayer core to the real runtime.
+// exampleRun attaches the multiplayer core to the real runtime. The module is
+// imported by runRuntime; this page declares its feeds and one loop.
 function exampleRun() {
-  /* journal example */
-  Object.assign(net.me, { x: 50, y: 50, look: 'hero' })
+  const net = createNet({
+    moves: window.bd.journal('moves'),
+    board: window.bd.journal('board'),
+    acts: window.bd.journal('acts'),
+    sim: window.bd.journal('sim')
+  }, { me: { x: 50, y: 50, look: 'hero' } })
   return {
     tick: () => net.frame(0.016),
     me: () => net.me,
@@ -780,14 +787,22 @@ type runtimeResult struct {
 
 func runRuntime(t *testing.T, scenario string) runtimeResult {
 	t.Helper()
-	harness := runtimeHarness
+	var out []byte
 	if strings.HasPrefix(scenario, "example") {
-		body, _ := skills.Body("multiplayer")
-		_, example, _ := strings.Cut(body, "<script>")
-		example, _, _ = strings.Cut(example, "</script>")
-		harness = strings.Replace(harness, "/* journal example */", example, 1)
+		const imports = `
+import { pathToFileURL } from 'node:url'
+const { createNet } = await import(pathToFileURL(process.argv[2]).href)
+`
+		classic := strings.TrimSuffix(strings.TrimPrefix(JournalRuntime, "<script>"), "</script>")
+		harness := imports + "const src = " + strconv.Quote(classic) + "\n" + runtimeHarness
+		out = jsrun.RunModule(t, netModule, harness, scenario)
+	} else {
+		const source = `
+const fs = require('node:fs')
+const src = fs.readFileSync(process.argv[2], 'utf8')
+`
+		out = jsrun.Run(t, JournalRuntime, source+runtimeHarness, scenario)
 	}
-	out := jsrun.Run(t, JournalRuntime, harness, scenario)
 	var got runtimeResult
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)

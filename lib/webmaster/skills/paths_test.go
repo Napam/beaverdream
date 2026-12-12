@@ -8,19 +8,17 @@ import (
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-// pathsHarness runs the core from pathsReference on hand-built maps and
-// reports what the paths did.
+// pathsHarness imports paths.mjs and reports what the paths did on hand-built
+// maps.
 const pathsHarness = `
-const fs = require('fs')
-const vm = require('vm')
-const src = fs.readFileSync(process.argv[2], 'utf8')
 const out = {}
 
-const ctx = { Math }
-vm.createContext(ctx)
-vm.runInContext(src, ctx)
-out.globals = Object.keys(ctx).filter((k) => k !== 'Math')
-const paths = ctx.paths
+;(async () => {
+const src = process.argv[2]
+const url = src.startsWith('file:') ? src : new URL('file://' + src).href
+const paths = await import(url)
+
+out.exports = Object.keys(paths).sort()
 
 // A seeded random, so the maze is the same every run.
 let seed = 7
@@ -46,14 +44,6 @@ function legal(open, from, path) {
   }
   return true
 }
-
-// Heap: pops in key order.
-const q = paths.heap()
-const keys = []
-for (let i = 0; i < 200; i++) { const k = rand(); keys.push(k); q.push(i, k) }
-const popped = []
-while (q.size()) popped.push(keys[q.pop()])
-out.heapSorted = popped.length === 200 && popped.every((k, i) => !i || popped[i - 1] <= k)
 
 // Open ground: a diagonal is five diagonal steps.
 let open = grid(new Set())
@@ -195,14 +185,14 @@ out.bigMs = Date.now() - t0
 out.bigCorner = Math.round(big.dist(0.5, 0.5) * 100) / 100
 
 console.log(JSON.stringify(out))
+})().catch((e) => { console.error(e); process.exit(1) })
 `
 
-func TestPathsReferenceCore(t *testing.T) {
-	out := jsrun.Run(t, pathsReference, pathsHarness, "")
+func TestPathsModule(t *testing.T) {
+	out := jsrun.RunModule(t, bdModulePath(t, "paths"), pathsHarness, "")
 	t.Logf("%s", out)
 	var got struct {
-		Globals    []string
-		HeapSorted bool
+		Exports    []string
 		Open       []any
 		SameCell   []any
 		OffMap     []any
@@ -228,11 +218,8 @@ func TestPathsReferenceCore(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)
 	}
-	if fmt.Sprint(got.Globals) != "[paths]" {
-		t.Errorf("the core declares globals %v, want only paths", got.Globals)
-	}
-	if !got.HeapSorted {
-		t.Error("the heap did not pop in key order")
+	if fmt.Sprint(got.Exports) != "[apart follow map]" {
+		t.Errorf("the module exports %v, want [apart follow map]", got.Exports)
 	}
 	if fmt.Sprint(got.Open) != "[5 true 7.071]" || fmt.Sprint(got.SameCell) != "[0 true]" {
 		t.Errorf(
@@ -310,5 +297,110 @@ func TestPathsReferenceCore(t *testing.T) {
 			got.BigMs,
 			got.BigCorner,
 		)
+	}
+}
+
+// pathsTerrainHarness feeds cave and maze passability into paths.map, so the
+// generators and the router are exercised as one page uses them.
+const pathsTerrainHarness = `
+const out = {}
+
+;(async () => {
+const src = process.argv[2]
+const pathsUrl = src.startsWith('file:') ? src : new URL('file://' + src).href
+const paths = await import(pathsUrl)
+const random = await import(new URL('random.mjs', pathsUrl).href)
+
+const at = (p) => [Math.floor(p.x), Math.floor(p.y)]
+function legal(open, from, path) {
+  let a = at(from)
+  for (const p of path) {
+    const b = at(p)
+    if (!open(b[0], b[1])) return false
+    if (Math.abs(b[0] - a[0]) > 1 || Math.abs(b[1] - a[1]) > 1) return false
+    if (b[0] !== a[0] && b[1] !== a[1] && (!open(b[0], a[1]) || !open(a[0], b[1]))) return false
+    a = b
+  }
+  return true
+}
+function cost(from, path) {
+  let c = 0, a = from
+  for (const p of path) { c += Math.hypot(p.x - a.x, p.y - a.y); a = p }
+  return c
+}
+function firstOpen(area) {
+  for (let y = 0; y < area.h; y++) for (let x = 0; x < area.w; x++) if (!area.wall(x, y)) return [x, y]
+  return null
+}
+// farthest walks the open cells and returns the one with the most steps from
+// start, so the route crosses the whole area.
+function farthest(area, start) {
+  const seen = new Set([start.join()]), todo = [[start[0], start[1], 0]]
+  let best = [start[0], start[1]], bestN = 0
+  while (todo.length) {
+    const [x, y, n] = todo.shift()
+    if (n > bestN) { bestN = n; best = [x, y] }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy
+      if (area.wall(nx, ny) || seen.has(nx + ',' + ny)) continue
+      seen.add(nx + ',' + ny)
+      todo.push([nx, ny, n + 1])
+    }
+  }
+  return best
+}
+
+const cv = random.cave(60, 40, random.rng('cave:7'))
+const cvOpen = (x, y) => !cv.wall(x, y)
+const cs = firstOpen(cv), cg = farthest(cv, cs)
+const cm = paths.map(cv.w, cv.h, 1, cvOpen)
+const cr = cm.find(cs[0] + 0.5, cs[1] + 0.5, cg[0] + 0.5, cg[1] + 0.5, 1e6)
+const cf = cm.flow()
+cf.build([{ x: cg[0] + 0.5, y: cg[1] + 0.5 }])
+out.cave = [
+  cr.reached,
+  legal(cvOpen, { x: cs[0] + 0.5, y: cs[1] + 0.5 }, cr),
+  Math.abs(cost({ x: cs[0] + 0.5, y: cs[1] + 0.5 }, cr) - cf.dist(cs[0] + 0.5, cs[1] + 0.5)) < 1e-9,
+  Math.max(Math.abs(cg[0] - cs[0]), Math.abs(cg[1] - cs[1])),
+]
+// A wall cell is not a start, so passability is read from the generated area.
+let wall = null
+for (let y = 0; y < cv.h && !wall; y++) for (let x = 0; x < cv.w; x++) if (cv.wall(x, y)) { wall = [x, y]; break }
+out.wallStart = cm.find(wall[0] + 0.5, wall[1] + 0.5, cs[0] + 0.5, cs[1] + 0.5)
+
+const mz = random.maze(10, 7, random.rng('maze:3'), 0)
+const mzOpen = (x, y) => !mz.wall(x, y)
+const ms = firstOpen(mz), mg = farthest(mz, ms)
+const mm = paths.map(mz.w, mz.h, 1, mzOpen)
+const mr = mm.find(ms[0] + 0.5, ms[1] + 0.5, mg[0] + 0.5, mg[1] + 0.5, 1e6)
+out.maze = [mr.reached, legal(mzOpen, { x: ms[0] + 0.5, y: ms[1] + 0.5 }, mr)]
+
+console.log(JSON.stringify(out))
+})().catch((e) => { console.error(e); process.exit(1) })
+`
+
+func TestPathsTerrainModule(t *testing.T) {
+	out := jsrun.RunModule(t, bdModulePath(t, "paths"), pathsTerrainHarness, "")
+	t.Logf("%s", out)
+	var got struct {
+		Cave      []any
+		WallStart any
+		Maze      []bool
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	cave := got.Cave
+	if len(cave) != 4 || cave[0] != true || cave[1] != true || cave[2] != true {
+		t.Errorf("cave route [reached legal flow-agrees span] = %v; want all true", cave)
+	}
+	if span, ok := cave[3].(float64); !ok || span < 20 {
+		t.Errorf("cave route spans %v cells, want a route across the cave", cave[3])
+	}
+	if got.WallStart != nil {
+		t.Errorf("a route from inside a wall = %v, want nil", got.WallStart)
+	}
+	if fmt.Sprint(got.Maze) != "[true true]" {
+		t.Errorf("maze route [reached legal] = %v, want [true true]", got.Maze)
 	}
 }

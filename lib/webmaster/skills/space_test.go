@@ -8,19 +8,17 @@ import (
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-// spaceHarness runs the core from spaceReference with frames driven by hand and
-// reports what the numbers did.
+// spaceHarness imports space.mjs with frames driven by hand and reports what
+// the numbers did.
 const spaceHarness = `
-const fs = require('fs')
-const vm = require('vm')
-const src = fs.readFileSync(process.argv[2], 'utf8')
 const out = {}
 
-const ctx = {}
-vm.createContext(ctx)
-vm.runInContext(src, ctx)
-out.globals = Object.keys(ctx)
-const space = ctx.space
+;(async () => {
+const src = process.argv[2]
+const url = src.startsWith('file:') ? src : new URL('file://' + src).href
+const space = await import(url)
+
+out.exports = Object.keys(space).sort()
 
 // 2D: 20 by 10 cells of 10 px, a wall at column 10 and another at column 19.
 let g = space.grid(20, 10, 1, 10)
@@ -105,13 +103,14 @@ h.near(1, 1, 0, 5, (e) => none.push(e.id))
 out.cleared = none.length
 
 console.log(JSON.stringify(out))
+})().catch((e) => { console.error(e); process.exit(1) })
 `
 
-func TestSpaceReferenceCore(t *testing.T) {
-	out := jsrun.Run(t, spaceReference, spaceHarness, "")
+func TestSpaceModule(t *testing.T) {
+	out := jsrun.RunModule(t, bdModulePath(t, "space"), spaceHarness, "")
 	t.Logf("%s", out)
 	var got struct {
-		Globals                        []string
+		Exports                        []string
 		Wall, Through, Diagonal, Floor []float64
 		Short, Back, Zero              any
 		BoxBefore, BoxAfter            bool
@@ -131,8 +130,8 @@ func TestSpaceReferenceCore(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode: %v\n%s", err, out)
 	}
-	if len(got.Globals) != 1 || got.Globals[0] != "space" {
-		t.Errorf("the core declares globals %v, want only space", got.Globals)
+	if fmt.Sprint(got.Exports) != "[grid hash]" {
+		t.Errorf("the module exports %v, want [grid hash]", got.Exports)
 	}
 	want := func(name string, have, exp []float64) {
 		t.Helper()

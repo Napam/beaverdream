@@ -13,7 +13,10 @@ import (
 // shellImports are the bare names the code-owned import map always declares,
 // with the same keys SiteDoc writes into the page's head. A model module that
 // imports one of them loads without any map of its own.
-var shellImports = []string{"three", "three/addons", "zzfx"}
+var shellImports = append(
+	[]string{"three", "three/addons", "zzfx"},
+	moduleSpecifiers()...,
+)
 
 // pageScript is one <script> block found in a page, with the html line its
 // content starts on.

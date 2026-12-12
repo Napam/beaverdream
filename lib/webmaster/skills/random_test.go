@@ -3,26 +3,40 @@ package skills
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-// randomHarness runs the core from randomReference and reports what the
-// generators made.
+// bdModulePath returns the served module file, so its behavior tests run the
+// same code the page imports.
+func bdModulePath(t *testing.T, name string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "web", "assets", "bd", name+".mjs"))
+	if err != nil {
+		t.Fatalf("module path %s: %v", name, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("module %s: %v", name, err)
+	}
+	return path
+}
+
+// randomHarness imports random.mjs and reports what the generators made.
 const randomHarness = `
-const fs = require('fs')
-const vm = require('vm')
-const src = fs.readFileSync(process.argv[2], 'utf8')
 const out = {}
 
+;(async () => {
+const src = process.argv[2]
+const url = src.startsWith('file:') ? src : new URL('file://' + src).href
+const seeded = await import(url)
+
 const SERVER = Date.UTC(2026, 0, 15, 12)
-const ctx = { Math, Date, Uint8Array, Int32Array, String, bd: { now: () => SERVER } }
-vm.createContext(ctx)
-vm.runInContext(src, ctx)
-out.globals = Object.keys(ctx).filter((k) => !['Math', 'Date', 'Uint8Array', 'Int32Array', 'String', 'bd'].includes(k))
-const seeded = ctx.seeded
 const series = (r, n) => Array.from({ length: n }, () => r())
+
+out.exports = Object.keys(seeded).sort()
 
 // hash: stable, and a thousand names give a thousand seeds.
 const seeds = new Set()
@@ -39,6 +53,18 @@ out.rng = [
   a.every((v) => v >= 0 && v < 1),
   Math.abs(mean - 0.5) < 0.05,
 ]
+
+// A known seed gives known output, so a port that changes the algorithm
+// changes this test.
+const known = seeded.rng('world:3')
+out.known = {
+  hash: seeded.hash('abc'),
+  rng: Array.from({ length: 5 }, () => Math.round(known() * 1e12)),
+  noise: Math.round(seeded.noise('land')(1.3, 2.7, 3) * 1e9),
+  maze: Array.from(seeded.maze(3, 2, seeded.rng('m')).cells).join(''),
+  cave: Array.from(seeded.cave(20, 12, seeded.rng('c')).cells).join(''),
+  scatter: seeded.scatter(30, 30, 4, seeded.rng('p')).length,
+}
 
 // int covers both ends and nothing outside them.
 let r = seeded.rng(1)
@@ -61,9 +87,18 @@ const quiet = seeded.rng('s'), busy = seeded.rng('s')
 series(busy, 50)
 out.fork = [quiet.fork('walls')() === busy.fork('walls')(), quiet.fork('walls')() !== quiet.fork('loot')()]
 
-// day is a date, moves with the offset, and follows server time, not the device.
-out.day = [/^\d{4}-\d{2}-\d{2}$/.test(seeded.day()), seeded.day() !== seeded.day(1), seeded.day() === seeded.day(0)]
-out.dayServer = [seeded.day() === '2026-01-15', seeded.day(-1) === '2026-01-14']
+// day is a date from the time passed in, moves with the offset, and stays on
+// UTC boundaries: the last millisecond of a day, the first of the next, a
+// leap day and a year change.
+out.day = [/^\d{4}-\d{2}-\d{2}$/.test(seeded.day(SERVER)), seeded.day(SERVER) !== seeded.day(SERVER, 1), seeded.day(SERVER) === seeded.day(SERVER, 0)]
+out.dayServer = [seeded.day(SERVER) === '2026-01-15', seeded.day(SERVER, -1) === '2026-01-14']
+out.dayBounds = [
+  seeded.day(Date.UTC(2026, 0, 15, 23, 59, 59, 999)),
+  seeded.day(Date.UTC(2026, 0, 16, 0, 0, 0, 0)),
+  seeded.day(Date.UTC(2026, 0, 16, 0, 0, 0, 0), -1),
+  seeded.day(Date.UTC(2028, 1, 29, 12)),
+  seeded.day(Date.UTC(2026, 11, 31, 23, 59), 1),
+]
 
 // noise: the same seed repeats, values stay in -1..1 and change smoothly.
 const n = seeded.noise('land'), m = seeded.noise('land'), o = seeded.noise('sea')
@@ -150,21 +185,31 @@ const pts2 = seeded.scatter(100, 100, 5, seeded.rng('p'), (x) => x < 50 || x > 6
 out.scatter = [pts.length > 200, close, outside, refused, holes, pts.length === pts2.length && pts.every((p, i) => p.x === pts2[i].x)]
 
 console.log(JSON.stringify(out))
+})().catch((e) => { console.error(e); process.exit(1) })
 `
 
-func TestRandomReferenceCore(t *testing.T) {
-	out := jsrun.Run(t, randomReference, randomHarness, "")
+func TestRandomModule(t *testing.T) {
+	out := jsrun.RunModule(t, bdModulePath(t, "random"), randomHarness, "")
 	t.Logf("%s", out)
 	var got struct {
-		Globals   []string
-		Hash      []any
-		Rng       []any
+		Exports []string
+		Hash    []any
+		Rng     []any
+		Known   struct {
+			Hash    int
+			Rng     []int64
+			Noise   int
+			Maze    string
+			Cave    string
+			Scatter int
+		}
 		Ints      []int
 		Weighted  []any
 		Shuffle   []bool
 		Fork      []bool
 		Day       []bool
 		DayServer []bool
+		DayBounds []string
 		Noise     []bool
 		Maze      []any
 		Loops     []bool
@@ -181,15 +226,46 @@ func TestRandomReferenceCore(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, s, want)
 		}
 	}
-	check("globals", got.Globals, "[seeded]")
+	check(
+		"exports",
+		got.Exports,
+		"[cave day hash maze noise rng rooms scatter]",
+	)
 	check("hash [stable distinct number-as-text]", got.Hash, "[true 1000 true]")
 	check("rng [repeats same-as-other in-range fair]", got.Rng, "[true 0 true true]")
+	check(
+		"known seed hash",
+		got.Known.Hash,
+		"482950588",
+	)
+	check(
+		"known seed rng",
+		got.Known.Rng,
+		"[322489126120 195918285754 96094502602 219942572527 160042740637]",
+	)
+	check("known seed noise", got.Known.Noise, "286309774")
+	check(
+		"known seed maze",
+		got.Known.Maze,
+		"11111111000101111010110000011111111",
+	)
+	check(
+		"known seed cave",
+		got.Known.Cave,
+		"111111111111111111111111111111111111111111111111111000001111111111111110000011111111111111111100011111111111111111000011111111111111110000111111111111111000001111111111111100000111111111111111000011111111111111111001111111111111111111111111",
+	)
+	check("known seed scatter", got.Known.Scatter, "41")
 	check("int 1..6", got.Ints, "[1 2 3 4 5 6]")
 	check("weighted [three-to-one never zero empty]", got.Weighted, "[true 0 <nil> <nil>]")
 	check("shuffle [permutation repeats moved]", got.Shuffle, "[true true true]")
 	check("fork [ignores draws differs by name]", got.Fork, "[true true]")
 	check("day [format moves zero]", got.Day, "[true true true]")
 	check("day from server time", got.DayServer, "[true true]")
+	check(
+		"day at UTC boundaries",
+		got.DayBounds,
+		"[2026-01-15 2026-01-16 2026-01-15 2028-02-29 2027-01-01]",
+	)
 	check(
 		"noise [repeats seeds-differ in-range spread smooth]",
 		got.Noise,

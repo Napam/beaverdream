@@ -3,18 +3,38 @@ package skills
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Napam/beaverdream/lib/webmaster/internal/jsrun"
 )
 
-// canvasHarness runs the core from canvasReference against a fake 2D
-// context that keeps its transform, so the test can see where things land.
+// canvasModule returns the served module file, so its behavior tests run the
+// same code the page imports.
+func canvasModule(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "web", "assets", "bd", "canvas.mjs"))
+	if err != nil {
+		t.Fatalf("module path: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("module: %v", err)
+	}
+	return path
+}
+
+// canvasHarness imports canvas.mjs with no DOM first, then supplies fake
+// browser services and drives every helper. The fake 2D context keeps its
+// transform, so the test can see where things land.
 const canvasHarness = `
-const fs = require('fs')
-const vm = require('vm')
-const src = fs.readFileSync(process.argv[2], 'utf8')
+import { pathToFileURL } from 'node:url'
+
 const out = {}
+const before = new Set(Object.keys(globalThis))
+const d = await import(pathToFileURL(process.argv[2]).href)
+out.inert = Object.keys(globalThis).filter((k) => !before.has(k))
+out.exports = Object.keys(d).sort()
 
 function fakeCtx(canvas) {
   let m = [1, 0, 0, 1, 0, 0]
@@ -40,18 +60,11 @@ class FakeCanvas {
   getContext() { return this.ctx || (this.ctx = fakeCtx(this)) }
   getBoundingClientRect() { return this.box }
 }
-let onResize = null, onBox = null
-const fakes = {
-  OffscreenCanvas: FakeCanvas,
-  ResizeObserver: function (fn) { this.observe = () => { onBox = fn } },
-  devicePixelRatio: 2,
-  addEventListener: (name, fn) => { if (name === 'resize') onResize = fn },
-}
-const ctx = { ...fakes }
-vm.createContext(ctx)
-vm.runInContext(src, ctx)
-out.globals = Object.keys(ctx).filter((k) => !(k in fakes))
-const d = ctx.draw2d
+const resizes = [], observers = []
+globalThis.OffscreenCanvas = FakeCanvas
+globalThis.ResizeObserver = function (fn) { this.observe = () => observers.push(fn) }
+globalThis.devicePixelRatio = 2
+globalThis.addEventListener = (name, fn) => { if (name === 'resize') resizes.push(fn) }
 
 // view: the backing store is the CSS box times the pixel ratio, and follows
 // a resize. begin draws in CSS px.
@@ -59,30 +72,47 @@ const el = new FakeCanvas()
 const v = d.view(el, true)
 const first = [el.width, el.height, v.w, v.h, el.style.imageRendering]
 el.box = { width: 500, height: 200 }
-ctx.devicePixelRatio = 3
-onResize()
+globalThis.devicePixelRatio = 3
+resizes[0]()
 v.begin()
 out.view = [...first, el.width, el.height, v.ctx.at(10, 10)[0], v.ctx.imageSmoothingEnabled]
-ctx.devicePixelRatio = 2
+globalThis.devicePixelRatio = 2
 el.box = { width: 400, height: 300 }
-onResize()
+resizes[0]()
 
 // The box changes with no window resize: the view follows it. A canvas whose
 // box is its own pixels (no CSS size) does not grow each time it is fitted.
-onBox()
+observers[0]()
 el.box = { width: 320, height: 240 }
-onBox()
+observers[0]()
 const followed = [el.width, el.height, v.w]
 const bare = new FakeCanvas()
 bare.box = { get width() { return bare.width }, get height() { return bare.height } }
-const mainResize = onResize
 d.view(bare)
 // The browser reports the first box, then every change of it.
-for (let i = 0, last = -1; i < 5 && bare.width !== last; i++) { last = bare.width; onBox() }
+for (let i = 0, last = -1; i < 5 && bare.width !== last; i++) { last = bare.width; observers[1]() }
 out.box = [...followed, bare.width, bare.height]
-onBox = null; onResize = mainResize
 el.box = { width: 400, height: 300 }
-onResize()
+resizes[0]()
+
+// Two views keep their own box, ratio and camera.
+const left = new FakeCanvas(), right = new FakeCanvas()
+left.box = { width: 400, height: 300 }
+right.box = { width: 200, height: 100 }
+const vl = d.view(left, true), vr = d.view(right, false)
+const firstLeft = [left.width, left.height, vl.ratio, vl.w, left.style.imageRendering, right.style.imageRendering || '']
+left.box = { width: 500, height: 250 }
+globalThis.devicePixelRatio = 3
+resizes[resizes.length - 2]()
+const cl = d.camera(vl, true), cr = d.camera(vr, true)
+cl.x = 50
+out.views = [
+  ...firstLeft,
+  left.width, left.height, vl.ratio, vl.w,
+  right.width, right.height, vr.ratio, vr.w,
+  vl.ctx !== vr.ctx, cr.x, cr.zoom,
+]
+globalThis.devicePixelRatio = 2
 
 // camera: what begin draws at a world point is where toScreen says, and
 // toWorld undoes it, at any zoom, position and shake.
@@ -199,12 +229,14 @@ out.light = [day, night.length, layerImg.width, layerImg.height, cut.length, cut
 console.log(JSON.stringify(out))
 `
 
-func TestCanvasReferenceCore(t *testing.T) {
-	out := jsrun.Run(t, canvasReference, canvasHarness, "")
+func TestCanvasModule(t *testing.T) {
+	out := jsrun.RunModule(t, canvasModule(t), canvasHarness, "")
 	t.Logf("%s", out)
 	var got struct {
-		Globals  []string
+		Inert    []string
+		Exports  []string
 		View     []any
+		Views    []any
 		Camera   []any
 		Visible  []int
 		Snap     []bool
@@ -229,9 +261,15 @@ func TestCanvasReferenceCore(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, s, want)
 		}
 	}
-	check("globals", got.Globals, "[draw2d]")
+	check("import adds no globals", got.Inert, "[]")
+	check("exports", got.Exports, "[autotile camera layer light parallax solid sprite view ysort]")
 	check("view [w h cssW cssH rendering, after resize w h, css px 10 lands at, smoothing]",
 		got.View, "[800 600 400 300 pixelated 1500 600 30 false]")
+	check(
+		"two views [left w h ratio cssW rendering, right rendering, resized left w h ratio cssW, right kept w h ratio cssW, separate contexts, right camera x zoom]",
+		got.Views,
+		"[800 600 2 400 pixelated  1500 750 3 500 400 200 2 200 true 0 1]",
+	)
 	check(
 		"camera [drawn matches toScreen, toWorld inverts, center x y]",
 		got.Camera,

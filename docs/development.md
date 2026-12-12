@@ -74,18 +74,21 @@ There is no `task test` target.
 `lib/webmaster/prompt.go` holds the static system prompt, `tool_schema.go` the
 tool descriptions, and `user_prompt.go` the per-turn prompt builders. Tool
 descriptions explain arguments; the system prompt explains when to use them.
-`summarize.go` holds the compaction prompt. Skill descriptions and executable
-references live in `lib/webmaster/skills/`. How the prompt is ordered and why
-is in [model-loop.md](model-loop.md#the-prompt).
+`summarize.go` holds the compaction prompt. Skill descriptions live in
+`lib/webmaster/skills/`, and the code they name is the served module in
+`web/assets/bd/`. How the prompt is ordered and why is in
+[model-loop.md](model-loop.md#the-prompt).
 
 Keep the opening acknowledgment and skill loads ahead of implementation
 planning. Keep contextual hints after the new posts so they do not shift the
-cached history prefix. Reuse existing page helpers instead of copying a skill
-core again for a small change.
+cached history prefix. Tell the model to import the helper a skill names, and
+leave a page's older pasted helper alone unless the edit is about it.
 
-The journal and skill examples run in Node or Bun from Go tests. Change their
-behavioral tests with the examples, then run `task check.go` and
-`go test ./...`. Do not test whether prompt prose contains a particular phrase.
+The journal runtime runs in Node or Bun from Go tests. A built-in module is
+imported by its test through `jsrun.RunModule`, so the test exercises the same
+file the page loads. Change the behavior test with the code, then run
+`task check.go` and `go test ./...`. Do not test whether prompt prose contains
+a particular phrase.
 
 ## Git hook
 
@@ -136,8 +139,8 @@ questions. The top level:
 - `lib/`: the registry, the world files, the model loop and play page
   (`webmaster`), and small libraries.
 - `db/`: one folder per database, migrations and sqlc output.
-- `web/`: templ pages, TypeScript components, tailwind input, vendored scripts
-  and the built `static/`.
+- `web/`: templ pages, TypeScript components, the built-in page modules in
+  `web/assets/bd`, tailwind input, vendored scripts and the built `static/`.
 - `docs/`, `scripts/`, `.hooks/`. `bin/` holds built binaries and is ignored.
 - `files_embed.go` and `files_noembed.go`: `go:embed` for `web/static` and the
   migrations; the `noembed` tag, which `dev-run.sh` uses, reads them from disk.

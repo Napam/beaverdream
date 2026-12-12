@@ -157,7 +157,11 @@ wholesale: no full reset drops the auth tables.
     `bd.save`), `localtime.go`, `pagecheck.go` (`CheckPage`), `scopecheck.go`
     (introduced scope findings) and `swallow.go` (`PostsSwallowedBy`).
   - `lib/webmaster/skills` holds the skills and their registry;
-    `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun.
+    `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun,
+    importing a served module file with `RunModule` and extracting a script
+    block from code-owned text with `Run`.
+- `web/assets/bd/<name>.mjs` holds the ten built-in page modules; see
+  [built-in page modules](#built-in-page-modules).
 - `cmd/serve/handlers` owns HTTP. Two receivers share the package: `*App` owns
   the registry and the loaded worlds and serves every cross-world route
   (sign-in, lobby, account, the instance back office), and `*Handlers` is one
@@ -222,6 +226,7 @@ wholesale: no full reset drops the auth tables.
 | `bd.journal`, `bd.state`, `bd.save`         | `lib/webmaster/journal_runtime.go`                                                                                                            |
 | the model loop and its prompt               | `lib/webmaster/changeset.go`, `prompt.go`, `user_prompt.go`, `tools.go`                                                                       |
 | a skill                                     | `lib/webmaster/skills/<name>.go`                                                                                                              |
+| a built-in page module                      | `web/assets/bd/<name>.mjs`, mapped in `lib/webmaster/site.go`                                                                                 |
 | publishing a hand-written page              | `cmd/serve/handlers/admin_publish.go`                                                                                                         |
 | a migration                                 | `db/world/migrations` or `db/registry/migrations`, tests in `db/`                                                                             |
 
@@ -248,3 +253,26 @@ exception, only where the browser has to do the work itself.
   `SiteDoc`) rewrites the text into the visitor's zone and locale, including
   after a Datastar patch or a new post. `data-when` on a post stays the UTC
   text page scripts read.
+
+### Built-in page modules
+
+- The opt-in page libraries are ES modules in
+  `web/assets/bd/{net,random,paths,space,canvas,characters,audio,feel,controls,entities}.mjs`.
+  `web/build.ts` exposes `web/assets` as-is under `static/assets`, and the
+  production Go build embeds the result. There is no separate bundling step,
+  asset server or runtime loader.
+- `SiteDoc` writes an import map that gives each module the specifier
+  `beaverdream/<name>`, pointing at the content-hashed production URL, or the
+  unhashed file with `noembed`. One list in `site.go` holds the names and
+  paths for both `SiteDoc` and `CheckPage`. The three.js and ZzFX entries keep
+  their own wiring.
+- An entry alone fetches nothing. A page imports a factory from a module and
+  calls it, and that call starts any feeds, listeners or loop. No module sets a
+  global, and none has to be mounted. `createNet` needs all four feeds and
+  throws without them.
+- A module and its import path are a contract: rows, callbacks and save names
+  stay compatible under the same specifier, and a fix reaches an opted-in world
+  on its next load, not mid-tab. The content hash is cache identity, not API
+  version selection.
+- A page that still holds a pasted copy of a helper keeps working. Nothing
+  rewrites or aliases it; moving to the module is an explicit page edit.

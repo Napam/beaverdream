@@ -12,6 +12,8 @@
 //   E2E_PROBE_KEY  journal key for a transport-only run; it must be declared
 //                  in the candidate's journal_schema.json and must not be a
 //                  latest feed
+//   E2E_WORLD_DB   copied world .db to start from instead of an empty world;
+//                  E2E_SLUG is required with it
 //   HEADFUL=1      visible browser windows
 //
 // Every run gets tmp/e2e/<slug>-<stamp>/ with its own registry, world files,
@@ -51,13 +53,15 @@ main().catch((err) => {
 
 async function main() {
   const candidateDir = resolveCandidate()
-  const slug = sanitizeSlug(process.env.E2E_SLUG || path.basename(candidateDir))
+  const worldDb = resolveWorldDb()
+  const slug = resolveSlug(candidateDir, worldDb)
   const headful = process.env.HEADFUL === '1'
   const run = {
     id: '',
     dir: '',
     slug,
     candidateDir,
+    worldDb,
     headful,
     accounts: [],
     step: null,
@@ -91,6 +95,7 @@ async function main() {
       playUrl: run.playUrl,
       accounts: run.accounts,
       candidateDir: run.candidateDir,
+      worldDb: run.worldDb,
       probeKey: run.step.key ?? null,
       version: run.version,
       headful: run.headful,
@@ -117,6 +122,12 @@ async function validate(run) {
       `candidate folder ${run.candidateDir} does not exist. create e2e/fixtures/shared or set E2E_CANDIDATE.`
     )
   }
+  if (run.worldDb) {
+    const dbInfo = await fs.stat(run.worldDb).catch(() => null)
+    if (!dbInfo || !dbInfo.isFile()) {
+      throw new Error(`E2E_WORLD_DB ${run.worldDb} is not a file`)
+    }
+  }
   if (!existsSync(path.join(HERE, 'node_modules', 'playwright'))) {
     throw new Error(
       `${path.join(HERE, 'node_modules', 'playwright')} is missing. run task e2e.install once; it does not download a browser during a run.`
@@ -124,7 +135,8 @@ async function validate(run) {
   }
   run.step = await resolveStep(run)
   run.coverage = run.step.probe ? 'transport only' : isFixture(run) ? 'fixture' : 'world ui'
-  stage(run, 'validate', true, `${run.slug} ${run.coverage}`)
+  const source = run.worldDb ? `continuity from ${path.basename(run.worldDb)}` : 'fresh world'
+  stage(run, 'validate', true, `${run.slug} ${run.coverage}, ${source}`)
 }
 
 async function resolveStep(run) {
@@ -283,6 +295,7 @@ async function prepareData(run) {
     WORLDS_DIR: run.paths.worlds,
     ADMIN_PASSWORD: run.paths.password,
     WORLD_SLUG: run.slug,
+    WORLD_DB: run.worldDb,
     ACCOUNTS_PATH: run.paths.accounts,
     ADMIN_TOKEN_PATH: run.paths.token,
   }
@@ -292,7 +305,8 @@ async function prepareData(run) {
     log: path.join(run.dir, 'logs', 'seed.log'),
   })
   run.accounts = JSON.parse(await fs.readFile(run.paths.accounts, 'utf8'))
-  stage(run, 'seed', true, `${run.accounts.length} visitors, world ${run.slug}`)
+  const source = run.worldDb ? `continuity from ${path.basename(run.worldDb)}` : `world ${run.slug}`
+  stage(run, 'seed', true, `${run.accounts.length} visitors, ${source}`)
 }
 
 async function startMock(run) {
@@ -401,6 +415,7 @@ async function reportSetupFailure(run, reportPath) {
     runDir: run.dir,
     slug: run.slug,
     candidate: run.candidateDir,
+    worldDb: run.worldDb || null,
     step: run.step ? run.step.path : null,
     stepSource: run.step ? run.step.source : null,
     coverage: run.coverage,
@@ -421,6 +436,7 @@ async function reportSetupFailure(run, reportPath) {
   lines.push(`- run: ${run.id}`)
   lines.push(`- coverage: ${run.coverage || 'unknown'}`)
   lines.push(`- candidate: ${run.candidateDir}`)
+  lines.push(`- start: ${run.worldDb ? `continuity from ${run.worldDb}` : 'fresh seed'}`)
   lines.push(`- step: ${summary.stepSource || 'none'}`)
   lines.push(`- app: ${run.appUrl || 'not started'}`)
   lines.push(`- play: ${run.playUrl || 'not started'}`)
@@ -596,6 +612,21 @@ function resolveCandidate() {
   const value = (process.env.E2E_CANDIDATE || '').trim()
   if (!value) return path.join(REPO, 'e2e', 'fixtures', 'shared')
   return path.isAbsolute(value) ? value : path.resolve(REPO, value)
+}
+
+function resolveWorldDb() {
+  const value = (process.env.E2E_WORLD_DB || '').trim()
+  if (!value) return ''
+  return path.isAbsolute(value) ? value : path.resolve(REPO, value)
+}
+
+// A copied world file names no slug, so continuity needs an explicit one.
+function resolveSlug(candidateDir, worldDb) {
+  const explicit = (process.env.E2E_SLUG || '').trim()
+  if (worldDb && !explicit) {
+    throw new Error('E2E_WORLD_DB needs E2E_SLUG, the slug of the copied world')
+  }
+  return sanitizeSlug(explicit || path.basename(candidateDir))
 }
 
 function isFixture(run) {

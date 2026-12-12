@@ -1,9 +1,10 @@
 # e2e: a fresh world in two browsers
 
 `task e2e` builds a local copy of the app from this tree, seeds an empty
-world, publishes the fixture page or a candidate folder into it, and runs the
-two-browser gate. Everything a run creates lives under `tmp/e2e/<run-id>/`, so
-simultaneous runs never share a registry, world file, static build or port.
+world or starts from a copied world file, publishes the fixture page or a
+candidate folder into it, and runs the two-browser gate. Everything a run
+creates lives under `tmp/e2e/<run-id>/`, so simultaneous runs never share a
+registry, world file, static build or port.
 
 Nothing here talks to production and nothing writes to `web/static`.
 
@@ -27,6 +28,7 @@ Both targets stay out of `task check` and `task init`.
 | `E2E_CANDIDATE` | candidate folder, absolute or relative to the repo root. Defaults to `e2e/fixtures/shared`. |
 | `E2E_SLUG` | world slug. Defaults to the candidate folder basename, made safe. |
 | `E2E_STEP` | explicit step module. Otherwise the candidate's `steps.mjs`, then `e2e/steps/<slug>.mjs`, then the transport probe. |
+| `E2E_WORLD_DB` | copied world `.db` to start from instead of an empty world. The file name is the world id. `E2E_SLUG` is required with it. |
 | `E2E_PROBE_KEY` | journal key for a transport-only run. It must be declared in the candidate's `journal_schema.json` and must not be a `latest` feed. |
 | `HEADFUL=1` | visible browser windows. |
 
@@ -35,6 +37,8 @@ Examples:
     task e2e
     E2E_CANDIDATE=~/work/heroes-candidate task e2e
     E2E_CANDIDATE=/tmp/cand E2E_SLUG=heroes E2E_STEP=/tmp/step.mjs task e2e
+    E2E_WORLD_DB=/tmp/copies/dj-board/worlds/<id>.db E2E_SLUG=dj-board \
+      E2E_CANDIDATE=/tmp/cand task e2e
     HEADFUL=1 E2E_CANDIDATE=/tmp/cand task e2e
 
 Step resolution order:
@@ -127,7 +131,7 @@ starts get a setup report from the runner.
 
     tmp/e2e/<slug>-<stamp>/
       data/registry.db          fresh registry
-      data/worlds/<id>.db       fresh world, seeded then published
+      data/worlds/<id>.db       world, seeded or copied then published
       db -> ../../../db         the repo's migration tree (noembed lookup)
       web/static/               this run's assets, built with OUTDIR
       serve, seed, mockllm      binaries built from this tree
@@ -163,3 +167,13 @@ create the run directory and write `report.md` and `result.json`.
 
 A fresh candidate run starts from the seed: empty history, journal, holdings
 and saves. It proves new play, not stored data from the live world.
+
+With `E2E_WORLD_DB`, the run starts from a copied world file instead: the seed
+registers the copied world id and slug in its own fresh registry, copies the
+file into the run's worlds folder, and runs the world migrations on open. The
+candidate is then published on top of that world, so the gate's new visitors
+join an old world with its real journal rows, posts, versions, state, holdings
+and saves. The file name must be the world id, as a read-only copy of
+`<WORLDS_DIR>/<id>.db` gives it; `E2E_SLUG` names the world. Two runs can copy
+different world files and still never share a registry, file, port or run
+directory.

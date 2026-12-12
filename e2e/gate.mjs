@@ -25,7 +25,7 @@ function noise(text) {
 
 export async function gate({
   slug, appUrl, playUrl, headful, accounts, version, candidateDir, runDir,
-  coverage, publishWarnings, stepPath, probeKey,
+  coverage, publishWarnings, stepPath, probeKey, worldDb,
 }) {
   const runID = path.basename(runDir)
   const probe = Boolean(probeKey)
@@ -706,6 +706,7 @@ export async function gate({
     coverage,
     leave: leaveLabel,
     version,
+    worldDb: worldDb || null,
     appUrl,
     playUrl,
     visitors: sessions.length,
@@ -734,6 +735,7 @@ export async function gate({
   lines.push(`- run: ${runID}`)
   lines.push(`- step: ${path.basename(stepPath)}`)
   lines.push(`- coverage: ${coverage}${probe ? ` (key ${probeKey})` : ''}`)
+  lines.push(`- start: ${worldDb ? `continuity from ${worldDb}` : 'fresh seed'}`)
   lines.push(`- leave check: ${leaveLabel}`)
   lines.push(`- app: ${appUrl}`)
   lines.push(`- world: ${playUrl}/worlds/${slug}/`)

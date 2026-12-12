@@ -219,8 +219,10 @@ databases and staged assets, publishes the bundled fixture (or an
 `E2E_CANDIDATE` folder) through the route above with a local admin token, and
 checks shared play in two Chromium contexts. It prints `PASS 10/10` with the
 report path and exits nonzero on a failed check. It never contacts the live
-server or uses live data: each run starts from a fresh world, so it proves new
-play and not stored rows.
+server. Each run starts from a fresh world by default, so it proves new play;
+point `E2E_WORLD_DB` at a read-only copy of a world file to also prove that
+stored rows, state, holdings and saves load before the candidate is published
+on top.
 
 The candidate layout, the step interface and the environment variables are in
 [e2e/README.md](../e2e/README.md). Both e2e targets stay out of `task check`.

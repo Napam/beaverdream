@@ -284,7 +284,10 @@ exception, only where the browser has to do the work itself.
 databases and staged assets, seeds a fresh world, publishes the bundled fixture
 or a candidate folder, and checks it in two Chromium contexts: roster, one
 host, both directions of shared play, reload, handoff and the leave grace.
-The bundled fixture checks both poses and board changes in each direction,
+With `E2E_WORLD_DB` it copies a real world file into the run and registers its
+id and slug in the run's fresh registry, so the same gate starts from stored
+journal rows, posts, versions and state. The bundled fixture checks both poses
+and board changes in each direction,
 and compares drawn bodies with the roster on join, reload and leave. The run
 prints `PASS 10/10` and the report path, and exits nonzero on any failed check.
 `task e2e.install` installs Playwright once. The environment variables, the

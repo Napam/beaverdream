@@ -1,10 +1,12 @@
-// Command seed prepares a fresh registry and one empty world for task e2e.
+// Command seed prepares a fresh registry and one world for task e2e.
 //
 // It runs before the app starts: it opens a new registry with the real
 // migrations, bootstraps the admin password, creates two password visitors,
-// creates one world, and mints a local admin API token for the publish route.
-// The credentials it writes are temporary and owner-only; run.mjs deletes them
-// when the run ends.
+// registers one world, and mints a local admin API token for the publish route.
+// With WORLD_DB set, it copies that world file into the run instead of creating
+// an empty one, so the run starts from real journal rows, posts, versions and
+// state. The credentials it writes are temporary and owner-only; run.mjs
+// deletes them when the run ends.
 package main
 
 import (
@@ -63,7 +65,12 @@ func main() {
 	}
 
 	manager := worlds.NewManager(reg, worldsDir, beaverdream.WorldMigrationsFS, logger)
-	world, err := manager.Create(ctx, registry.SystemAdminID, slug)
+	var world *registry.World
+	if worldDB := strings.TrimSpace(os.Getenv("WORLD_DB")); worldDB != "" {
+		world, err = importWorld(ctx, reg, manager, worldDB, slug)
+	} else {
+		world, err = manager.Create(ctx, registry.SystemAdminID, slug)
+	}
 	if err != nil {
 		fatal("create world %q: %v", slug, err)
 	}
@@ -86,6 +93,56 @@ func main() {
 
 	fmt.Printf("world %s (%s): %d visitor accounts, admin token written\n",
 		world.Slug, world.ID, len(visitors))
+}
+
+// importWorld registers a copied world file under its own id and opens it once,
+// so the migrations run exactly as they do when the app loads it. The file name
+// is the immutable world id a copied registry row uses.
+func importWorld(
+	ctx context.Context,
+	reg *registry.Registry,
+	manager *worlds.Manager,
+	src, slug string,
+) (*registry.World, error) {
+	if err := worlds.ValidateSlug(slug); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+	if err := worlds.ValidateSlug(id); err != nil {
+		return nil, fmt.Errorf("world file %s: %w", src, err)
+	}
+	if _, err := reg.CreateWorldRecord(ctx, id, slug, registry.SystemAdminID); err != nil {
+		return nil, err
+	}
+	if err := copyFile(src, manager.Path(id)); err != nil {
+		return nil, fmt.Errorf("copy world file: %w", err)
+	}
+	if err := reg.SetWorldStatus(ctx, id, registry.WorldReady); err != nil {
+		return nil, err
+	}
+	handle, err := manager.Open(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("open copied world: %w", err)
+	}
+	defer func() { _ = handle.Close() }()
+	return &handle.Info, nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func writeJSON(path string, value any) error {

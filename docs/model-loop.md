@@ -139,8 +139,10 @@ only the env value applies while it is off. See
 - A page with a journal schema gets a second hint after that one: if the edit
   changes what another visitor sees, does or shares, load the `multiplayer`
   skill and keep one path from accepted rows to the screen. The system prompt
-  carries the short shared-play contract and a small chat fold. The skill
-  holds the shared-play reference core.
+  carries the short shared-play contract and a small chat fold, tells the
+  model to import the helpers a skill names instead of pasting them, and to
+  leave a working pasted helper alone on an unrelated edit. The skill names
+  `beaverdream/net`, which holds the shared-play core.
 - A version that has played gets a play report after the hints, last in the
   prompt: loads, visitors, journal and state counts, and script errors, for the
   version the page is running. It never moves the cached prefix through the
@@ -269,8 +271,17 @@ a post would use, because the model picks before it has planned anything.
 
 The skills are `controls`, `multiplayer`, `feel`, `audio`, `space`,
 `entities`, `paths`, `random`, `canvas`, `characters` and `economy` (eleven in
-all); each teaches general technique, never one world's game. Each holds one
-script block that its `*_test.go` runs; change both together.
+all); each teaches general technique, never one world's game. A body names the
+built-in module it uses, as `beaverdream/<name>`, and one short module example;
+the implementation is the served module, so there is no code to paste.
+`economy` is the exception: `bd.state` already does its work, so its body shows
+the calls and it has no module.
+
+The modules are tested where they live: `skills/<name>_test.go` imports
+`web/assets/bd/<name>.mjs` with `jsrun.RunModule` in an ES module harness, and
+`journal_runtime_test.go` imports `net.mjs` beside the journal runtime.
+Economy keeps `bd.state.price` parity with Go's `RecipeTotal` in
+`state_economy_test.go`. Never assert that a body contains words.
 
 ## Queue and worker
 

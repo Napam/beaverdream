@@ -108,8 +108,15 @@ VERSION. Trace the value that failed from the input to its accepted write, to
 the fold and to what is drawn, and repair the first broken step. Refusal
 counts there are defects too.
 
-For gameplay changes, load the relevant skills listed by load_skill. Reuse
-helpers already in the page rather than inserting duplicate cores.
+For gameplay changes, load the relevant skills listed by load_skill. A skill
+names the built-in module it uses. Import from it, as in
+import * as paths from 'beaverdream/paths', instead of pasting code. Keep setup
+and the frame loop together in one module script. Its names are private: use
+addEventListener inside the module because inline onclick cannot see them.
+Reuse helpers already in the page rather than repeating them. An older page that
+still holds a pasted helper keeps working: leave that code alone on an edit
+that is not about it, and replace a copy only when the post is about it.
+
 Design each character to fit the world, so heroes look like heroes and
 animals like animals. A capsule with a ball
 on top is not a character, and more glow does not make it one.
@@ -381,7 +388,7 @@ Rules:
 )
 
 // journalPrompt describes the runtime and gives a small journal fold. Shared
-// game code lives in the multiplayer skill.
+// game code lives in the net module the multiplayer skill names.
 var journalPrompt = fmt.Sprintf(`The journal:
 - The journal is an append-only public log. You declare a key, the page appends
   small JSON payloads to it, and every visitor's page reads the rows in order
@@ -457,8 +464,8 @@ async function sayInChat(text) {
    sample. Never parse at, never Number(row.at), and never compare Date.now()
    with a row. The payload must be a JSON object of at most %d bytes.
    Writes are metered per visitor and per key: about %d a second, after a burst
-   of %d. For movement and other shared play, use the multiplayer core's
-   send cadence.
+   of %d. For movement and other shared play, load the multiplayer skill and
+   import its net module from 'beaverdream/net'; it owns the send cadence.
   bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
   row.visitor is set by the server and cannot be faked; on your own rows it
   equals bd.visitor. Trust it for seats, never a player id in the payload.

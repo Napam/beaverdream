@@ -1,7 +1,8 @@
 // Package skills holds the how-tos the model reads on demand with
 // load_skill. A body comes back as a tool result, so it stays out of the room
 // log, the page and the system prompt. A body names the built-in module it
-// uses and one short call site.
+// uses and one short call site, except economy, which teaches the bd.state
+// calls.
 package skills
 
 import "strings"
@@ -80,7 +81,7 @@ var All = []Skill{
 	},
 	{
 		Name:    "economy",
-		Summary: "load when the post asks for coins, prices, upgrades, earning or big numbers",
+		Summary: "load when the post asks for coins, prices, upgrades, earning or big numbers; uses bd.state, no import",
 		Body:    economyReference,
 	},
 }

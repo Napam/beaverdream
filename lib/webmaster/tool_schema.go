@@ -199,7 +199,9 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 			Name: "load_skill",
 			Description: openai.String(
 				"Read a how-to for one kind of build before you make it. Its result is " +
-					"the reference to build from; the page is not changed by this call. " +
+					"the reference to build from and names the built-in modules it uses, " +
+					"served by this page as beaverdream/<name>; import them instead of " +
+					"pasting code. The page is not changed by this call. " +
 					"Skills: " + skills.Summaries() + ".",
 			),
 			Parameters: shared.FunctionParameters{

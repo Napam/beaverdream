@@ -44,6 +44,27 @@ const fencePosts = [];
 	}
 }
 
+func TestCheckScopeSkipsConditionalStartupOperands(t *testing.T) {
+	page := `<script type="module">
+function slab(mat) { return mat || roofMat; }
+function trim(mat) { return mat ?? trimMat; }
+slab({});
+trim({});
+false && panelMat;
+true ? null : wallMat;
+false ? floorMat : null;
+earlyMat || null;
+const roofMat = {}, trimMat = {}, panelMat = {}, wallMat = {}, floorMat = {}, earlyMat = {};
+</script>`
+	findings := checkScopeForTest(t, page, "")
+	wantScopeFinding(t, findings, scopeStartupTDZ, "earlyMat")
+	for _, name := range []string{"roofMat", "trimMat", "panelMat", "wallMat", "floorMat"} {
+		if hasScopeFinding(findings, scopeStartupTDZ, name) {
+			t.Errorf("unexpected startup TDZ for %s: %+v", name, findings)
+		}
+	}
+}
+
 // A local with the same name is a different binding, so the outer lexical is
 // not read early.
 func TestCheckScopeIgnoresAShadowedLocal(t *testing.T) {

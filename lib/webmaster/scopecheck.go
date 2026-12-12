@@ -611,6 +611,16 @@ func (w *tdzWalker) Enter(node js.INode) js.IVisitor {
 		}
 	}
 	switch node := node.(type) {
+	case *js.BinaryExpr:
+		switch node.Op {
+		case js.OrToken, js.AndToken, js.NullishToken:
+			// Only the left operand is always evaluated.
+			js.Walk(w, node.X)
+			return nil
+		}
+	case *js.CondExpr:
+		js.Walk(w, node.Cond)
+		return nil
 	case *js.BlockStmt, *js.CaseClause:
 		w.dead = append(w.dead, false)
 	case *js.Var:

@@ -16,36 +16,64 @@ import (
 // or bun, whichever is installed, and skips the test when neither is.
 func Run(t *testing.T, src, harness, scenario string) []byte {
 	t.Helper()
-	bin, err := runtime()
-	if err != nil {
-		t.Skip("neither node nor bun is installed")
-	}
 
 	start := strings.Index(src, "<script>")
 	end := strings.LastIndex(src, "</script>")
 	if start < 0 || end < start {
 		t.Fatal("the script has no script block")
 	}
-	script := src[start+len("<script>") : end]
+	scriptPath := writeFile(t, "script.js", src[start+len("<script>"):end])
+	harnessPath := writeFile(t, "harness.js", harness)
+	return run(t, harnessPath, scriptPath, scenario)
+}
 
-	dir := t.TempDir()
-	scriptPath := filepath.Join(dir, "script.js")
-	harnessPath := filepath.Join(dir, "harness.js")
-	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-		t.Fatalf("write script: %v", err)
+// RunModule runs harness against the module at modulePath, passing the file's
+// absolute path and scenario as arguments, and returns what it printed. The
+// harness runs as an ES module and loads the file with
+// import(pathToFileURL(...).href). RunModule skips the test when neither node
+// nor bun is installed.
+func RunModule(t *testing.T, modulePath, harness, scenario string) []byte {
+	t.Helper()
+
+	path, err := filepath.Abs(modulePath)
+	if err != nil {
+		t.Fatalf("resolve module path %s: %v", modulePath, err)
 	}
-	if err := os.WriteFile(harnessPath, []byte(harness), 0o600); err != nil {
-		t.Fatalf("write harness: %v", err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("module %s: %v", modulePath, err)
+	}
+	harnessPath := writeFile(t, "harness.mjs", harness)
+	return run(t, harnessPath, path, scenario)
+}
+
+// run starts the installed runtime with the harness and its two arguments.
+func run(t *testing.T, harnessPath, sourcePath, scenario string) []byte {
+	t.Helper()
+
+	bin, err := runtime()
+	if err != nil {
+		t.Skip("neither node nor bun is installed")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, harnessPath, scriptPath, scenario).
+	out, err := exec.CommandContext(ctx, bin, harnessPath, sourcePath, scenario).
 		CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v\n%s", filepath.Base(bin), err, out)
 	}
 	return out
+}
+
+// writeFile puts one harness input in the test's temporary directory.
+func writeFile(t *testing.T, name, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
 }
 
 func runtime() (string, error) {

@@ -66,6 +66,7 @@ requestAnimationFrame(frame)
   prevention stay with the page: a field, a menu, a shortcut or a seam
   outside the play area keeps its own keys. Losing focus releases what was
   held, so a missed keyup cannot run the body on.
+  Handle Escape and other menu keys in a separate keydown listener.
 - dt is seconds. Clamp it to 1/30 so a stalled tab does not step the body
   through a wall. Run the camera in the same frame: no second loop.
 - The box: stopping eases at least as fast as starting, both 0.6 as fast in

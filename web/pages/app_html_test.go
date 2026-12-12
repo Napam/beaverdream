@@ -327,3 +327,107 @@ func hasAttr(n *html.Node, key string) bool {
 	}
 	return false
 }
+
+// The create form sits in a details panel above the search, so a long list
+// never hides it. The panel opens by itself when a refused create comes back
+// or when there is no world yet, and stays shut on a plain visit.
+func TestLobbyCreatePanelSitsAboveTheList(t *testing.T) {
+	worlds := []AppWorld{{Slug: "heroes"}, {Slug: "atlas"}}
+	for _, tc := range []struct {
+		name string
+		view AppView
+		open bool
+	}{
+		{"plain visit", AppView{Worlds: worlds}, false},
+		{"refused create", AppView{Worlds: worlds, Error: "that name is taken.", NewWorldSlug: "heroes"}, true},
+		{"typed name only", AppView{Worlds: worlds, NewWorldSlug: "moss"}, true},
+		{"no worlds", AppView{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.view.Name, tc.view.WorldCreationKnown, tc.view.WorldCreationOpen = "Ada", true, true
+			doc, _ := renderLobby(t, tc.view)
+			panel := findHTML(doc, func(n *html.Node) bool { return n.Data == "details" })
+			if panel == nil {
+				t.Fatal("no create panel")
+			}
+			if hasAttr(panel, "open") != tc.open {
+				t.Errorf("panel open = %v, want %v", hasAttr(panel, "open"), tc.open)
+			}
+			if first := panel.FirstChild; first == nil || first.Data != "summary" {
+				t.Error("the panel does not start with its summary")
+			}
+			form := findHTML(panel, formTo("/worlds#make-world"))
+			if form == nil || findHTML(panel, byAttr("id", "make-world")) == nil {
+				t.Fatal("the panel has no create form at #make-world")
+			}
+			if got := htmlAttr(
+				findHTML(form, byAttr("name", "slug")),
+				"value",
+			); got != tc.view.NewWorldSlug {
+				t.Errorf("slug value = %q, want %q", got, tc.view.NewWorldSlug)
+			}
+			if tc.view.Error != "" && findHTML(form, byAttr("role", "alert")) == nil {
+				t.Error("the refused create shows no error in the panel")
+			}
+			if len(tc.view.Worlds) > 0 &&
+				!before(doc, panel, findHTML(doc, byAttr("role", "search"))) {
+				t.Error("the create panel comes after the search")
+			}
+		})
+	}
+}
+
+// A member without creation rights gets no button and no form; an admin keeps
+// both while creation is closed to members.
+func TestLobbyCreatePanelFollowsThePolicy(t *testing.T) {
+	worlds := []AppWorld{{Slug: "heroes"}}
+	for _, tc := range []struct {
+		name  string
+		view  AppView
+		panel bool
+	}{
+		{"member, open", AppView{WorldCreationKnown: true, WorldCreationOpen: true}, true},
+		{"member, closed", AppView{WorldCreationKnown: true}, false},
+		{"admin, closed", AppView{WorldCreationKnown: true, Admin: true}, true},
+		{"unknown policy", AppView{Admin: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.view.Name, tc.view.Worlds = "Ada", worlds
+			doc, _ := renderLobby(t, tc.view)
+			hasPanel := findHTML(doc, func(n *html.Node) bool { return n.Data == "summary" }) != nil
+			hasForm := findHTML(doc, formTo("/worlds#make-world")) != nil
+			if hasPanel != tc.panel || hasForm != tc.panel {
+				t.Errorf("panel = %v, form = %v, want %v", hasPanel, hasForm, tc.panel)
+			}
+		})
+	}
+}
+
+// A refused create from a member without rights still shows its error near
+// the top, before the search.
+func TestLobbyRefusedCreateWithoutRightsShowsAtTheTop(t *testing.T) {
+	doc, _ := renderLobby(t, AppView{
+		Name:               "Ada",
+		Worlds:             []AppWorld{{Slug: "heroes"}},
+		WorldCreationKnown: true,
+		Error:              "making worlds is closed.",
+	})
+	alert := findHTML(doc, byAttr("id", "make-world"))
+	if alert == nil || htmlAttr(alert, "role") != "alert" {
+		t.Fatal("no alert at #make-world")
+	}
+	if !before(doc, alert, findHTML(doc, byAttr("role", "search"))) {
+		t.Error("the error comes after the search")
+	}
+}
+
+// before reports whether a comes before b in document order.
+func before(doc, a, b *html.Node) bool {
+	var seen []*html.Node
+	walkHTML(doc, func(n *html.Node) {
+		if n == a || n == b {
+			seen = append(seen, n)
+		}
+	})
+	return len(seen) == 2 && seen[0] == a
+}

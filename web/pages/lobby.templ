@@ -14,18 +14,15 @@ templ lobbyBody(view AppView) {
 	<div class="flex min-h-dvh flex-col">
 		@appHeader(view, "worlds")
 		<main class="mx-auto w-full max-w-4xl px-4 pb-16 sm:px-6">
-			<div class="pt-10 sm:pt-14">
-				<h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">hi, { view.Name }.</h1>
-				<p class={ appUserMuted + " mt-2" }>pick a world and step in.</p>
-			</div>
+			@lobbyTop(view)
 			if view.WorldTotal == 0 {
 				<div class={ appUserEmpty + " mt-8 flex flex-col items-center gap-3" }>
-					<span class="flex h-16 w-16 items-center justify-center rounded-sm bg-[#f3ddc4] dark:bg-[#33251a]">
+					<span class="flex h-16 w-16 items-center justify-center rounded-[0.5rem] bg-[#f3ddc4] dark:bg-[#33251a]">
 						@beaverLogo(44)
 					</span>
 					<p class="text-sm text-[#3b2a20] dark:text-[#ece2d6]">no worlds yet.</p>
 					if view.WorldCreationKnown && (view.WorldCreationOpen || view.Admin) {
-						<p class={ appUserMuted + " text-xs" }>make the first one below.</p>
+						<p class={ appUserMuted + " text-xs" }>make the first one above.</p>
 					} else if view.WorldCreationKnown {
 						<p class={ appUserMuted + " text-xs" }>an admin can make one.</p>
 					}
@@ -46,9 +43,58 @@ templ lobbyBody(view AppView) {
 					</div>
 				}
 			}
-			@lobbyCreateWorld(view)
 		</main>
 	</div>
+}
+
+// lobbyTop is the greeting and the way to make a world, so a long list never
+// pushes creation out of reach. The new world button is a native summary: it
+// opens the create form under the greeting with no script, and the browser
+// tells a screen reader whether it is open. On a wide screen it sits right of
+// the greeting, on a phone under it.
+templ lobbyTop(view AppView) {
+	if lobbyCanCreate(view) {
+		<div class="relative">
+			<div class="pt-10 sm:pt-14 sm:pr-40">
+				@lobbyGreeting(view)
+			</div>
+			<details class="group mt-5 sm:mt-0" open?={ lobbyCreateOpen(view) }>
+				<summary class={ appUserQuiet + " h-10 list-none gap-2 select-none group-open:border-[#c9a683] group-open:bg-[#f1e3d2] group-open:text-[#3b2a20] sm:absolute sm:top-14 sm:right-0 dark:group-open:border-[#5a4636] dark:group-open:bg-[#271f19] dark:group-open:text-[#f0e6da] [&::-webkit-details-marker]:hidden" }>
+					<svg aria-hidden="true" viewBox="0 0 12 12" class="h-3 w-3 transition-transform group-open:rotate-45" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"></path></svg>
+					new world
+				</summary>
+				@lobbyCreateWorld(view)
+			</details>
+		</div>
+	} else {
+		<div class="pt-10 sm:pt-14">
+			@lobbyGreeting(view)
+			if view.Error == "" && view.WorldCreationKnown && view.WorldTotal > 0 {
+				<p class={ appUserMuted + " mt-1 text-xs" }>making worlds is closed right now. an admin can open it.</p>
+			}
+		</div>
+		if view.Error != "" {
+			<p id="make-world" role="alert" class="mt-6 scroll-mt-24 text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
+		}
+	}
+}
+
+templ lobbyGreeting(view AppView) {
+	<h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">hi, { view.Name }.</h1>
+	<p class={ appUserMuted + " mt-2" }>pick a world and step in.</p>
+}
+
+// lobbyCanCreate is true when this reader may make a world: members while
+// creation is open, admins always. An unreadable policy offers nothing.
+func lobbyCanCreate(view AppView) bool {
+	return view.WorldCreationKnown && (view.WorldCreationOpen || view.Admin)
+}
+
+// lobbyCreateOpen opens the create panel on load when it has something to
+// show: a refused create with its error and typed name, or an empty lobby
+// where making a world is the only thing to do.
+func lobbyCreateOpen(view AppView) bool {
+	return view.Error != "" || view.NewWorldSlug != "" || view.WorldTotal == 0
 }
 
 // lobbySearch is a plain GET form, so a search or a sort is a normal page
@@ -97,7 +143,7 @@ templ LobbyWorldCard(view AppView, world AppWorld) {
 		class={ appUserCard + " scroll-mt-24 flex flex-col gap-4 p-5" }
 	>
 		<div class="flex items-start gap-3">
-			<span aria-hidden="true" class={ "flex h-10 w-10 shrink-0 items-center justify-center rounded-sm text-lg font-semibold " + worldTone(world.Slug) }>{ avatarInitial(world.Slug) }</span>
+			<span aria-hidden="true" class={ "flex h-10 w-10 shrink-0 items-center justify-center rounded-[0.5rem] text-lg font-semibold " + worldTone(world.Slug) }>{ avatarInitial(world.Slug) }</span>
 			<div class="min-w-0 flex-1">
 				<div class="flex items-start justify-between gap-2">
 					<h2 class="min-w-0 break-words pt-0.5 font-mono text-sm font-semibold leading-snug text-[#3b2a20] dark:text-[#f5ece1]">{ world.Slug }</h2>
@@ -133,8 +179,8 @@ templ LobbyWorldCard(view AppView, world AppWorld) {
 					<span class={ appUserLabel }>page size</span>
 					<span class={ "text-xs font-medium " + appPagePercentTone(world) }>{ itoa(world.PagePercent()) + "%" }</span>
 				</div>
-				<div class="mt-1 h-1.5 w-full overflow-hidden rounded-xs bg-[#f1e3d2] dark:bg-[#2b221b]">
-					<div class={ "h-full rounded-xs " + appPageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
+				<div class="mt-1 h-1.5 w-full overflow-hidden rounded-xl bg-[#f1e3d2] dark:bg-[#2b221b]">
+					<div class={ "h-full rounded-xl " + appPageBarTone(world) } style={ "width:" + itoa(world.PagePercent()) + "%" }></div>
 				</div>
 			</div>
 		}
@@ -157,14 +203,14 @@ templ LobbyWorldCard(view AppView, world AppWorld) {
 // lobbyChip is the card's one status chip: new, failed or open alerts.
 templ lobbyChip(view AppView, world AppWorld) {
 	if world.Slug == view.CreatedSlug {
-		<span data-chip="new" class="shrink-0 rounded-xs bg-emerald-100 px-1.5 py-px text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">new</span>
+		<span data-chip="new" class="shrink-0 rounded-xl bg-emerald-100 px-1.5 py-px text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">new</span>
 	} else if world.HealthState() == "error" {
-		<span data-chip="failed" class="shrink-0 rounded-xs bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
+		<span data-chip="failed" class="shrink-0 rounded-xl bg-red-100 px-1.5 py-px text-[11px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-300">failed</span>
 	} else if world.Alerts > 0 {
 		if view.Admin {
-			<a data-chip="alerts" data-alerts={ itoa(world.Alerts) } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/#admin-alerts") } title="Visitors' browsers reported errors in this page. Open to see them." class="shrink-0 rounded-xs bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70">{ itoa(world.Alerts) + " alerts open" }</a>
+			<a data-chip="alerts" data-alerts={ itoa(world.Alerts) } href={ templ.SafeURL("/admin/worlds/" + world.Slug + "/#admin-alerts") } title="Visitors' browsers reported errors in this page. Open to see them." class="shrink-0 rounded-xl bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70">{ itoa(world.Alerts) + " alerts open" }</a>
 		} else {
-			<span data-chip="alerts" data-alerts={ itoa(world.Alerts) } title="Visitors' browsers reported errors in this page." class="shrink-0 rounded-xs bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
+			<span data-chip="alerts" data-alerts={ itoa(world.Alerts) } title="Visitors' browsers reported errors in this page." class="shrink-0 rounded-xl bg-amber-100 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">{ itoa(world.Alerts) + " alerts open" }</span>
 		}
 	}
 }
@@ -217,7 +263,7 @@ func upvoteSignal(slug string) string {
 }
 
 func upvoteTone(upvoted bool) string {
-	base := "inline-flex min-w-16 cursor-pointer items-center justify-center gap-1.5 rounded-xs border px-3 py-2 text-sm font-medium tabular-nums aria-busy:cursor-wait aria-busy:opacity-60 "
+	base := "inline-flex min-w-16 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-medium tabular-nums aria-busy:cursor-wait aria-busy:opacity-60 "
 	if upvoted {
 		return base + "border-[#a35f2b] bg-[#f6ddc2] text-[#8a4a1c] hover:bg-[#f0cfae] dark:border-[#d9a066] dark:bg-[#4a2f1c] dark:text-[#f0c9a4] dark:hover:bg-[#573823]"
 	}
@@ -240,31 +286,27 @@ func appPagePercentTone(world AppWorld) string {
 	return "text-[#8a6f5c] dark:text-[#a6907d]"
 }
 
+// lobbyCreateWorld is the create form inside the new world panel. A refused
+// create returns to #make-world, so the browser scrolls back to the error.
 templ lobbyCreateWorld(view AppView) {
-	if view.WorldCreationKnown && (view.WorldCreationOpen || view.Admin) {
-		<section id="make-world" class={ appUserCard + " mt-12 scroll-mt-24 p-5" }>
-			<h2 class={ appUserLabel }>make a world</h2>
-			<p class={ appUserMuted + " mt-1" }>a world gets its own page and its own file. everyone can enter it.</p>
-			if !view.WorldCreationOpen {
-				<p class={ appUserMuted + " mt-2" }>closed for members. change it in the <a href="/admin" class="underline">back office</a>.</p>
+	<section id="make-world" aria-labelledby="make-world-title" class={ appUserCard + " mt-4 scroll-mt-24 p-5" }>
+		<h2 id="make-world-title" class={ appUserLabel }>make a world</h2>
+		<p class={ appUserMuted + " mt-1" }>a world gets its own page and its own file. everyone can enter it.</p>
+		if !view.WorldCreationOpen {
+			<p class={ appUserMuted + " mt-2" }>closed for members. change it in the <a href="/admin" class="underline">back office</a>.</p>
+		}
+		<form method="post" action="/worlds#make-world" class="mt-4 flex flex-col gap-3">
+			@csrfInput(view.CSRF)
+			if view.Error != "" {
+				<p role="alert" class="text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
 			}
-			<form method="post" action="/worlds#make-world" class="mt-4 flex flex-col gap-3">
-				@csrfInput(view.CSRF)
-				if view.Error != "" {
-					<p role="alert" class="text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
-				}
-				<div>
-					<label class={ appUserField } for="world_name">world name</label>
-					<input id="world_name" name="slug" value={ view.NewWorldSlug } placeholder="heroes" required minlength="1" maxlength="48" pattern="[a-z0-9][a-z0-9\-]{0,47}" title="lowercase letters, digits and dashes" aria-describedby="world-name-help" class={ appUserInput + " mt-1" }/>
-					<p id="world-name-help" class={ appUserMuted + " mt-1 text-xs" }>lowercase letters, digits and dashes. heroes becomes /worlds/heroes.</p>
-					<p class={ appUserMuted + " mt-1 text-xs" }>pick carefully: only an admin can rename or delete it.</p>
-				</div>
-				<div><button type="submit" class={ appUserButton }>create world</button></div>
-			</form>
-		</section>
-	} else if view.Error != "" {
-		<p id="make-world" role="alert" class="mt-12 scroll-mt-24 text-sm text-red-600 dark:text-red-400">{ view.Error }</p>
-	} else if view.WorldCreationKnown && view.WorldTotal > 0 {
-		<p class={ appUserMuted + " mt-12" }>making worlds is closed right now. an admin can open it.</p>
-	}
+			<div>
+				<label class={ appUserField } for="world_name">world name</label>
+				<input id="world_name" name="slug" value={ view.NewWorldSlug } placeholder="heroes" required minlength="1" maxlength="48" pattern="[a-z0-9][a-z0-9\-]{0,47}" title="lowercase letters, digits and dashes" aria-describedby="world-name-help" class={ appUserInput + " mt-1" }/>
+				<p id="world-name-help" class={ appUserMuted + " mt-1 text-xs" }>lowercase letters, digits and dashes. heroes becomes /worlds/heroes.</p>
+				<p class={ appUserMuted + " mt-1 text-xs" }>pick carefully: only an admin can rename or delete it.</p>
+			</div>
+			<div><button type="submit" class={ appUserButton }>create world</button></div>
+		</form>
+	</section>
 }

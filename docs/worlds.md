@@ -49,7 +49,11 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
 
 ## Worlds
 
-- The lobby has a create form below the world list. Every new world is shared
+- The lobby's new world button sits next to the greeting. It is a native
+  `<details>` panel that opens the create form above the search, with no
+  script. It renders open when a refused create comes back with its error and
+  typed name, and on an empty lobby. Members get no button while creation is
+  closed to them; admins keep it. Every new world is shared
   with every signed-in account. Creation records the creator; the admin list
   shows their display name and username. Creators cannot rename, reset, heal,
   delete or send model instructions: those actions stay admin-only.

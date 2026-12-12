@@ -246,7 +246,7 @@ func TestCreationEmptyStatesAndUnreadablePolicy(t *testing.T) {
 	b := in.newBrowser(t)
 	b.login(in, "member", "member-password")
 	page := body(t, b.get(in.appURLFor("/")))
-	if !strings.Contains(page, "make the first one below.") ||
+	if !strings.Contains(page, "make the first one above.") ||
 		!strings.Contains(page, `action="/worlds#make-world"`) {
 		t.Fatal("open empty lobby has no creation path")
 	}
@@ -256,7 +256,7 @@ func TestCreationEmptyStatesAndUnreadablePolicy(t *testing.T) {
 	}
 	page = body(t, b.get(in.appURLFor("/")))
 	if !strings.Contains(page, "an admin can make one.") ||
-		strings.Contains(page, "make the first one below.") {
+		strings.Contains(page, "make the first one above.") {
 		t.Fatal("closed empty lobby has misleading copy")
 	}
 	if _, err := in.reg.DB().ExecContext(ctx, `DROP TABLE settings`); err != nil {

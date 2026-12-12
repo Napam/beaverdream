@@ -66,6 +66,7 @@ compacts settled rows into a snapshot. Keep the board under 1.5 KB of JSON so
 its snapshot envelope fits. A set before the board loads is refused with the
 board feed's journal key. Pass a durable key and rules when the saved format
 should replay; rename the key or bump rules to start fresh.
+Use net.unset(key) to remove a key; accept sees undefined for the value.
 
 Effects and damage: net.fx(payload) writes one accepted row, and act plays it
 once on every page, including the writer. Show the accepted row; do not judge
@@ -78,8 +79,8 @@ replay old damage.
 Shared actors: seed returns an array with stable numeric ids and finite x, y.
 Guests draw their local seed until a snapshot arrives, even if that snapshot
 is empty. Keep seed free of host-only work; guests only use it for drawing.
-step updates the host copy; snap returns what pages publish and load restores
-it on handoff. Keep every sim payload under 2048 UTF-8 bytes: round
+step mutates the host array or returns its replacement; snap returns the
+published state and load restores it. Keep every sim payload under 2048 UTF-8 bytes: round
 positions, use short fields and cap the count. A guest eases other pages'
 actors toward the snapshot by id. Motion derived only from bd.now() needs no
 host.

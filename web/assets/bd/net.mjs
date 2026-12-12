@@ -114,7 +114,12 @@ export function createNet(feeds, options = {}) {
       if (r.ms > cutoff) break
       const p = r.payload
       if (r.id <= at || p?.t !== 'set' || typeof p.k !== 'string' || p.k === '__proto__') continue
-      if (H.accept(p.k, p.v, r.visitor, state)) state[p.k] = p.v
+      const remove = p.unset === true
+      const value = remove ? undefined : p.v
+      if (H.accept(p.k, value, r.visitor, state)) {
+        if (remove) delete state[p.k]
+        else state[p.k] = value
+      }
       at = r.id
       count++
     }
@@ -133,6 +138,13 @@ export function createNet(feeds, options = {}) {
     if (!fits(snap) && bytes.encode(JSON.stringify(state)).length >= before)
       return refuse('board-full')
     return send(boardFeed, { t: 'set', k, v })
+  }
+  function unset(k) {
+    if (!boardReady) return refuse(boardFeed.key)
+    k = String(k)
+    if (k === '__proto__') return refuse(boardFeed.key)
+    // Tabs with the older reducer see undefined and omit the key from snapshots.
+    return send(boardFeed, { t: 'set', k, unset: true })
   }
   function compact(now) {
     if (!boardReady || savingBoard || now - lastBoard < 1000) return
@@ -198,8 +210,11 @@ export function createNet(feeds, options = {}) {
   }
   function actors(host, dt, now, k) {
     if (host) {
-      const list = hostActors()
-      if (sim && (!game || now >= game.state.startAt)) H.step(sim, dt)
+      let list = hostActors()
+      if (sim && (!game || now >= game.state.startAt)) {
+        const next = H.step(sim, dt)
+        if (Array.isArray(next)) sim = list = next
+      }
       if (bd.host() && now - lastSim >= 120) {
         lastSim = now
         const s = list.length ? H.snap(list) : []
@@ -318,6 +333,6 @@ export function createNet(feeds, options = {}) {
   return {
     get me() { return me }, set me(p) { Object.assign(me, p) },
     get hooks() { return H }, set hooks(h) { Object.assign(H, h) },
-    frame, pose, set, fx, hit, round
+    frame, pose, set, unset, fx, hit, round
   }
 }

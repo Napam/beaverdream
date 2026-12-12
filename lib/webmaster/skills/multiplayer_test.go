@@ -351,6 +351,70 @@ const cases = {
     assert.deepEqual(last(C.boards), last(A.boards))
   },
 
+  async BoardDeletesKeys() {
+    const hooks = {
+      board: () => ({ tile: 1, locked: 2 }),
+      accept: (key, value, visitor) => key !== 'locked' || value !== undefined || visitor === 'ann',
+    }
+    const A = tab('ann', {}, { hooks }), B = tab('bob', {}, { hooks })
+    A.host = true
+    A.read(); B.read()
+    await tick([A, B])
+    let board
+    A.net.hooks.draw = state => { board = state }
+    assert(await B.net.set('legacy', undefined))
+    await tick([A, B])
+    assert(Object.hasOwn(board, 'legacy'), 'an ordinary set with no stored value still owns the key')
+    assert(await B.net.unset('legacy'))
+    assert(await B.net.set('tile', false))
+    await tick([A, B])
+    assert(!Object.hasOwn(board, 'legacy'))
+    assert.equal(board.tile, false)
+    assert.equal(last(B.boards).tile, false)
+    assert(await B.net.unset('locked'))
+    assert(await B.net.unset('tile'))
+    await tick([A, B])
+    assert.deepEqual(board, { locked: 2 })
+    assert.deepEqual(last(B.boards), { locked: 2 })
+
+    for (let i = 0; i < 60; i++) {
+      await B.net.set('score', i)
+      await tick([A, B], 55)
+    }
+    await run([A, B], 3200)
+    const snapshot = last(log.board.filter(r => r.payload.t === 'snap'))
+    assert.equal(snapshot.payload.s.locked, 2)
+    assert(!Object.hasOwn(snapshot.payload.s, 'tile'))
+    // A new tab reads the compacted state after the original edits have aged out.
+    log.board = log.board.filter(r => r.id > snapshot.payload.at)
+    const C = tab('cam', {}, { hooks })
+    C.read()
+    await tick([C])
+    assert.deepEqual(last(C.boards), { locked: 2, score: 59 })
+    assert(await C.net.set('tile', 3), 'a later set can recreate the key')
+    await tick([C])
+    assert.deepEqual(last(C.boards), { locked: 2, score: 59, tile: 3 })
+  },
+
+  async ReturnedActorLists() {
+    const A = tab('ann'), B = tab('bob')
+    const drawn = new Map()
+    for (const P of [A, B]) P.net.hooks.draw = (_, actors) => drawn.set(P, copy(actors))
+    A.net.hooks.seed = () => [{ id: 1, x: 0, y: 0 }, { id: 2, x: 10, y: 0 }]
+    A.net.hooks.step = actors => actors.filter(actor => actor.id === 2)
+    A.host = true
+    A.read(); B.read()
+    await run([A, B], 160)
+    for (const P of [A, B]) assert.deepEqual(drawn.get(P), [{ id: 2, x: 10, y: 0 }])
+
+    A.net.hooks.step = actors => actors[0].x = 11
+    await tick([A, B])
+    assert.deepEqual(drawn.get(A), [{ id: 2, x: 11, y: 0 }])
+    A.net.hooks.step = () => []
+    await run([A, B], 160)
+    for (const P of [A, B]) assert.deepEqual(drawn.get(P), [])
+  },
+
   async NonHostActors() {
     const A = tab('ann'), B = tab('bob')
     A.read(); B.read()
@@ -677,7 +741,7 @@ func TestMultiplayerModule(t *testing.T) {
 		"InertImport", "SetupOrder", "SeparateInstances",
 		"ReassignHooksAndPose", "HostHurtReceivesActors",
 		"HiddenPoseHeartbeat", "LobbyEffectIsLocal",
-		"BoardAcceptsOnlyLegalTurns", "NonHostActors", "EmptyActorSnapshots",
+		"BoardAcceptsOnlyLegalTurns", "BoardDeletesKeys", "ReturnedActorLists", "NonHostActors", "EmptyActorSnapshots",
 		"OutOfOrderActs", "OversizeSnapshots", "BoardRefusesWithJournalKey", "BoardCompaction",
 		"RestoreCadenceAndPresence", "Rounds",
 	} {

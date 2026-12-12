@@ -59,6 +59,8 @@ type Config struct {
 	// ZzfxSrc is the path the import map gives "zzfx". Empty uses
 	// webmaster.ZzfxPath.
 	ZzfxSrc string
+	// DisableAlertRepairs keeps the browser error log without starting repairs.
+	DisableAlertRepairs bool
 }
 
 // Deps is everything one world's handlers need. The world is already open and

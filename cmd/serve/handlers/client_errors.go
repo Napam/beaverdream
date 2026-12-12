@@ -134,7 +134,7 @@ func (h *Handlers) storeAlert(r *http.Request, message string, reported int64) b
 		h.logger.Error("Failed to record a browser error", slog.Any("error", err))
 		return false
 	}
-	if version.Valid {
+	if version.Valid && !h.cfg.DisableAlertRepairs {
 		h.repairFromAlerts(r.Context(), version.Int64, reportedAt, message)
 	}
 	return true

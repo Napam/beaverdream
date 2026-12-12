@@ -32,12 +32,13 @@ type publishRequest struct {
 	Force         bool            `json:"force"`
 }
 
-// publishResponse names the version the publish appended.
+// publishResponse names the version the publish appended and its state schema.
 type publishResponse struct {
-	Version  int64    `json:"version,omitempty"`
-	Reason   string   `json:"reason"`
-	DryRun   bool     `json:"dry_run,omitempty"`
-	Warnings []string `json:"warnings"`
+	Version     int64           `json:"version,omitempty"`
+	StateSchema json.RawMessage `json:"state_schema,omitempty"`
+	Reason      string          `json:"reason"`
+	DryRun      bool            `json:"dry_run,omitempty"`
+	Warnings    []string        `json:"warnings"`
 }
 
 // publishFailure lists every check a publish failed, so a worker can fix them
@@ -132,6 +133,10 @@ func (h *Handlers) PublishPage(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, problem.Message)
 		}
 	}
+	reason := strings.TrimSpace(in.Reason)
+	if utf8.RuneCountInString(reason) > webmaster.MaxReasonLen {
+		failed = append(failed, fmt.Sprintf("reason is over %d characters", webmaster.MaxReasonLen))
+	}
 	if in.Notes != nil &&
 		utf8.RuneCountInString(strings.TrimSpace(*in.Notes)) > webmaster.MaxNotesLen {
 		failed = append(failed, fmt.Sprintf("notes are over %d characters", webmaster.MaxNotesLen))
@@ -143,7 +148,6 @@ func (h *Handlers) PublishPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reason := truncate(strings.TrimSpace(in.Reason), webmaster.MaxReasonLen)
 	out := publishResponse{Reason: reason, DryRun: in.DryRun, Warnings: warnings}
 	if in.DryRun {
 		writePublishJSON(w, http.StatusOK, out)
@@ -202,6 +206,7 @@ func (h *Handlers) PublishPage(w http.ResponseWriter, r *http.Request) {
 		slog.String("reason", reason),
 	)
 	out.Version = version.ID
+	out.StateSchema = json.RawMessage(version.StateSchema)
 	writePublishJSON(w, http.StatusOK, out)
 }
 

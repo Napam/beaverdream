@@ -401,6 +401,7 @@ function appEnv(run) {
     OPENAI_BASE_URL: `http://127.0.0.1:${run.mockPort}/v1`,
     OPENAI_MODEL: 'mock-model',
     WORLD_IDLE_TIMEOUT: '0',
+    DISABLE_ALERT_REPAIRS: '1',
   }
 }
 
@@ -413,6 +414,14 @@ async function publish(run) {
     token,
   })
   run.version = result.version
+  if (run.returning) {
+    run.returning.holdings = Object.fromEntries(
+      Object.entries(run.returning.holdings).filter(([key]) => {
+        const def = result.publish.state_schema[key]
+        return def?.op === 'counter' && def.scope === 'visitor'
+      })
+    )
+  }
   run.publishWarnings = [...(result.dry.warnings || []), ...(result.publish.warnings || [])]
   for (const warning of result.dry.warnings || []) console.log(`warning (dry run): ${warning}`)
   for (const warning of result.publish.warnings || []) console.log(`warning: ${warning}`)

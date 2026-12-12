@@ -85,8 +85,9 @@ func TestPublishPageCreatesAVersionUndoCanRevert(t *testing.T) {
 		t.Fatalf("publish status = %d, body %s", rec.Code, rec.Body.String())
 	}
 	var out struct {
-		Version int64  `json:"version"`
-		Reason  string `json:"reason"`
+		Version     int64           `json:"version"`
+		StateSchema json.RawMessage `json:"state_schema"`
+		Reason      string          `json:"reason"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode reply: %v", err)
@@ -98,6 +99,13 @@ func TestPublishPageCreatesAVersionUndoCanRevert(t *testing.T) {
 	}
 	if current.ID != out.Version || current.ID <= before.ID {
 		t.Fatalf("current version %d, reply %d, previous %d", current.ID, out.Version, before.ID)
+	}
+	if string(out.StateSchema) != current.StateSchema {
+		t.Errorf(
+			"reply state schema = %s, stored schema = %s",
+			out.StateSchema,
+			current.StateSchema,
+		)
 	}
 	if current.Html != `<main id="shipped">{{posts}}</main>` {
 		t.Errorf("current html = %q", current.Html)
@@ -149,6 +157,14 @@ func TestPublishPageRefusesEachFailedCheck(t *testing.T) {
 		body map[string]any
 		want string
 	}{
+		{
+			name: "long reason",
+			body: map[string]any{
+				"html":   "<main>{{posts}}</main>",
+				"reason": strings.Repeat("é", webmaster.MaxReasonLen+1),
+			},
+			want: "reason is over 300 characters",
+		},
 		{
 			name: "long notes",
 			body: map[string]any{

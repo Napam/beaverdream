@@ -185,10 +185,11 @@ Every publish must fit the page cap and provide valid schemas. The schemas
 are the same key lists the webmaster writes. **Send the current schemas
 unless you mean to drop keys.** An omitted or empty schema is stored empty.
 
-`reason` is the short history line. `notes` replaces the webmaster's private
-notes for the next turn. Describe the new page's keys, reducer rules, save
-names and behavior here. Omit `notes` to keep the previous notes or send `""`
-to clear them. Notes are trimmed; notes over 4,000 characters are refused.
+`reason` is the short history line. It is trimmed and refused if it exceeds
+300 characters. `notes` replaces the webmaster's private notes for the next
+turn. Describe the new page's keys, reducer rules, save names and behavior
+here. Omit `notes` to keep the previous notes or send `""` to clear them.
+Notes are trimmed; notes over 4,000 characters are refused.
 
 Publish runs the [same page checks as `done`](model-loop.md#deferred-done):
 hidden posts, script errors, declared but unopened journal keys, introduced
@@ -199,10 +200,10 @@ request data, schemas, a single posts placeholder and a page inside the cap.
 
 `dry_run: true` runs every check and makes no changes. A successful dry run
 returns `{"reason":"Outside worker rewrite","dry_run":true,"warnings":[]}`.
-Omit `dry_run` or set it to false to ship. A successful publish returns
-`{"version":42,"reason":"Outside worker rewrite","warnings":[]}`. Both reply
-forms warn if a journal rules number was raised past stored rows or if the
-page still opens a dropped key.
+Omit `dry_run` or set it to false to ship. A successful publish also returns
+the `version` number and the stored `state_schema` object keyed by name.
+Both reply forms warn if a journal rules number was raised past stored rows
+or if the page still opens a dropped key.
 
 Validation failures return `400` and `{"errors":[...]}`, with `warnings`
 when there are any. An oversized request body is `413`. A running or queued

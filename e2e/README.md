@@ -7,6 +7,9 @@ creates lives under `tmp/e2e/<run-id>/`, so simultaneous runs never share a
 registry, world file, static build or port.
 
 Nothing here talks to production and nothing writes to `web/static`.
+The runner sets `DISABLE_ALERT_REPAIRS=1` on its local server so browser
+alerts cannot start a repair turn and replace the published page mid-run.
+The gate still reports those errors.
 
 ## One time install
 
@@ -73,8 +76,9 @@ leaves the next turn reading notes about the old page.
 
 `publish.mjs` sends the same body twice: first with `dry_run: true`, then
 without it, to `POST /admin/worlds/<slug>/publish` with the run's local bearer
-token. It prints the returned warnings and the published version. It never
-sends `force`.
+token. It prints the returned warnings and the published version. The real
+publish reply includes the stored state schema, which the runner uses for the
+holdings check. The script never sends `force`.
 
 To publish one candidate against a server you started yourself:
 
@@ -98,13 +102,15 @@ The gate calls the recon step interface:
 `ctx` carries `slug`, `key` (the probe journal key), `probeAppend(page, token)`,
 `probeSeen(page, token)` and `refusals(page)`. In a continuity run,
 `ctx.returning` is `{ visitor, holdings }`, where `holdings` maps each saved
-key to its amount. In a fresh run it is `null`.
+visitor counter declared by the published schema to its amount. In a fresh
+run it is `null`.
 
 The load check verifies that page A is signed in as the returning visitor and
 that its initial `bd.state.mine` matches the saved amounts before page
 scripts make any state changes. It allows zeroes for counters with no saved
-row. The comparison uses persisted amounts; a candidate that hides a saved
-counter or includes unpaid passive income in its initial read can fail it.
+row. The comparison uses persisted amounts; it skips saved keys that the
+published schema no longer declares as visitor counters. Unpaid passive
+income in the initial read can still cause a mismatch.
 A step can also export `returning` to verify the page shows
 the saved data, for example by comparing HUD numbers with `ctx.returning.holdings`.
 The gate calls it only on page A after setup, before the actions. It retries
@@ -154,7 +160,7 @@ starts get a setup report from the runner.
       serve, seed, mockllm      binaries built from this tree
       logs/                     build, web, tailwind, seed, mockllm, server
       creds/                    deleted at the end unless keeping accounts for manual play
-      returning.json            copied world's selected visitor and holdings, when present
+      returning.json            copied world's selected visitor and raw holdings, when present
       report.md, result.json    kept
       *.png                     screenshots, when the gate takes them
 

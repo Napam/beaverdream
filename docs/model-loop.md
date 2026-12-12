@@ -37,7 +37,8 @@ budget); see [architecture.md](architecture.md) for the file map.
   repair runs on the world's worker and waits while any admin instruction is
   queued, so shutdown cancels it and waits for its failure record before the
   database closes; reset drops a queued repair and clears the rule with the
-  rest of the history.
+  rest of the history. `DISABLE_ALERT_REPAIRS=1` keeps recording browser alerts
+  but skips automatic repairs; the e2e runner sets it for its local server.
 - Stop turn cancels the running turn with the cause `errAdminStop`. It names
   the turn id, so a late click cannot stop the next turn, and it never takes
   `h.mu`. The turn is stored as an error labeled "stopped by admin".

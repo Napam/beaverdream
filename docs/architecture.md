@@ -286,7 +286,8 @@ or a candidate folder, and checks it in two Chromium contexts: roster, one
 host, both directions of shared play, reload, handoff and the leave grace.
 With `E2E_WORLD_DB` it copies a real world file into the run and registers its
 id and slug in the run's fresh registry. Account A uses a saved visitor id
-and the load check compares that visitor's holdings with `bd.state.mine`.
+and the load check compares saved holdings for the published schema's visitor
+counters with `bd.state.mine`.
 The bundled fixture checks both poses
 and board changes in each direction,
 and compares drawn bodies with the roster on join, reload and leave. The run

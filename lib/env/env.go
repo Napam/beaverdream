@@ -57,6 +57,9 @@ type Env struct {
 	ModelConcurrency int
 	WorldIdleTimeout time.Duration
 
+	// DisableAlertRepairs keeps browser alerts from starting model turns.
+	DisableAlertRepairs bool
+
 	// Model used to rewrite the site. Defaults to the mock's model id, so
 	// `task dev` plus `task dev.mock-llm` works with no configuration.
 	OpenAIModel string
@@ -107,6 +110,7 @@ func Load() *Env {
 		DailyTokensGlobal:     GetEnvNonNegativeInt64("DAILY_TOKENS_GLOBAL", 5_000_000),
 		ModelConcurrency:      GetEnvPositiveInt("MODEL_CONCURRENCY", 1),
 		WorldIdleTimeout:      GetEnvNonNegativeDuration("WORLD_IDLE_TIMEOUT", 15*time.Minute),
+		DisableAlertRepairs:   os.Getenv("DISABLE_ALERT_REPAIRS") == "1",
 		OpenAIModel:           GetEnv("OPENAI_MODEL", "mock-model"),
 		OpenAIBaseURL:         GetEnv("OPENAI_BASE_URL", "http://localhost:6701"),
 		OpenAIAPIKey:          loadAPIKey(),

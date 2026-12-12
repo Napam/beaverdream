@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 const TOTAL = 10
 
@@ -25,7 +26,7 @@ function noise(text) {
 
 export async function gate({
   slug, appUrl, playUrl, headful, accounts, version, candidateDir, runDir,
-  coverage, publishWarnings, stepPath, probeKey, worldDb,
+  coverage, publishWarnings, stepPath, probeKey, worldDb, returning = null,
 }) {
   const runID = path.basename(runDir)
   const probe = Boolean(probeKey)
@@ -39,6 +40,7 @@ export async function gate({
   let browser
   let runError = null
   let step = null
+  let returningCheck = 'not checked'
   const startedAt = Date.now()
 
   async function waitUntil(fn, timeout = 8000, label = 'condition') {
@@ -379,10 +381,26 @@ export async function gate({
         viewport: { width: 1280, height: 800 },
         deviceScaleFactor: 1,
       })
-      await context.addInitScript(() => {
+      await context.addInitScript((recordHoldings) => {
         const gate = window.__gate || (window.__gate = { refusals: [], beacons: [], recording: false })
         if (gate.recording) return
         gate.recording = true
+        if (recordHoldings) {
+          // Capture the runtime read before page scripts can award or spend
+          // anything. Restore the ordinary global as soon as it is assigned.
+          Object.defineProperty(window, 'bd', {
+            configurable: true,
+            set(bd) {
+              const mine = bd?.state?.mine
+              if (mine && typeof mine === 'object' && !Array.isArray(mine)) {
+                gate.initialHoldings = { ...mine }
+              }
+              Object.defineProperty(window, 'bd', {
+                value: bd, configurable: true, enumerable: true, writable: true,
+              })
+            },
+          })
+        }
         const record = (url, body) => {
           try {
             if (!String(url).includes('/errors')) return
@@ -422,7 +440,7 @@ export async function gate({
         document.addEventListener('beaverdream:journal-refused', (e) => {
           gate.refusals.push(e && e.detail ? e.detail : {})
         })
-      })
+      }, i === 0 && Boolean(returning))
 
       const page = await contextPage(context)
       const session = {
@@ -448,6 +466,7 @@ export async function gate({
       appUrl,
       playUrl,
       key: probeKey,
+      returning,
       refusals: (page) =>
         page.evaluate(() => (window.__gate && window.__gate.refusals ? window.__gate.refusals : [])),
       probeAppend: (page, token) => probeAppend(page, probeKey, token),
@@ -501,6 +520,30 @@ export async function gate({
         }
         details.push(`${session.label} v${state.docVersion}`)
       }
+      if (returning) {
+        const { visitor, mine } = await lead.page.evaluate(() => ({
+          visitor: window.bd.visitor,
+          mine: window.__gate.initialHoldings,
+        }))
+        if (visitor !== returning.visitor) {
+          throw new Error(`returning visitor: expected ${returning.visitor}, got ${visitor}`)
+        }
+        // The runtime also supplies zeroes for declared counters with no row.
+        const saved = Object.fromEntries(Object.entries(mine ?? {}).filter(
+          ([key, amount]) => amount !== 0 || Object.hasOwn(returning.holdings, key)
+        ))
+        if (!mine || !isDeepStrictEqual(saved, returning.holdings)) {
+          throw new Error(`returning ${visitor}: bd.state.mine ${JSON.stringify(mine)} != DB holdings ${JSON.stringify(returning.holdings)}`)
+        }
+        const holdings = `returning ${visitor}: initial bd.state.mine matches DB holdings ${JSON.stringify(returning.holdings)}`
+        if (step.returning) {
+          returningCheck = 'step.returning failed'
+          await waitUntil(async () => (await step.returning(lead.page, ctx)) === true, 12000, 'step.returning')
+          returningCheck = 'step.returning passed'
+        }
+        details.push(holdings)
+      }
+      details.push(`returning: ${returningCheck}`)
       return details.join(', ')
     })
 
@@ -707,6 +750,8 @@ export async function gate({
     leave: leaveLabel,
     version,
     worldDb: worldDb || null,
+    returning,
+    returningCheck,
     appUrl,
     playUrl,
     visitors: sessions.length,
@@ -736,6 +781,7 @@ export async function gate({
   lines.push(`- step: ${path.basename(stepPath)}`)
   lines.push(`- coverage: ${coverage}${probe ? ` (key ${probeKey})` : ''}`)
   lines.push(`- start: ${worldDb ? `continuity from ${worldDb}` : 'fresh seed'}`)
+  lines.push(`- returning: ${returningCheck}`)
   lines.push(`- leave check: ${leaveLabel}`)
   lines.push(`- app: ${appUrl}`)
   lines.push(`- world: ${playUrl}/worlds/${slug}/`)

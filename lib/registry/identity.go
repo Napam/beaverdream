@@ -75,6 +75,25 @@ func (r *Registry) CreateIdentityWithPassword(
 	ctx context.Context,
 	username, password, displayName string,
 ) (*Identity, error) {
+	return r.createIdentityWithPassword(ctx, "", username, password, displayName)
+}
+
+// CreateIdentityWithPasswordAtID creates a login for an existing world visitor
+// in a fresh registry. The system admin is created through EnsureSystemAdmin.
+func (r *Registry) CreateIdentityWithPasswordAtID(
+	ctx context.Context,
+	identityID, username, password, displayName string,
+) (*Identity, error) {
+	if identityID == "" || identityID == SystemAdminID {
+		return nil, fmt.Errorf("%w: invalid visitor identity id", ErrInvalidInput)
+	}
+	return r.createIdentityWithPassword(ctx, identityID, username, password, displayName)
+}
+
+func (r *Registry) createIdentityWithPassword(
+	ctx context.Context,
+	identityID, username, password, displayName string,
+) (*Identity, error) {
 	username, err := CleanUsername(username)
 	if err != nil {
 		return nil, err
@@ -95,9 +114,11 @@ func (r *Registry) CreateIdentityWithPassword(
 	defer func() { _ = tx.Rollback() }()
 
 	now := r.timestamp()
-	identityID, err := r.newID()
-	if err != nil {
-		return nil, err
+	if identityID == "" {
+		identityID, err = r.newID()
+		if err != nil {
+			return nil, err
+		}
 	}
 	loginID, err := r.newID()
 	if err != nil {

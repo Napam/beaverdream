@@ -14,6 +14,8 @@
 //                  latest feed
 //   E2E_WORLD_DB   copied world .db to start from instead of an empty world;
 //                  E2E_SLUG is required with it
+//   E2E_VISITOR    returning visitor id to use with E2E_WORLD_DB
+//   E2E_KEEP=1     leave the local servers running after the browser gate
 //   HEADFUL=1      visible browser windows
 //
 // Every run gets tmp/e2e/<slug>-<stamp>/ with its own registry, world files,
@@ -62,6 +64,8 @@ async function main() {
     slug,
     candidateDir,
     worldDb,
+    visitor: (process.env.E2E_VISITOR || '').trim(),
+    keep: process.env.E2E_KEEP === '1',
     headful,
     accounts: [],
     step: null,
@@ -96,6 +100,7 @@ async function main() {
       accounts: run.accounts,
       candidateDir: run.candidateDir,
       worldDb: run.worldDb,
+      returning: run.returning,
       probeKey: run.step.key ?? null,
       version: run.version,
       headful: run.headful,
@@ -109,7 +114,17 @@ async function main() {
     console.error(`FAIL ${err.message}`)
   }
 
-  await cleanup(run)
+  if (run.keep && run.result) {
+    await fs.rm(run.paths.token, { force: true })
+    run.app.child.unref()
+    run.mock.child.unref()
+    console.log(`app: ${run.appUrl}`)
+    console.log(`play: ${run.playUrl}/worlds/${run.slug}/`)
+    console.log(`accounts: ${run.paths.accounts}`)
+    console.log(`stop: kill ${run.app.child.pid} ${run.mock.child.pid}`)
+  } else {
+    await cleanup(run)
+  }
   await finish(run)
 }
 
@@ -127,6 +142,8 @@ async function validate(run) {
     if (!dbInfo || !dbInfo.isFile()) {
       throw new Error(`E2E_WORLD_DB ${run.worldDb} is not a file`)
     }
+  } else if (run.visitor) {
+    throw new Error('E2E_VISITOR requires E2E_WORLD_DB')
   }
   if (!existsSync(path.join(HERE, 'node_modules', 'playwright'))) {
     throw new Error(
@@ -183,6 +200,9 @@ async function requireStep(file) {
   if (typeof mod.seen !== 'function') missing.push('seen(page, ctx, token, result)')
   if (typeof mod.snapshot !== 'function') missing.push('snapshot(page, ctx)')
   if (typeof mod.restored !== 'function') missing.push('restored(page, snapshot)')
+  if ('returning' in mod && typeof mod.returning !== 'function') {
+    throw new Error(`${file}: returning(page, ctx) must be a function`)
+  }
   if (missing.length) {
     throw new Error(
       `${file} is missing required exports: ${missing.join(', ')}. ` +
@@ -296,6 +316,8 @@ async function prepareData(run) {
     ADMIN_PASSWORD: run.paths.password,
     WORLD_SLUG: run.slug,
     WORLD_DB: run.worldDb,
+    WORLD_VISITOR: run.visitor,
+    RETURNING_PATH: path.join(run.dir, 'returning.json'),
     ACCOUNTS_PATH: run.paths.accounts,
     ADMIN_TOKEN_PATH: run.paths.token,
   }
@@ -305,6 +327,7 @@ async function prepareData(run) {
     log: path.join(run.dir, 'logs', 'seed.log'),
   })
   run.accounts = JSON.parse(await fs.readFile(run.paths.accounts, 'utf8'))
+  if (run.worldDb) run.returning = JSON.parse(await fs.readFile(env.RETURNING_PATH, 'utf8'))
   const source = run.worldDb ? `continuity from ${path.basename(run.worldDb)}` : `world ${run.slug}`
   stage(run, 'seed', true, `${run.accounts.length} visitors, ${source}`)
 }
@@ -315,6 +338,7 @@ async function startMock(run) {
     cwd: run.dir,
     env: BASE_ENV,
     log: path.join(run.dir, 'logs', 'mockllm.log'),
+    detached: run.keep,
   })
   await waitFor(`http://127.0.0.1:${run.mockPort}/v1/models`, {
     entry: run.mock,
@@ -339,6 +363,7 @@ async function startApp(run) {
       cwd: run.dir,
       env,
       log: path.join(run.dir, 'logs', 'server.log'),
+      detached: run.keep,
     })
     try {
       await waitFor(`${run.appUrl}/login`, {
@@ -472,22 +497,22 @@ function stage(run, name, ok, detail) {
 
 // ---- children and ports ----
 
-async function startChild(cmd, args, { cwd, env, log }) {
-  const stream = createWriteStream(log, { flags: 'a' })
-  const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  child.stdout.pipe(stream)
-  child.stderr.pipe(stream)
-  const entry = { child, stream, log }
-  children.push(entry)
-  child.on('error', (err) => {
-    entry.error = err
-    stream.end()
-  })
-  child.on('exit', (code, signal) => {
-    stream.end()
-    entry.exited = { code, signal }
-  })
-  return entry
+async function startChild(cmd, args, { cwd, env, log, detached }) {
+  const file = await fs.open(log, 'a')
+  try {
+    const child = spawn(cmd, args, { cwd, env, detached, stdio: ['ignore', file.fd, file.fd] })
+    const entry = { child }
+    children.push(entry)
+    child.on('error', (err) => {
+      entry.error = err
+    })
+    child.on('exit', (code, signal) => {
+      entry.exited = { code, signal }
+    })
+    return entry
+  } finally {
+    await file.close()
+  }
 }
 
 async function stopChild(entry) {

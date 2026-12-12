@@ -1,4 +1,4 @@
-# e2e: a fresh world in two browsers
+# e2e: a world in two browsers
 
 `task e2e` builds a local copy of the app from this tree, seeds an empty
 world or starts from a copied world file, publishes the fixture page or a
@@ -29,6 +29,8 @@ Both targets stay out of `task check` and `task init`.
 | `E2E_SLUG` | world slug. Defaults to the candidate folder basename, made safe. |
 | `E2E_STEP` | explicit step module. Otherwise the candidate's `steps.mjs`, then `e2e/steps/<slug>.mjs`, then the transport probe. |
 | `E2E_WORLD_DB` | copied world `.db` to start from instead of an empty world. The file name is the world id. `E2E_SLUG` is required with it. |
+| `E2E_VISITOR` | visitor id for account A in a copied world. The visitor must have holdings or journal rows. |
+| `E2E_KEEP=1` | leave the app and mock model running after the browser gate and keep the accounts file for manual play. |
 | `E2E_PROBE_KEY` | journal key for a transport-only run. It must be declared in the candidate's `journal_schema.json` and must not be a `latest` feed. |
 | `HEADFUL=1` | visible browser windows. |
 
@@ -84,6 +86,7 @@ To publish one candidate against a server you started yourself:
 The gate calls the recon step interface:
 
     export async function setup(page, ctx)
+    export async function returning(page, ctx)             // optional, returns true when saved data is visible
     export async function act(page, ctx, token)            // returns a result
     export async function seen(page, ctx, token, result)   // returns a boolean
     export async function snapshot(page, ctx)              // required for UI steps
@@ -93,7 +96,20 @@ The gate calls the recon step interface:
     export async function handoff(page, ctx)               // optional
 
 `ctx` carries `slug`, `key` (the probe journal key), `probeAppend(page, token)`,
-`probeSeen(page, token)` and `refusals(page)`.
+`probeSeen(page, token)` and `refusals(page)`. In a continuity run,
+`ctx.returning` is `{ visitor, holdings }`, where `holdings` maps each saved
+key to its amount. In a fresh run it is `null`.
+
+The load check verifies that page A is signed in as the returning visitor and
+that its initial `bd.state.mine` matches the saved amounts before page
+scripts make any state changes. It allows zeroes for counters with no saved
+row. The comparison uses persisted amounts; a candidate that hides a saved
+counter or includes unpaid passive income in its initial read can fail it.
+A step can also export `returning` to verify the page shows
+the saved data, for example by comparing HUD numbers with `ctx.returning.holdings`.
+The gate calls it only on page A after setup, before the actions. It retries
+until the hook returns `true` or the load check fails. The report says
+`returning: not checked` when the UI hook did not run.
 
 A raw journal row read is never proof that someone else's action drew on
 screen. Real steps check the page's own UI or rendered state. In each
@@ -113,6 +129,7 @@ check removal when a step does not provide `bodies`.
       appUrl,          // http://127.0.0.1:<port>
       playUrl,
       accounts,        // [{ username, password, display }] for two visitors
+      returning,       // { visitor, holdings } for account A, otherwise null
       candidateDir,    // absolute candidate folder
       stepPath,        // resolved absolute path, including for the probe step
       probeKey,        // journal key for a transport-only run, otherwise null
@@ -136,7 +153,8 @@ starts get a setup report from the runner.
       web/static/               this run's assets, built with OUTDIR
       serve, seed, mockllm      binaries built from this tree
       logs/                     build, web, tailwind, seed, mockllm, server
-      creds/                    deleted at the end
+      creds/                    deleted at the end unless keeping accounts for manual play
+      returning.json            copied world's selected visitor and holdings, when present
       report.md, result.json    kept
       *.png                     screenshots, when the gate takes them
 
@@ -151,9 +169,13 @@ the app: no provider keys, TLS paths or foreign host URLs.
 
 On success, failure or Ctrl+C the runner stops the app and mockllm, closes the
 page contexts through the gate, and deletes `creds/`. Logs, binaries, the
-world files and the report stay for inspection. The exit code is 0 only when
-the gate reports all ten checks passing; a setup, publish or check failure
-exits nonzero.
+world files and the report stay for inspection. With `E2E_KEEP=1` the browser
+still closes, but once the gate returns the app and mockllm stay up even if
+a browser check failed. The runner prints the app and play URLs, the
+owner-only accounts file, and a `kill` command for both servers. Sign in at
+the app URL and enter the world from the lobby. Setup failures and interrupts
+still clean up. The exit code is 0 only when the gate reports all ten checks
+passing.
 
 Early failures (bad candidate path, missing step, missing Playwright) still
 create the run directory and write `report.md` and `result.json`.
@@ -171,9 +193,11 @@ and saves. It proves new play, not stored data from the live world.
 With `E2E_WORLD_DB`, the run starts from a copied world file instead: the seed
 registers the copied world id and slug in its own fresh registry, copies the
 file into the run's worlds folder, and runs the world migrations on open. The
-candidate is then published on top of that world, so the gate's new visitors
-join an old world with its real journal rows, posts, versions, state, holdings
-and saves. The file name must be the world id, as a read-only copy of
-`<WORLDS_DIR>/<id>.db` gives it; `E2E_SLUG` names the world. Two runs can copy
-different world files and still never share a registry, file, port or run
-directory.
+candidate is then published on top of that world. Account A is bound to the
+holder with the latest state op or journal activity. Holders with no activity
+rows still qualify; if there are no holders, the newest journal visitor is
+used. Set `E2E_VISITOR` to choose a specific holder or journal visitor.
+Continuity needs at least one such visitor. Account B is new.
+
+The file name must be the world id, as a read-only copy of
+`<WORLDS_DIR>/<id>.db` gives it; `E2E_SLUG` names the world.

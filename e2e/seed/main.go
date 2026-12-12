@@ -5,13 +5,14 @@
 // registers one world, and mints a local admin API token for the publish route.
 // With WORLD_DB set, it copies that world file into the run instead of creating
 // an empty one, so the run starts from real journal rows, posts, versions and
-// state. The credentials it writes are temporary and owner-only; run.mjs
-// deletes them when the run ends.
+// state. The credentials it writes are temporary and owner-only.
 package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/Napam/beaverdream"
+	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 	"github.com/Napam/beaverdream/lib/registry"
 	"github.com/Napam/beaverdream/lib/worlds"
 )
@@ -29,6 +31,11 @@ type visitor struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Display  string `json:"display"`
+}
+
+type returningVisitor struct {
+	Visitor  string           `json:"visitor"`
+	Holdings map[string]int64 `json:"holdings"`
 }
 
 func main() {
@@ -56,23 +63,41 @@ func main() {
 		{Username: "gate1", Password: "gatepass1", Display: "Gate Visitor 1"},
 		{Username: "gate2", Password: "gatepass2", Display: "Gate Visitor 2"},
 	}
-	for _, v := range visitors {
-		if _, err := reg.CreateIdentityWithPassword(
-			ctx, v.Username, v.Password, v.Display,
-		); err != nil {
-			fatal("create %s: %v", v.Username, err)
-		}
-	}
-
 	manager := worlds.NewManager(reg, worldsDir, beaverdream.WorldMigrationsFS, logger)
 	var world *registry.World
+	var returning *returningVisitor
 	if worldDB := strings.TrimSpace(os.Getenv("WORLD_DB")); worldDB != "" {
-		world, err = importWorld(ctx, reg, manager, worldDB, slug)
+		world, returning, err = importWorld(ctx, reg, manager, worldDB, slug)
 	} else {
 		world, err = manager.Create(ctx, registry.SystemAdminID, slug)
 	}
 	if err != nil {
 		fatal("create world %q: %v", slug, err)
+	}
+	for i, v := range visitors {
+		if i == 0 && returning != nil {
+			if returning.Visitor == registry.SystemAdminID {
+				visitors[i] = visitor{
+					Username: registry.SystemAdminUsername,
+					Password: adminPassword,
+					Display:  "admin",
+				}
+			} else {
+				_, err = reg.CreateIdentityWithPasswordAtID(
+					ctx, returning.Visitor, v.Username, v.Password, v.Display,
+				)
+			}
+		} else {
+			_, err = reg.CreateIdentityWithPassword(ctx, v.Username, v.Password, v.Display)
+		}
+		if err != nil {
+			fatal("create %s: %v", v.Username, err)
+		}
+	}
+	if returning != nil {
+		if err := writeJSON(mustEnv("RETURNING_PATH"), returning); err != nil {
+			fatal("write returning visitor: %v", err)
+		}
 	}
 
 	identity, session, _, err := reg.Login(ctx, registry.SystemAdminUsername, adminPassword)
@@ -103,29 +128,74 @@ func importWorld(
 	reg *registry.Registry,
 	manager *worlds.Manager,
 	src, slug string,
-) (*registry.World, error) {
+) (*registry.World, *returningVisitor, error) {
 	if err := worlds.ValidateSlug(slug); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	id := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 	if err := worlds.ValidateSlug(id); err != nil {
-		return nil, fmt.Errorf("world file %s: %w", src, err)
+		return nil, nil, fmt.Errorf("world file %s: %w", src, err)
 	}
 	if _, err := reg.CreateWorldRecord(ctx, id, slug, registry.SystemAdminID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := copyFile(src, manager.Path(id)); err != nil {
-		return nil, fmt.Errorf("copy world file: %w", err)
+		return nil, nil, fmt.Errorf("copy world file: %w", err)
 	}
 	if err := reg.SetWorldStatus(ctx, id, registry.WorldReady); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	handle, err := manager.Open(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("open copied world: %w", err)
+		return nil, nil, fmt.Errorf("open copied world: %w", err)
 	}
 	defer func() { _ = handle.Close() }()
-	return &handle.Info, nil
+	returning, err := findReturningVisitor(
+		ctx,
+		handle.DB,
+		strings.TrimSpace(os.Getenv("WORLD_VISITOR")),
+	)
+	return &handle.Info, returning, err
+}
+
+func findReturningVisitor(
+	ctx context.Context,
+	db *sql.DB,
+	override string,
+) (*returningVisitor, error) {
+	result := &returningVisitor{Holdings: make(map[string]int64)}
+	// Prefer holders, with journal-only visitors as a fallback. Old holdings
+	// can outlive their activity rows, so they also enter the selection.
+	err := db.QueryRowContext(ctx, `
+		WITH activity(visitor, at, holding, saved) AS (
+			SELECT visitor, '', 1, 1 FROM state_holdings
+			UNION ALL SELECT visitor, created_at, 0, 1 FROM journal
+			UNION ALL SELECT visitor, created_at, 0, 0 FROM state_ops
+		)
+		SELECT visitor FROM activity
+		WHERE visitor <> '' AND (? = '' OR visitor = ?)
+		GROUP BY visitor HAVING MAX(saved) = 1
+		ORDER BY MAX(holding) DESC, MAX(at) DESC, visitor
+		LIMIT 1`, override, override).Scan(&result.Visitor)
+	if errors.Is(err, sql.ErrNoRows) {
+		if override != "" {
+			return nil, fmt.Errorf("E2E_VISITOR %q has no holdings or journal rows", override)
+		}
+		return nil, errors.New(
+			"copied world has no returning visitor with holdings or journal rows",
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("choose returning visitor: %w", err)
+	}
+	rows, err := sqlc.New(db).ListVisitorHoldings(ctx, result.Visitor)
+	if err != nil {
+		return nil, fmt.Errorf("read returning visitor holdings: %w", err)
+	}
+	for _, row := range rows {
+		result.Holdings[row.Key] = row.Amount
+	}
+	return result, nil
 }
 
 func copyFile(src, dst string) error {

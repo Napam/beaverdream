@@ -291,7 +291,7 @@ tasks:
       - npx playwright install chromium
 
   e2e:
-    desc: Run the two-browser gate against a fresh local world (see e2e/README.md)
+    desc: Run the two-browser gate against a fresh or copied local world (see e2e/README.md)
     cmds:
       - node e2e/run.mjs
 

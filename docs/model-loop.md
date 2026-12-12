@@ -214,6 +214,8 @@ only the env value applies while it is off. See
   names, startup TDZ reads, `bd.journal` keys the schema does not declare,
   arithmetic on a row's `.at` time string (or `performance.now()` mixed with
   wall-clock time), and startup member reads of a `var` before it is assigned.
+  The startup TDZ rule skips conditional operands of `||`, `&&`, `??` and
+  ternaries.
   It compares the page the turn ships with the page it started from. The
   findings this turn introduced go to the slog log, a capped number per turn,
   whether or not they also deferred `done`.

@@ -62,16 +62,20 @@ export function createNet(feeds, options = {}) {
 
   const moves = feeds.moves
   moves.start(rows => {
-    const out = new Map()
-    for (const r of rows) if (point(r.payload)) out.set(r.visitor, r)
-    return out
-  }, rows => {
-    targets = rows
+    const next = new Map()
+    let ownRow
+    for (const r of rows) {
+      if (point(r.payload)) next.set(r.visitor, r)
+      if (r.visitor === bd.visitor) ownRow = r
+    }
+    return { next, ownRow }
+  }, ({ next, ownRow }) => {
+    targets = next
     if (restored) return
-    const saved = rows.get(bd.visitor)?.payload || bd.load('pose', null)
+    const saved = next.get(bd.visitor)?.payload || bd.load('pose', null)
     if (point(saved)) Object.assign(me, saved)
     restored = true
-    H.spawn(me)
+    H.spawn(me, ownRow)
     hiddenHeartbeat()
   })
   function pose(x, y) {
@@ -127,7 +131,7 @@ export function createNet(feeds, options = {}) {
   }
   boardFeed.start(rows => foldBoard(rows).state, s => { board = s; boardReady = true })
   function set(k, v) {
-    if (!boardReady) return refuse(boardFeed.key)
+    if (!boardReady && !boardFeed.loaded) return refuse(boardFeed.key)
     k = String(k)
     if (k === '__proto__') return refuse(boardFeed.key)
     const { state } = foldBoard(boardFeed.rows)
@@ -140,7 +144,7 @@ export function createNet(feeds, options = {}) {
     return send(boardFeed, { t: 'set', k, v })
   }
   function unset(k) {
-    if (!boardReady) return refuse(boardFeed.key)
+    if (!boardReady && !boardFeed.loaded) return refuse(boardFeed.key)
     k = String(k)
     if (k === '__proto__') return refuse(boardFeed.key)
     // Tabs with the older reducer see undefined and omit the key from snapshots.

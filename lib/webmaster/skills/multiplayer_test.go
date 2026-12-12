@@ -450,6 +450,37 @@ const cases = {
     assert.equal(last(B.steps), latest, 'host loss still counts when the tab missed the intervening frames')
   },
 
+  async GuestsDrawSnapshotFields() {
+    const A = tab('ann'), B = tab('bob')
+    const drawn = []
+    let loads = 0
+    A.net.hooks = {
+      seed: () => [{ id: 1, x: 2, y: 3, dead: true }],
+      step: () => {},
+      snap: actors => actors.map(({ dead, ...pose }) => ({ ...pose, d: Number(dead) })),
+    }
+    B.net.hooks = {
+      draw: (_, actors) => drawn.push(copy(actors)),
+      load: actors => {
+        loads++
+        return actors.map(({ d, ...pose }) => ({ ...pose, dead: Boolean(d) }))
+      },
+      step: () => {},
+    }
+    A.host = true
+    A.read(); B.read()
+    await tick([A, B])
+    await tick([A, B])
+    assert.deepEqual(last(drawn), [{ id: 1, x: 2, y: 3, d: 1 }])
+    assert.equal(loads, 0)
+
+    A.host = false; B.host = true
+    await tick([B])
+    await tick([B])
+    assert.deepEqual(last(drawn), [{ id: 1, x: 2, y: 3, dead: true }])
+    assert.equal(loads, 1)
+  },
+
   async EmptyActorSnapshots() {
     const A = tab('ann'), B = tab('bob'), C = tab('cam')
     const actor = { id: 1, x: 3, y: 4 }
@@ -573,6 +604,18 @@ const cases = {
     assert.deepEqual(A.feeds.board.rows, [])
   },
 
+  async BoardWritesBeforeFirstFold() {
+    const A = tab('ann'), B = tab('bob')
+    await B.feeds.board.append({ t: 'set', k: 'old', v: 1 })
+    A.read(); B.read()
+    assert(A.feeds.board.loaded)
+    assert(await A.net.set('new', 2))
+    assert(await A.net.unset('old'))
+    assert.deepEqual(A.refused, [])
+    await tick([A, B])
+    for (const P of [A, B]) assert.deepEqual(last(P.boards), { new: 2 })
+  },
+
   async BoardCompaction() {
     const A = tab('ann'), B = tab('bob')
     A.read(); B.read()
@@ -651,6 +694,28 @@ const cases = {
     assert.equal(C.spawns.length, 1)
     assert.equal(C.spawns[0].x, 139)
     assert.equal(C.spawns[0].look, 'cap')
+  },
+
+  async RestoreLegacyPose() {
+    const A = tab('ann'), B = tab('bob')
+    await A.feeds.moves.append({ x: 6, z: 7 })
+    await A.feeds.moves.append({ x: 12, z: 34, w: 56, yaw: 2 })
+    await B.feeds.moves.append({ x: 8, z: 9 })
+    const C = tab('ann', { pose: { x: 1, y: 2 } })
+    C.net.hooks.spawn = (me, row) => {
+      C.spawns.push(copy(me))
+      assert.equal(row.visitor, 'ann')
+      assert.deepEqual(row.payload, { x: 12, z: 34, w: 56, yaw: 2 })
+      const { x, z, yaw } = row.payload
+      C.net.pose(x, z)
+      me.yaw = yaw
+    }
+    C.read()
+    await tick([C])
+    assert.deepEqual(C.spawns, [{ x: 1, y: 2 }])
+    assert(!C.peers.has('bob'), 'legacy peer rows cannot be drawn')
+    assert.deepEqual(C.peers.get('ann'), { x: 12, y: 34, yaw: 2, self: true })
+    assert.deepEqual(last(log.moves).payload, { x: 12, y: 34, yaw: 2 })
   },
 
   async Rounds() {
@@ -741,9 +806,10 @@ func TestMultiplayerModule(t *testing.T) {
 		"InertImport", "SetupOrder", "SeparateInstances",
 		"ReassignHooksAndPose", "HostHurtReceivesActors",
 		"HiddenPoseHeartbeat", "LobbyEffectIsLocal",
-		"BoardAcceptsOnlyLegalTurns", "BoardDeletesKeys", "ReturnedActorLists", "NonHostActors", "EmptyActorSnapshots",
-		"OutOfOrderActs", "OversizeSnapshots", "BoardRefusesWithJournalKey", "BoardCompaction",
-		"RestoreCadenceAndPresence", "Rounds",
+		"BoardAcceptsOnlyLegalTurns", "BoardDeletesKeys", "ReturnedActorLists", "NonHostActors",
+		"GuestsDrawSnapshotFields", "EmptyActorSnapshots",
+		"OutOfOrderActs", "OversizeSnapshots", "BoardRefusesWithJournalKey", "BoardWritesBeforeFirstFold", "BoardCompaction",
+		"RestoreCadenceAndPresence", "RestoreLegacyPose", "Rounds",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			jsrun.RunModule(t, netModule, multiplayerHarness, scenario)

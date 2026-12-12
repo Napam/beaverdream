@@ -56,6 +56,9 @@ in the system prompt in sync.
   neutral gray shapes with no outline or extras, and `createMusic` ships the
   player and instrument rows, not a song; the page supplies palette, art and
   the song data.
+- `createEffects` can settle a body before its first hit; missing spring and
+  flash fields start at zero. In 3D, apply the shake roll with `camera.rotateZ`
+  after aiming the camera with `lookAt` each frame.
 - The module and its import path are a contract. A deploy fixes a module for
   the next load, an open tab keeps what it loaded, and saved rows and names
   keep their shape under the same import.
@@ -321,14 +324,18 @@ the shared values; restores keep them and take the old schema.
   those are the parts a bad page can get wrong.
 - `createNet` from `beaverdream/net` restores the visitor on the first moves
   render and owns the send cadence, including a timer heartbeat when the tab is
-  hidden. It copies the starting pose; update `net.me` or call `net.pose(x, y)`
-  after construction. Only the host steps shared actors; a returned array
-  replaces the host list. Other pages ease toward its snapshots. An empty actor
-  list only writes a snapshot to clear an earlier non-empty one. The board can
+  hidden. It passes the newest raw own row as `spawn(me, ownRow)` for migration
+  even if the row lacks a placeable pose. It copies the starting pose; update
+  `net.me` or call `net.pose(x, y)` after construction. Only the host steps shared
+  actors; a returned array replaces the host list. Guests draw the fields
+  returned by `snap`, easing positions toward the snapshot. Only a new host
+  runs `load` to restore the simulation. An empty actor list only writes a
+  snapshot to clear an earlier non-empty one. The board can
   validate moves in row order, including `net.unset(key)` with an `undefined`
-  value for the `accept` hook. Accepted deletions survive compaction. The
-  optional rounds feed accepts one start per match and folds host-written
-  departures.
+  value for the `accept` hook. Set and unset can write once `boardFeed.loaded`
+  is true, including before the first fold. Accepted deletions survive
+  compaction. The optional rounds feed accepts one start per match and folds
+  host-written departures.
 - The `refused` hook gets the feed's journal key for a refused write, or the
   key with `-full` appended for an oversized payload. A change that would
   grow a board too big to snapshot reports `board-full`.

@@ -40,7 +40,7 @@ already match. Pass feed handles, not key names. Call createNet once per page.
 Put me and hooks in the options: they are in place before the core starts the
 feeds. Call net.round before the first frame when the page uses rounds.
 
-Hooks, set in the options or assigned later. spawn(me) runs once your own pose
+Hooks, set in the options or assigned later. spawn(me, ownRow) runs once your own pose
 is restored, to place or clamp it. drawPeer(id, pose, self) draws every body,
 including yours. drop(id) removes a body. board() returns the defaults.
 accept(key, value, visitor, state) returns false for an illegal turn.
@@ -53,18 +53,19 @@ load(snapshot) restores one. refused(key) shows visible feedback.
 
 Bodies: pass the fixed spawn in me. createNet copies it, so after construction
 set look, facing or stance on net.me and use net.pose for position.
-The core restores the newest own row first, then bd.load('pose'), then calls
+The core restores the newest placeable own row, then bd.load('pose'), then calls
 spawn. Call net.pose(x, y) after spawn and after local movement. It sends at
 most every 80 ms while moving and every 1.5 s at rest, including from a hidden
 tab. Presence comes from bd.here() with the existing pose-age fallback. Never
 elect a host or write a presence key; bd.host() is the server lease. A pose
 before the first read is ignored.
+In spawn, use ownRow?.payload to migrate the newest own row, even if it lacks x or y.
 
 Board: net.set(key, value) appends a lasting change. Accepted rows fold in id
 order into the board draw sees; accept gets that same state. Only the host
 compacts settled rows into a snapshot. Keep the board under 1.5 KB of JSON so
-its snapshot envelope fits. A set before the board loads is refused with the
-board feed's journal key. Pass a durable key and rules when the saved format
+its snapshot envelope fits. Set and unset can write once boardFeed.loaded is true,
+even before the first fold. Pass a durable key and rules when the saved format
 should replay; rename the key or bump rules to start fresh.
 Use net.unset(key) to remove a key; accept sees undefined for the value.
 
@@ -80,7 +81,9 @@ Shared actors: seed returns an array with stable numeric ids and finite x, y.
 Guests draw their local seed until a snapshot arrives, even if that snapshot
 is empty. Keep seed free of host-only work; guests only use it for drawing.
 step mutates the host array or returns its replacement; snap returns the
-published state and load restores it. Keep every sim payload under 2048 UTF-8 bytes: round
+published state. Guest draw reads the fields snap returned, using the snapshot's
+own field names. Only a new host runs load to restore its simulation.
+Keep every sim payload under 2048 UTF-8 bytes: round
 positions, use short fields and cap the count. A guest eases other pages'
 actors toward the snapshot by id. Motion derived only from bd.now() needs no
 host.

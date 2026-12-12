@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Napam/beaverdream/lib/registry"
@@ -15,37 +16,79 @@ import (
 )
 
 // Lobby lists the ready worlds that match the search q, in the order sort
-// names.
+// names. A Datastar search gets only the results patched and the address bar
+// replaced with the search's URL, so a reload shows the same list.
 func (a *App) Lobby(w http.ResponseWriter, r *http.Request) {
-	a.renderLobby(w, r, "")
+	if !isDatastar(r) {
+		a.renderLobby(w, r, "")
+		return
+	}
+	view, err := a.lobbyView(r)
+	if err != nil {
+		a.logger.Error("Failed to list worlds", slog.Any("error", err))
+		a.lobbyStatus(w, r, "the worlds did not load. try again.")
+		return
+	}
+	var b strings.Builder
+	if err := pages.LobbyResults(view).Render(r.Context(), &b); err != nil {
+		a.logger.Error("Failed to render the lobby results", slog.Any("error", err))
+		a.lobbyStatus(w, r, "the worlds did not load. try again.")
+		return
+	}
+	sse := datastar.NewSSE(w, r)
+	if err := sse.PatchElements(b.String()); err != nil {
+		a.logger.Error("Failed to patch the lobby results", slog.Any("error", err))
+		return
+	}
+	path := lobbyPath(view.Query, view.Sort, view.CreatedSlug)
+	replace := "history.replaceState(null, '', " + strconv.Quote(path) + ")"
+	if err := sse.ExecuteScript(replace); err != nil {
+		a.logger.Error("Failed to replace the lobby URL", slog.Any("error", err))
+	}
 }
 
 func (a *App) renderLobby(w http.ResponseWriter, r *http.Request, message string) {
-	p := principalFrom(r)
-	rows, err := a.reg.ListReadyWorlds(r.Context())
+	view, err := a.lobbyView(r)
 	if err != nil {
 		a.logger.Error("Failed to list worlds", slog.Any("error", err))
 		http.Error(w, "Could not load the worlds", http.StatusInternalServerError)
 		return
 	}
-	worlds := a.lobbyWorlds(r, rows)
-	view := pages.AppView{Name: p.DisplayName, Admin: p.Admin, CSRF: p.CSRFToken}
 	view.Error = message
 	view.NewWorldSlug = r.PostFormValue("slug")
-	if message == "" {
-		view.CreatedSlug = r.URL.Query().Get("created")
+	if message != "" {
+		view.CreatedSlug = ""
 	}
 	view.WorldCreationOpen, err = a.reg.WorldCreationOpen(r.Context())
 	view.WorldCreationKnown = err == nil
 	if err != nil {
 		a.logger.Error("Failed to read world creation", slog.Any("error", err))
 	}
-	view.Query = strings.TrimSpace(r.URL.Query().Get("q"))
-	view.Sort = lobbySort(r.URL.Query().Get("sort"))
-	view.WorldTotal = len(worlds)
+	a.renderApp(w, r, pages.AppLobby(view))
+}
+
+// lobbyView is the reader and the lobby URL's search, sort and created world,
+// with the cards that match in their order.
+func (a *App) lobbyView(r *http.Request) (pages.AppView, error) {
+	rows, err := a.reg.ListReadyWorlds(r.Context())
+	if err != nil {
+		return pages.AppView{}, err
+	}
+	worlds := a.lobbyWorlds(r, rows)
+	p := principalFrom(r)
+	query := r.URL.Query()
+	view := pages.AppView{
+		Name:        p.DisplayName,
+		Admin:       p.Admin,
+		CSRF:        p.CSRFToken,
+		Query:       strings.TrimSpace(query.Get("q")),
+		Sort:        lobbySort(query.Get("sort")),
+		CreatedSlug: query.Get("created"),
+		WorldTotal:  len(worlds),
+	}
 	view.Worlds = searchLobby(worlds, view.Query)
 	sortLobby(view.Worlds, view.Sort)
-	a.renderApp(w, r, pages.AppLobby(view))
+	return view, nil
 }
 
 // lobbyWorlds reads what the lobby cards of the ready worlds rows show. A
@@ -317,8 +360,8 @@ func (a *App) lobbyStatus(w http.ResponseWriter, r *http.Request, message string
 	a.patchLobbyStatus(datastar.NewSSE(w, r), r, message)
 }
 
-// lobbySessionEnded answers a Datastar vote whose session ended with a sign-in
-// link in the lobby's status line.
+// lobbySessionEnded answers a Datastar vote or search whose session ended with
+// a sign-in link in the lobby's status line.
 func (a *App) lobbySessionEnded(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	if err := pages.LobbySessionEnded().Render(r.Context(), &b); err != nil {

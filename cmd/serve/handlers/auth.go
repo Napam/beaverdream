@@ -264,11 +264,13 @@ func isMachinePath(path string) bool {
 }
 
 // anonymousApp shows the login page to a browser and refuses a script. A
-// Datastar vote reads only a 200 answer, so it gets the ended session in the
-// lobby's status line instead of a 401 it would drop.
+// Datastar vote or search reads only a 200 answer, so it gets the ended
+// session in the lobby's status line instead of a 401 it would drop.
 func (a *App) anonymousApp(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost && isDatastar(r) && bearerToken(r) == "" &&
-		chi.RouteContext(r.Context()).RoutePattern() == "/worlds/{slug}/upvote" {
+	route := chi.RouteContext(r.Context()).RoutePattern()
+	if isDatastar(r) && bearerToken(r) == "" &&
+		(r.Method == http.MethodPost && route == "/worlds/{slug}/upvote" ||
+			r.Method == http.MethodGet && route == "/") {
 		a.lobbySessionEnded(w, r)
 		return
 	}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +224,134 @@ func TestLobbySearchAndSort(t *testing.T) {
 	cards = b.lobby(in, "?sort=online")
 	if cardFor(t, cards, "heroes").online != "2" || cardFor(t, cards, "atlas").online != "1" {
 		t.Errorf("online counts = %+v, want heroes 2 and atlas 1", cards)
+	}
+}
+
+func (b *browser) getDatastar(target string) *http.Response {
+	b.t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	req.Header.Set("Accept", datastarAccept)
+	req.Header.Set("Datastar-Request", "true")
+	resp, err := b.client.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return resp
+}
+
+// ids lists the id of every element in markup, outermost first.
+func ids(t *testing.T, markup string) []string {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(markup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	walk(doc, func(n *html.Node) {
+		if id := attr(n, "id"); id != "" {
+			found = append(found, id)
+		}
+	})
+	return found
+}
+
+// scriptURL reads the URL a patched script puts in the address bar: its one
+// quoted string.
+func scriptURL(t *testing.T, markup string) string {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(markup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	walk(doc, func(n *html.Node) {
+		if n.Data != "script" || n.FirstChild == nil {
+			return
+		}
+		text := n.FirstChild.Data
+		start := strings.Index(text, `"`)
+		end := strings.LastIndex(text, `"`)
+		if start >= 0 && end > start {
+			path, _ = strconv.Unquote(text[start : end+1])
+		}
+	})
+	return path
+}
+
+// A Datastar search patches the results without the form, so the reader's
+// typing stays put, with every card's vote keeping the new search and sort.
+// The address bar gets a URL that renders the same list as a plain page, and
+// a plain GET still renders the whole lobby with its form.
+func TestLobbyLiveSearch(t *testing.T) {
+	in := newInstance(t, instanceOptions{})
+	b := in.newBrowser(t)
+	b.login(in, "admin", acceptanceAdminPassword)
+	plainIDs := ids(t, body(t, b.get(in.appURLFor("/"))))
+
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"?q=her&sort=name", []string{"heroes"}},
+		{"?sort=name", []string{"atlas", "heroes"}},
+		{"?q=nothing-here&sort=new", nil},
+	} {
+		resp := b.getDatastar(in.appURLFor("/" + tc.query))
+		page := body(t, resp)
+		if resp.StatusCode != http.StatusOK ||
+			resp.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("datastar %s = %d %q", tc.query, resp.StatusCode,
+				resp.Header.Get("Content-Type"))
+		}
+		patch := sseElements(page)
+		patchedIDs := ids(t, patch)
+		if len(patchedIDs) == 0 || !slices.Contains(plainIDs, patchedIDs[0]) {
+			t.Errorf("datastar %s patches %v, want an element the lobby has", tc.query, patchedIDs)
+		}
+		if slices.Contains(patchedIDs, "lobby-q") || slices.Contains(patchedIDs, "lobby-sort") {
+			t.Errorf("datastar %s patches the search form: %v", tc.query, patchedIDs)
+		}
+		if text, ok := lobbyStatus(t, patch); !ok || text != "" {
+			t.Errorf("datastar %s status = %q (found %v), want it cleared", tc.query, text, ok)
+		}
+
+		values, err := url.ParseQuery(strings.TrimPrefix(tc.query, "?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards := lobbyCards(t, patch)
+		if got := slugsOf(cards); !reflect.DeepEqual(got, tc.want) && len(got)+len(tc.want) > 0 {
+			t.Errorf("datastar %s cards = %v, want %v", tc.query, got, tc.want)
+		}
+		for _, card := range cards {
+			if card.q != values.Get("q") || card.sort != values.Get("sort") {
+				t.Errorf("datastar %s: %s votes back to q=%q sort=%q",
+					tc.query, card.slug, card.q, card.sort)
+			}
+		}
+
+		path := scriptURL(t, patch)
+		if !strings.HasPrefix(path, "/") {
+			t.Fatalf("datastar %s sets the URL to %q", tc.query, path)
+		}
+		reloaded := slugsOf(b.lobby(in, strings.TrimPrefix(path, "/")))
+		if !reflect.DeepEqual(reloaded, tc.want) && len(reloaded)+len(tc.want) > 0 {
+			t.Errorf("reloading %s shows %v, want %v", path, reloaded, tc.want)
+		}
+	}
+
+	page := body(t, b.get(in.appURLFor("/?q=her&sort=name")))
+	pageIDs := ids(t, page)
+	if !slices.Contains(pageIDs, "lobby-q") || !slices.Contains(pageIDs, "lobby-sort") {
+		t.Errorf("plain search renders %v, want the search form", pageIDs)
+	}
+	cards := lobbyCards(t, page)
+	if got := slugsOf(cards); !reflect.DeepEqual(got, []string{"heroes"}) ||
+		cards[0].q != "her" || cards[0].sort != "name" {
+		t.Errorf("plain search cards = %+v, want heroes voting back to her by name", cards)
 	}
 }
 
@@ -597,6 +727,14 @@ func TestLobbyUpvoteEndedSession(t *testing.T) {
 	if signIn := stale.get(in.appURLFor(link)); signIn.StatusCode != http.StatusOK ||
 		!strings.Contains(body(t, signIn), `name="password"`) {
 		t.Errorf("the status link %q does not open a sign-in form", link)
+	}
+
+	resp = stale.getDatastar(in.appURLFor("/?q=her"))
+	page = body(t, resp)
+	if text, ok := lobbyStatus(t, sseElements(page)); resp.StatusCode != http.StatusOK ||
+		!ok || text == "" {
+		t.Errorf("datastar search after the session ended = %d, status %q (found %v)",
+			resp.StatusCode, text, ok)
 	}
 
 	for _, tc := range []struct {

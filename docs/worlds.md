@@ -62,10 +62,13 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
 - The lobby card shows the world's creator, votes, post count, players on its
   page now (a green dot, only when someone is there) and how long ago it was
   last active (the later of the last post and the last turn). An admin also
-  sees the page size as a thin bar along the card's bottom edge. A search matches the world name and the creator's display name
-  or username, ignoring case. The sort is recently active (the default), most
-  upvoted, newest, name, most online or most posts, with the name breaking
-  ties. Any signed-in account can read
+  sees the page size as a thin bar along the card's bottom edge. A search
+  matches the world name and the creator's display name or username, ignoring
+  case. The sort is recently active (the default), most upvoted, newest, name,
+  most online or most posts, with the name breaking ties. The list updates as
+  the reader types (after a short pause) or changes the sort, and the address
+  bar follows, so a reload or a shared link shows the same list. Without
+  script the search button submits the form. Any signed-in account can read
   a world's creator name; a creator who is disabled or gone shows a fallback.
 - The registry caches each world's post count and newest post time for the
   lobby (`world_post_stats`). Each post, including an admin instruction stored

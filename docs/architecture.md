@@ -261,8 +261,17 @@ Code-owned pages follow the Tao of Datastar, as listed under Design values in
   `static/page-files/`; `web/components/formatted-integer-input.ts` is one,
   loaded by the back office shell in `web/pages/app.templ`.
 - The lobby is the reference code-owned page. Search and sort are one GET
-  form, so every result is a plain page with its own URL; a new sort applies
-  when the form is submitted. An upvote is a POST form carrying the wanted state
+  form, so every result is a plain page with its own URL. With Datastar the
+  form searches live: typing sends `@get('/')` with the form after 300ms, and
+  a sort change or Enter sends it at once. The server answers a Datastar GET
+  with a patch of `#lobby-results` (status line, a screen reader count, the
+  cards or the empty state), never the form, so focus and typed text stay put,
+  then a script that runs `history.replaceState` with the search's URL.
+  Datastar aborts an unfinished request when the next one to the same method
+  and URL starts, so a slow older answer never lands. The results dim while a
+  request is in flight (`data-indicator`), and the search button is hidden
+  with `data-show` since it only serves a browser without script. An upvote is
+  a POST form carrying the wanted state
   (`up=1` or `up=0`); without JavaScript it redirects back to the card, and
   with Datastar the server answers with an SSE patch of that one card, or in
   vote order a morph of the whole matching grid in its new order. The vote
@@ -272,9 +281,9 @@ Code-owned pages follow the Tao of Datastar, as listed under Design values in
   status line (`#lobby-status`). The Datastar client reads only a 200 answer,
   so a refused Datastar vote (bad token, bad form, missing world, server
   error) answers 200 with its reason patched into that line, and a counted
-  vote clears it. A Datastar vote from an ended session gets the same, with a
-  sign-in link, from `anonymousApp` in `auth.go`; every other route and every
-  plain request keeps the 401. A plain form keeps its status pages.
+  vote clears it. A Datastar vote or search from an ended session gets the
+  same, with a sign-in link, from `anonymousApp` in `auth.go`; every other
+  route and every plain request keeps the 401. A plain form keeps its status pages.
 - Times render server-side in UTC inside `<time data-bd-time datetime>`, and a
   code-owned script (`lib/webmaster/localtime.go`, in every shell and in
   `SiteDoc`) rewrites the text into the visitor's zone and locale, including

@@ -646,14 +646,15 @@ func LogScopeFindings(ctx context.Context, logger *slog.Logger, findings []Scope
 // log still keeps the rest.
 const scopeDeferLimit = 5
 
-// The calls and bindings that name a state key. The patterns ask for the
-// literal key, because the runtime needs a literal to open it.
+// The first group names the key. A second group marks a dynamic continuation,
+// so a literal prefix is not checked as if it named a complete key.
 var (
-	stateCallOpen = regexp.MustCompile(
-		`bd\.state\.(?:add|spend|trade|live|price)\(\s*["']([a-z0-9_-]+)["']`,
+	stateKeyContinues = `(\$\{|["'\x60]\s*\+)`
+	stateCallOpen     = regexp.MustCompile(
+		`bd\.state\.(?:add|spend|trade|live|price)\(\s*["'\x60]([a-z0-9_-]+)(?:` + stateKeyContinues + `|["'\x60])`,
 	)
 	stateMarkOpen  = regexp.MustCompile(`(?:\$shared|\$mine|\$tops)\.([a-z0-9_-]+)`)
-	stateRouteOpen = regexp.MustCompile(`\bstate/([a-z0-9_-]+)`)
+	stateRouteOpen = regexp.MustCompile(`\bstate/([a-z0-9_-]+)` + stateKeyContinues + `?`)
 )
 
 // schemaPairProblem names the state keys this turn's page uses without a
@@ -677,7 +678,11 @@ func undeclaredStateKeys(site Site) []string {
 	declared := ParseStateSchema(site.StateSchema)
 	seen := map[string]bool{}
 	for _, re := range []*regexp.Regexp{stateCallOpen, stateMarkOpen, stateRouteOpen} {
-		for _, key := range openedKeys(re, site.HTML) {
+		for _, match := range re.FindAllStringSubmatch(site.HTML, -1) {
+			if len(match) > 2 && match[2] != "" {
+				continue
+			}
+			key := match[1]
 			if _, ok := declared[key]; !ok {
 				seen[key] = true
 			}
@@ -686,22 +691,6 @@ func undeclaredStateKeys(site Site) []string {
 	keys := make([]string, 0, len(seen))
 	for key := range seen {
 		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// openedKeys lists the first group of every match, once each and sorted, so a
-// message reads the same whatever order the page names its keys.
-func openedKeys(re *regexp.Regexp, page string) []string {
-	seen := map[string]bool{}
-	var keys []string
-	for _, match := range re.FindAllStringSubmatch(page, -1) {
-		if seen[match[1]] {
-			continue
-		}
-		seen[match[1]] = true
-		keys = append(keys, match[1])
 	}
 	sort.Strings(keys)
 	return keys

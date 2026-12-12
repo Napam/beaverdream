@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,6 +63,30 @@ func TestPublishPageAcceptsAdminBearerOnTheWorldRoute(t *testing.T) {
 	in.app.AppRouter().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":`) {
 		t.Fatalf("publish status = %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPublishPageAcceptsDynamicStateRoutes(t *testing.T) {
+	schema := make([]map[string]any, 0, 9)
+	for lane := 1; lane <= 9; lane++ {
+		schema = append(schema, map[string]any{"name": "l" + strconv.Itoa(lane), "op": "counter"})
+	}
+	for name, call := range map[string]string{
+		"route concatenation": `fetch('state/l' + lane + '?add=1', {method: 'POST'})`,
+		"route template":      "fetch(`state/l${lane}?add=1`, {method: 'POST'})",
+		"call concatenation":  `bd.state.add('l' + lane, 1)`,
+		"call template":       "bd.state.add(`l${lane}`, 1)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := setup(t)
+			rec := publishPage(t, h, map[string]any{
+				"html":         `<main>{{posts}}</main><script>const lane = 1; ` + call + `</script>`,
+				"state_schema": schema,
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("publish status = %d, body %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -221,6 +246,15 @@ func TestPublishPageRefusesEachFailedCheck(t *testing.T) {
 			name: "undeclared state",
 			body: map[string]any{
 				"html": `<main>{{posts}}</main><script>bd.state.add("gold", 1)</script>`,
+			},
+			want: "state schema does not declare",
+		},
+		{
+			name: "undeclared literal state route",
+			body: map[string]any{
+				"html": `<main>{{posts}}</main><script>const lane = 1;
+					fetch('state/l' + lane + '?add=1'); fetch('state/l?add=' + lane);
+				</script>`,
 			},
 			want: "state schema does not declare",
 		},

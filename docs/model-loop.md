@@ -201,10 +201,11 @@ only the env value applies while it is off. See
 - The final page and schema are checked together at `done`. A state key
   the page names in a `bd.state` call, a `$shared`/`$mine`/`$tops` field or a
   `state/KEY` route that the state schema does not declare defers `done` once
-  with the key, when this turn introduced the mismatch. A key the page already
-  probed without a declaration stays quiet. `set_journal_schema` also warns in
-  its own result when the new schema drops a key the page still opens, because
-  those writes will be refused.
+  with the key, when this turn introduced the mismatch. A literal prefix
+  extended by concatenation or template interpolation is skipped. A key the
+  page already probed without a declaration stays quiet. `set_journal_schema`
+  also warns in its own result when the new schema drops a key the page still
+  opens, because those writes will be refused.
 - When this turn's edits or schema write introduce an unbound name, a startup
   read before its declaration, or a `bd.journal` key the schema does not
   declare, `done` is deferred once with the findings, the same way the other

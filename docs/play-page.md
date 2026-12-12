@@ -323,8 +323,10 @@ the shared values; restores keep them and take the old schema.
   render and owns the send cadence, including a timer heartbeat when the tab is
   hidden. It copies the starting pose; update `net.me` or call `net.pose(x, y)`
   after construction. Only the host steps shared actors; other pages ease
-  toward its snapshots. The board can validate moves in row order. The optional
-  rounds feed accepts one start per match and folds host-written departures.
+  toward its snapshots. An empty actor list only writes a snapshot to clear
+  an earlier non-empty one. The board can validate moves in row order. The
+  optional rounds feed accepts one start per match and folds host-written
+  departures.
 - The `refused` hook gets the feed's journal key for a refused write, or the
   key with `-full` appended for an oversized payload. A change that would
   grow a board too big to snapshot reports `board-full`.

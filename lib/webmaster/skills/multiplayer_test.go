@@ -386,6 +386,45 @@ const cases = {
     assert.equal(last(B.steps), latest, 'host loss still counts when the tab missed the intervening frames')
   },
 
+  async EmptyActorSnapshots() {
+    const A = tab('ann'), B = tab('bob')
+    const actor = { id: 1, x: 3, y: 4 }
+    let active = false
+    A.net.hooks = {
+      seed: () => [],
+      step: actors => {
+        if (active && !actors.length) actors.push(actor)
+        if (!active) actors.length = 0
+      },
+    }
+    B.net.hooks.step = () => {}
+    A.host = true
+    A.read(); B.read()
+    const writes = () => attempts.filter(r => r.key === 'sim')
+    await run([A, B], 400)
+    assert.equal(writes().length, 0, 'an empty seed should not write snapshots')
+
+    active = true
+    await run([A, B], 400)
+    assert.deepEqual(last(log.sim).payload.s, [actor])
+    assert.equal(last(B.actors).x, actor.x, 'actors spawned by step reach the guest')
+
+    active = false
+    A.refuse = 'sim'
+    await run([A, B], 160)
+    assert.equal(last(B.actors).x, actor.x, 'a refused clear leaves the last snapshot in place')
+    assert.deepEqual(last(writes()).payload.s, [])
+    A.refuse = false
+    const before = writes().length
+    await run([A, B], 400)
+    assert.deepEqual(writes().slice(before).map(r => r.payload.s), [[]], 'send one clear, then stop')
+    assert.equal(last(B.actors).x, undefined, 'the guest clears the last actor')
+
+    A.host = false; B.host = true
+    await run([A, B], 400)
+    assert.equal(writes().length, before + 1, 'the next host keeps the cleared snapshot')
+  },
+
   async OutOfOrderActs() {
     const A = tab('ann'), B = tab('bob')
     A.read(); B.read()
@@ -621,7 +660,7 @@ func TestMultiplayerModule(t *testing.T) {
 		"InertImport", "SetupOrder", "SeparateInstances",
 		"ReassignHooksAndPose", "HostHurtReceivesActors",
 		"HiddenPoseHeartbeat", "LobbyEffectIsLocal",
-		"BoardAcceptsOnlyLegalTurns", "NonHostActors",
+		"BoardAcceptsOnlyLegalTurns", "NonHostActors", "EmptyActorSnapshots",
 		"OutOfOrderActs", "OversizeSnapshots", "BoardRefusesWithJournalKey", "BoardCompaction",
 		"RestoreCadenceAndPresence", "Rounds",
 	} {

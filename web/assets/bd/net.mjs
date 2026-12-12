@@ -38,6 +38,7 @@ export function createNet(feeds, options = {}) {
   let targets = new Map(), peers = new Map(), restored = false, lastPose = -Infinity, sentPose, heartbeat
   let board = {}, boardReady = false, lastBoard = -Infinity, savingBoard = false
   let played, sim, simReady = false, actorViews = new Map(), lastSim = -Infinity
+  let clearingSim = false
   let game, missing, simRound, hosting = false, checkRound = noop
 
   function refuse(key) {
@@ -197,12 +198,16 @@ export function createNet(feeds, options = {}) {
   function actors(host, dt, now, k) {
     if (host) {
       const list = hostActors()
-      if (sim) {
-        if (!game || now >= game.state.startAt) H.step(sim, dt)
-        if (bd.host() && now - lastSim >= 120) {
-          lastSim = now
-          const s = H.snap(sim)
-          if (bd.host()) send(simFeed, { t: 'sim', s, r: roundID() })
+      if (sim && (!game || now >= game.state.startAt)) H.step(sim, dt)
+      if (bd.host() && now - lastSim >= 120) {
+        lastSim = now
+        const s = list.length ? H.snap(list) : []
+        if (bd.host()) {
+          if (s?.length) send(simFeed, { t: 'sim', s, r: roundID() })
+          else if (!clearingSim && latestActors()?.length) {
+            clearingSim = true
+            send(simFeed, { t: 'sim', s: [], r: roundID() }).then(() => { clearingSim = false })
+          }
         }
       }
       actorViews.clear()

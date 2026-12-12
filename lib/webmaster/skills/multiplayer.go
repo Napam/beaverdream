@@ -44,7 +44,8 @@ Hooks, set in the options or assigned later. spawn(me) runs once your own pose
 is restored, to place or clamp it. drawPeer(id, pose, self) draws every body,
 including yours. drop(id) removes a body. board() returns the defaults.
 accept(key, value, visitor, state) returns false for an illegal turn.
-draw(board, actors, host) draws shared state once per frame. act(payload,
+draw(board, actors, host) draws shared state once per frame. actors is always
+an array. act(payload,
 shooter) plays an accepted effect. hurt(target, damage, shooter, actors?)
 applies damage. seed() returns the first shared actors, step(actors, dt)
 updates them on the host, snap(actors) returns the compact row, and
@@ -75,6 +76,8 @@ Actor damage reaches the host with its live actor list. A reload does not
 replay old damage.
 
 Shared actors: seed returns an array with stable numeric ids and finite x, y.
+Guests draw their local seed until a snapshot arrives, even if that snapshot
+is empty. Keep seed free of host-only work; guests only use it for drawing.
 step updates the host copy; snap returns what pages publish and load restores
 it on handoff. Keep every sim payload under 2048 UTF-8 bytes: round
 positions, use short fields and cap the count. A guest eases other pages'

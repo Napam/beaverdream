@@ -387,8 +387,10 @@ const cases = {
   },
 
   async EmptyActorSnapshots() {
-    const A = tab('ann'), B = tab('bob')
+    const A = tab('ann'), B = tab('bob'), C = tab('cam')
     const actor = { id: 1, x: 3, y: 4 }
+    const local = [{ id: 1, x: 17, y: 8 }], drawn = []
+    let seeds = 0
     let active = false
     A.net.hooks = {
       seed: () => [],
@@ -397,32 +399,47 @@ const cases = {
         if (!active) actors.length = 0
       },
     }
-    B.net.hooks.step = () => {}
+    B.net.hooks = {
+      seed: () => { seeds++; return local },
+      step: () => assert(B.host, 'a guest seed is only used for drawing'),
+      draw: (board, list) => {
+        assert(Array.isArray(list), 'draw always receives an actor array')
+        drawn.push(copy(list))
+      },
+    }
+    C.net.hooks.seed = () => null
     A.host = true
+    await tick([A, B, C])
+    assert.deepEqual(last(drawn), local, 'the guest draws its seed before the first read')
+    assert.deepEqual(last(C.actors), { x: undefined, host: false }, 'a null seed draws an empty array')
     A.read(); B.read()
     const writes = () => attempts.filter(r => r.key === 'sim')
     await run([A, B], 400)
     assert.equal(writes().length, 0, 'an empty seed should not write snapshots')
+    assert(drawn.every(list => list[0]?.x === 17), 'an empty first read keeps the local seed')
+    assert.equal(seeds, 1, 'the seed is produced once while waiting for a snapshot')
+    assert.deepEqual(last(A.actors), { x: undefined, host: true }, 'the host draws its empty seed')
 
     active = true
     await run([A, B], 400)
     assert.deepEqual(last(log.sim).payload.s, [actor])
-    assert.equal(last(B.actors).x, actor.x, 'actors spawned by step reach the guest')
+    assert.deepEqual(last(drawn), [actor], 'the first snapshot replaces the local seed')
 
     active = false
     A.refuse = 'sim'
     await run([A, B], 160)
-    assert.equal(last(B.actors).x, actor.x, 'a refused clear leaves the last snapshot in place')
+    assert.deepEqual(last(drawn), [actor], 'a refused clear leaves the last snapshot in place')
     assert.deepEqual(last(writes()).payload.s, [])
     A.refuse = false
     const before = writes().length
     await run([A, B], 400)
     assert.deepEqual(writes().slice(before).map(r => r.payload.s), [[]], 'send one clear, then stop')
-    assert.equal(last(B.actors).x, undefined, 'the guest clears the last actor')
+    assert.deepEqual(last(drawn), [], 'an empty snapshot clears the guest actors')
 
     A.host = false; B.host = true
     await run([A, B], 400)
     assert.equal(writes().length, before + 1, 'the next host keeps the cleared snapshot')
+    assert.equal(seeds, 1, 'promotion loads the snapshot instead of reseeding')
   },
 
   async OutOfOrderActs() {

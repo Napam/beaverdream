@@ -38,6 +38,7 @@ export function createNet(feeds, options = {}) {
   let targets = new Map(), peers = new Map(), restored = false, lastPose = -Infinity, sentPose, heartbeat
   let board = {}, boardReady = false, lastBoard = -Infinity, savingBoard = false
   let played, sim, simReady = false, actorViews = new Map(), lastSim = -Infinity
+  let guestSeed, guestRound
   let clearingSim = false
   let game, missing, simRound, hosting = false, checkRound = noop
 
@@ -211,12 +212,26 @@ export function createNet(feeds, options = {}) {
         }
       }
       actorViews.clear()
-      return list
+      return Array.isArray(list) ? list : []
     }
-    const next = new Map()
     if (simRound !== roundID()) actorViews.clear()
     simRound = roundID()
-    for (const a of latestActors() || []) next.set(a.id, ease(actorViews, a.id, a, k))
+    if (guestRound !== simRound) {
+      guestRound = simRound
+      guestSeed = undefined
+    }
+    const latest = latestActors()
+    if (!latest) {
+      if (bd.host()) return []
+      if (guestSeed === undefined) {
+        const seed = H.seed()
+        guestSeed = Array.isArray(seed) ? seed : []
+      }
+      return guestSeed ?? []
+    }
+    guestSeed = null
+    const next = new Map()
+    for (const a of latest) next.set(a.id, ease(actorViews, a.id, a, k))
     actorViews = next
     return Array.from(next.values())
   }

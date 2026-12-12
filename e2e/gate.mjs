@@ -5,7 +5,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { isDeepStrictEqual } from 'node:util'
 
 const TOTAL = 10
 
@@ -26,7 +25,7 @@ function noise(text) {
 
 export async function gate({
   slug, appUrl, playUrl, headful, accounts, version, candidateDir, runDir,
-  coverage, publishWarnings, stepPath, probeKey, worldDb, returning = null,
+  coverage, publishWarnings, stepPath, probeKey, worldDb, returning = null, stateSchema = {},
 }) {
   const runID = path.basename(runDir)
   const probe = Boolean(probeKey)
@@ -529,13 +528,20 @@ export async function gate({
           throw new Error(`returning visitor: expected ${returning.visitor}, got ${visitor}`)
         }
         // The runtime also supplies zeroes for declared counters with no row.
-        const saved = Object.fromEntries(Object.entries(mine ?? {}).filter(
-          ([key, amount]) => amount !== 0 || Object.hasOwn(returning.holdings, key)
-        ))
-        if (!mine || !isDeepStrictEqual(saved, returning.holdings)) {
-          throw new Error(`returning ${visitor}: bd.state.mine ${JSON.stringify(mine)} != DB holdings ${JSON.stringify(returning.holdings)}`)
+        const saved = returning.holdings
+        const keys = new Set([...Object.keys(mine ?? {}), ...Object.keys(saved)])
+        for (const key of keys) {
+          const amount = mine?.[key]
+          const def = stateSchema[key]
+          const stored = Object.hasOwn(saved, key) ? saved[key] : 0
+          if (amount === stored) continue
+          // A counter with no saved row does not accrue income.
+          if (Object.hasOwn(saved, key) && def?.earn && Number.isSafeInteger(amount) &&
+              amount > stored && amount <= (def.max || 1_000_000_000_000)) continue
+          throw new Error(`returning ${visitor}: bd.state.mine[${key}] = ${amount}, DB holding = ${stored}`)
         }
-        const holdings = `returning ${visitor}: initial bd.state.mine matches DB holdings ${JSON.stringify(returning.holdings)}`
+        if (!mine) throw new Error(`returning ${visitor}: initial bd.state.mine is missing`)
+        const holdings = `returning ${visitor}: initial bd.state.mine agrees with saved holdings and passive income caps`
         if (step.returning) {
           returningCheck = 'step.returning failed'
           await waitUntil(async () => (await step.returning(lead.page, ctx)) === true, 12000, 'step.returning')

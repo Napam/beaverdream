@@ -101,6 +101,7 @@ async function main() {
       candidateDir: run.candidateDir,
       worldDb: run.worldDb,
       returning: run.returning,
+      stateSchema: run.stateSchema,
       probeKey: run.step.key ?? null,
       version: run.version,
       headful: run.headful,
@@ -414,10 +415,11 @@ async function publish(run) {
     token,
   })
   run.version = result.version
+  run.stateSchema = result.publish.state_schema
   if (run.returning) {
     run.returning.holdings = Object.fromEntries(
       Object.entries(run.returning.holdings).filter(([key]) => {
-        const def = result.publish.state_schema[key]
+        const def = run.stateSchema[key]
         return def?.op === 'counter' && def.scope === 'visitor'
       })
     )

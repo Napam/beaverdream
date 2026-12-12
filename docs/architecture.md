@@ -275,6 +275,9 @@ exception, only where the browser has to do the work itself.
   stay compatible under the same specifier, and a fix reaches an opted-in world
   on its next load, not mid-tab. The content hash is cache identity, not API
   version selection.
+- Net's `draw` always receives an actor array. Guests draw their local seed
+  while waiting for a sim snapshot, or an empty array if the seed does not
+  return an array. The first snapshot replaces the seed, even if it is empty.
 - A page that still holds a pasted copy of a helper keeps working. Nothing
   rewrites or aliases it; moving to the module is an explicit page edit.
 
@@ -287,7 +290,8 @@ host, both directions of shared play, reload, handoff and the leave grace.
 With `E2E_WORLD_DB` it copies a real world file into the run and registers its
 id and slug in the run's fresh registry. Account A uses a saved visitor id
 and the load check compares saved holdings for the published schema's visitor
-counters with `bd.state.mine`.
+counters with `bd.state.mine`. Earn counters can include accrued income up
+to their published cap.
 The bundled fixture checks both poses
 and board changes in each direction,
 and compares drawn bodies with the roster on join, reload and leave. The run

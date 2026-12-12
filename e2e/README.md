@@ -108,9 +108,9 @@ run it is `null`.
 The load check verifies that page A is signed in as the returning visitor and
 that its initial `bd.state.mine` matches the saved amounts before page
 scripts make any state changes. It allows zeroes for counters with no saved
-row. The comparison uses persisted amounts; it skips saved keys that the
-published schema no longer declares as visitor counters. Unpaid passive
-income in the initial read can still cause a mismatch.
+row and skips saved keys that the published schema no longer declares as
+visitor counters. A saved counter with passive income may read above its
+persisted amount, up to its published cap.
 A step can also export `returning` to verify the page shows
 the saved data, for example by comparing HUD numbers with `ctx.returning.holdings`.
 The gate calls it only on page A after setup, before the actions. It retries
@@ -136,6 +136,7 @@ check removal when a step does not provide `bodies`.
       playUrl,
       accounts,        // [{ username, password, display }] for two visitors
       returning,       // { visitor, holdings } for account A, otherwise null
+      stateSchema,     // stored state schema from the publish response
       candidateDir,    // absolute candidate folder
       stepPath,        // resolved absolute path, including for the probe step
       probeKey,        // journal key for a transport-only run, otherwise null

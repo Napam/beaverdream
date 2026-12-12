@@ -171,8 +171,10 @@ export function createEffects(events) {
   }
 
   api.settle = function (o, dt) {
-    o.popV = (o.popV || 0) + (-300 * (o.pop || 0) - 14 * o.popV) * dt
-    o.pop = (o.pop || 0) + o.popV * dt
+    const pop = o.pop || 0
+    const popV = o.popV || 0
+    o.popV = popV + (-300 * pop - 14 * popV) * dt
+    o.pop = pop + o.popV * dt
     o.flash = Math.max(0, (o.flash || 0) - dt)
     return o.pop
   }

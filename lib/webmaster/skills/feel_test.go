@@ -21,6 +21,7 @@ func feelModule(t *testing.T) string {
 // feelHarness imports feel.mjs, drives frames by hand and reports what the
 // numbers did. Importing the module alone must touch no browser service.
 const feelHarness = `
+import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 
 ;(async () => {
@@ -129,7 +130,12 @@ for (const fps of [30, 144]) {
   out.decay[fps] = Math.hypot(fx.shake.x, fx.shake.y)
 }
 
-// Squash: a pop overshoots once and settles near zero within half a second.
+// Squash: settling an untouched body keeps it at rest.
+const untouched = {}
+assert.equal(createEffects({}).settle(untouched, 0.016), 0)
+assert.deepEqual(untouched, { pop: 0, popV: 0, flash: 0 })
+
+// A pop overshoots once and settles near zero within half a second.
 fx = fresh()
 const body = {}
 fx.pop(body, 0.3)

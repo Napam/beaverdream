@@ -57,11 +57,13 @@ WIRING:
 - A held beam, an engine, a drill: fx.hum(0.1 to 0.3) every frame while it
   runs. It stops the frame it stops.
 - A body that is hit: fx.pop(body, 0.2 to 0.4), then fx.settle(body, dt) each
-  frame. Draw it scaled (1 + pop, 1 - pop), white while body.flash > 0.
+  frame. Untouched bodies settle at zero. Draw scaled (1 + pop, 1 - pop), white
+  while body.flash > 0.
 - Draw with the shake. Canvas: ctx.save(), translate(fx.shake.x, fx.shake.y),
   rotate(fx.shake.roll), draw the world, restore(), then the HUD unshaken.
   3D: keep the follow position apart, then each frame set camera.position to
-  it plus the shake / 100 and camera.rotation.z to the roll. Never feed the
+  it plus the shake / 100, call camera.lookAt(target), then apply the roll with
+  camera.rotateZ(fx.shake.roll) around the camera's local axis. Never feed the
   shake back into the follow, or the camera drifts.
 - Particles: fx.each(function (p, f) {...}) visits the live pool with fade 1 at
   birth and 0 at death. Canvas: fill at p.x, p.y, p.size * f wide, globalAlpha

@@ -143,7 +143,7 @@ const (
 	// MaxNotesLen is the longest notes kept. Notes are the model's own
 	// memory of the world, copied forward every turn, so a big world needs
 	// room for its systems without hitting the cap.
-	MaxNotesLen = 2000
+	MaxNotesLen = 4000
 )
 
 // providerToolMarkup is DeepSeek's native tool-call delimiter, U+FF5C on each

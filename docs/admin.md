@@ -188,7 +188,7 @@ unless you mean to drop keys.** An omitted or empty schema is stored empty.
 `reason` is the short history line. `notes` replaces the webmaster's private
 notes for the next turn. Describe the new page's keys, reducer rules, save
 names and behavior here. Omit `notes` to keep the previous notes or send `""`
-to clear them. Notes are trimmed and capped at 2,000 characters.
+to clear them. Notes are trimmed; notes over 4,000 characters are refused.
 
 Publish runs the [same page checks as `done`](model-loop.md#deferred-done):
 hidden posts, script errors, declared but unopened journal keys, introduced

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 	"github.com/Napam/beaverdream/lib/webmaster"
@@ -130,6 +131,10 @@ func (h *Handlers) PublishPage(w http.ResponseWriter, r *http.Request) {
 		} else {
 			failed = append(failed, problem.Message)
 		}
+	}
+	if in.Notes != nil &&
+		utf8.RuneCountInString(strings.TrimSpace(*in.Notes)) > webmaster.MaxNotesLen {
+		failed = append(failed, fmt.Sprintf("notes are over %d characters", webmaster.MaxNotesLen))
 	}
 	if len(failed) > 0 {
 		writePublishJSON(w, http.StatusBadRequest, publishFailure{

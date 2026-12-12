@@ -150,6 +150,14 @@ func TestPublishPageRefusesEachFailedCheck(t *testing.T) {
 		want string
 	}{
 		{
+			name: "long notes",
+			body: map[string]any{
+				"html":  "<main>{{posts}}</main>",
+				"notes": strings.Repeat("n", webmaster.MaxNotesLen+1),
+			},
+			want: "notes are over",
+		},
+		{
 			name: "missing posts",
 			body: map[string]any{"html": "<main>no posts here</main>"},
 			want: "{{posts}}",

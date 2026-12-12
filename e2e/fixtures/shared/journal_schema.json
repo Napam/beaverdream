@@ -1,0 +1,19 @@
+[
+  {
+    "name": "moves",
+    "max": 400,
+    "latest": true
+  },
+  {
+    "name": "board",
+    "max": 1000
+  },
+  {
+    "name": "acts",
+    "max": 60
+  },
+  {
+    "name": "sim",
+    "max": 5
+  }
+]

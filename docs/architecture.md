@@ -227,6 +227,7 @@ wholesale: no full reset drops the auth tables.
 | the model loop and its prompt               | `lib/webmaster/changeset.go`, `prompt.go`, `user_prompt.go`, `tools.go`                                                                       |
 | a skill                                     | `lib/webmaster/skills/<name>.go`                                                                                                              |
 | a built-in page module                      | `web/assets/bd/<name>.mjs`, mapped in `lib/webmaster/site.go`                                                                                 |
+| the two-browser check                       | `e2e/`; `task e2e`                                                                                                                            |
 | publishing a hand-written page              | `cmd/serve/handlers/admin_publish.go`                                                                                                         |
 | a migration                                 | `db/world/migrations` or `db/registry/migrations`, tests in `db/`                                                                             |
 
@@ -276,3 +277,16 @@ exception, only where the browser has to do the work itself.
   version selection.
 - A page that still holds a pasted copy of a helper keeps working. Nothing
   rewrites or aliases it; moving to the module is an explicit page edit.
+
+## End-to-end run
+
+`task e2e` builds the app into its own directory under `tmp/e2e/` with its own
+databases and staged assets, seeds a fresh world, publishes the bundled fixture
+or a candidate folder, and checks it in two Chromium contexts: roster, one
+host, both directions of shared play, reload, handoff and the leave grace.
+The bundled fixture checks both poses and board changes in each direction,
+and compares drawn bodies with the roster on join, reload and leave. The run
+prints `PASS 10/10` and the report path, and exits nonzero on any failed check.
+`task e2e.install` installs Playwright once. The environment variables, the
+candidate layout and the step interface are in
+[e2e/README.md](../e2e/README.md). Neither e2e target is part of `task check`.

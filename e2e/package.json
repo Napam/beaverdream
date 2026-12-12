@@ -1,0 +1,12 @@
+{
+  "name": "beaverdream-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Local two-browser gate: fresh world, publish, Playwright checks",
+  "scripts": {
+    "e2e": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.49.1"
+  }
+}

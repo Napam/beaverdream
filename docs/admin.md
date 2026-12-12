@@ -210,3 +210,17 @@ turn returns `409`; retry when the world is idle. A successful publish writes
 the notes, publish turn and version in one transaction. The new version is
 current, so open pages update and the lobby's health card changes. Undo and
 restore work as for any version.
+
+## Testing a rewrite with `task e2e`
+
+`task e2e.install` installs the runner's dependencies and Chromium once.
+`task e2e` then builds a throwaway server under `tmp/e2e/` with its own
+databases and staged assets, publishes the bundled fixture (or an
+`E2E_CANDIDATE` folder) through the route above with a local admin token, and
+checks shared play in two Chromium contexts. It prints `PASS 10/10` with the
+report path and exits nonzero on a failed check. It never contacts the live
+server or uses live data: each run starts from a fresh world, so it proves new
+play and not stored rows.
+
+The candidate layout, the step interface and the environment variables are in
+[e2e/README.md](../e2e/README.md). Both e2e targets stay out of `task check`.

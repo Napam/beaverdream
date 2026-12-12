@@ -282,6 +282,19 @@ tasks:
         wait $p4 || ec=$?
         exit $ec
 
+  e2e.install:
+    desc: Install the e2e runner's node deps and Chromium (one time)
+    dir: ./e2e
+    cmds:
+      - npm ci
+      # install the browser the locked Playwright CLI expects
+      - npx playwright install chromium
+
+  e2e:
+    desc: Run the two-browser gate against a fresh local world (see e2e/README.md)
+    cmds:
+      - node e2e/run.mjs
+
   fix:
     desc: Auto-fix all formatting and linting (Go + JS/TS)
     deps:

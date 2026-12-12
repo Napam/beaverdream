@@ -1,0 +1,7 @@
+The Yard is the built-in e2e fixture. It is an ordinary world page on purpose:
+a post form, the board, visitor markers and a shared actor, all driven by the
+served beaverdream/net module. The e2e step clicks its buttons and reads its
+DOM. Keep the markup hooks in e2e/steps/shared.mjs in sync: #board, #stamp,
+#walk, #actor and [data-visitor] markers, body[data-shared-ready] once all four
+feeds have loaded, and html[data-e2e-ready] so the gate can see the page is
+ready.

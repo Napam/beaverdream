@@ -19,6 +19,9 @@ hooks directory.
   a bundle build.
 - `task fix`: auto-fix formatting and lint in Go and in `web/`.
 - `task build.go`: write `bin/app` with the assets and migrations embedded.
+- `task e2e.install`: install the e2e runner's node dependencies and Chromium,
+  once. `task e2e` runs the two-browser gate against a fresh local world. See
+  [admin.md](admin.md#testing-a-rewrite-with-task-e2e).
 - `task db.migrate.up` (also `task db.migrate`): run the goose migrations on
   the registry (`REGISTRY_PATH`, default `./data/registry.db`). World files
   migrate when they open.

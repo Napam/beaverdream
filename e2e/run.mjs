@@ -45,13 +45,16 @@ const BASE_ENV = {
 }
 
 const children = []
-let cleaned = false
+let cleanupPromise
 let cleanupStarted = false
 
-main().catch((err) => {
+try {
+  await main()
+} catch (err) {
   console.error(`FAIL ${err.stack || err.message}`)
   process.exitCode = 1
-})
+}
+if (!cleanupStarted) await exit(process.exitCode ?? 0)
 
 async function main() {
   const candidateDir = resolveCandidate()
@@ -115,18 +118,26 @@ async function main() {
     console.error(`FAIL ${err.message}`)
   }
 
+  if (cleanupStarted) return
   if (run.keep && run.result) {
-    await fs.rm(run.paths.token, { force: true })
     run.app.child.unref()
     run.mock.child.unref()
     console.log(`app: ${run.appUrl}`)
     console.log(`play: ${run.playUrl}/worlds/${run.slug}/`)
     console.log(`accounts: ${run.paths.accounts}`)
-    console.log(`stop: kill ${run.app.child.pid} ${run.mock.child.pid}`)
+    console.log(
+      `republish: ADMIN_TOKEN_PATH=${shellQuote(run.paths.token)} APP_URL=${run.appUrl} ` +
+        `node ${shellQuote(path.join(HERE, 'publish.mjs'))} ${run.slug} ${shellQuote(run.candidateDir)}`
+    )
+    console.log(
+      `stop: kill ${run.app.child.pid} ${run.mock.child.pid}; ` +
+        `rm -f -- ${shellQuote(run.paths.accounts)} ${shellQuote(run.paths.token)}; ` +
+        `rmdir -- ${shellQuote(path.dirname(run.paths.accounts))}`
+    )
   } else {
     await cleanup(run)
   }
-  await finish(run)
+  if (!cleanupStarted) await finish(run)
 }
 
 // validate resolves the candidate and the step before the first expensive
@@ -529,25 +540,37 @@ async function startChild(cmd, args, { cwd, env, log, detached }) {
 async function stopChild(entry) {
   if (!entry || !entry.child) return
   const child = entry.child
-  if (entry.exited || child.exitCode !== null || child.signalCode) return
+  if (entry.error || entry.exited || child.exitCode !== null || child.signalCode) return
   child.kill('SIGTERM')
-  await Promise.race([once(child, 'exit'), delay(3000)])
+  await waitForExit(child, 3000)
   if (child.exitCode === null && !child.signalCode) {
     child.kill('SIGKILL')
-    await Promise.race([once(child, 'exit'), delay(2000)])
+    await waitForExit(child, 2000)
   }
 }
 
-async function cleanup(run) {
-  if (cleaned) return
-  cleaned = true
-  for (const entry of children) await stopChild(entry)
-  // Credentials are temporary; the logs, report and screenshots stay.
-  if (run.paths) {
-    await fs.rm(run.paths.accounts, { force: true }).catch(() => {})
-    await fs.rm(run.paths.token, { force: true }).catch(() => {})
-    await fs.rmdir(path.dirname(run.paths.accounts)).catch(() => {})
-  }
+function waitForExit(child, ms) {
+  return new Promise((resolve) => {
+    function done() {
+      clearTimeout(timer)
+      child.off('exit', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    child.once('exit', done)
+  })
+}
+
+function cleanup(run) {
+  return (cleanupPromise ??= (async () => {
+    for (const entry of children) await stopChild(entry)
+    // Credentials are temporary; the logs, report and screenshots stay.
+    if (run.paths) {
+      await fs.rm(run.paths.accounts, { force: true }).catch(() => {})
+      await fs.rm(run.paths.token, { force: true }).catch(() => {})
+      await fs.rmdir(path.dirname(run.paths.accounts)).catch(() => {})
+    }
+  })())
 }
 
 function interrupt(run, code) {
@@ -557,7 +580,16 @@ function interrupt(run, code) {
   for (const entry of children) entry.child.kill('SIGTERM')
   cleanup(run)
     .then(() => finish(run))
-    .finally(() => process.exit(code))
+    .finally(() => exit(code))
+}
+
+async function exit(code) {
+  // The report and owned resources are finished. Flush the verdict and exit
+  // even if an imported step left a timer or other handle behind.
+  await Promise.all(
+    [process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write('', resolve)))
+  )
+  process.exit(code)
 }
 
 async function waitFor(url, { entry, label, timeout = 20000, interval = 150 }) {
@@ -692,8 +724,8 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function once(emitter, event) {
-  return new Promise((resolve) => emitter.once(event, resolve))
+function shellQuote(value) {
+  return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
 function requireText(file) {

@@ -33,7 +33,7 @@ Both targets stay out of `task check` and `task init`.
 | `E2E_STEP` | explicit step module. Otherwise the candidate's `steps.mjs`, then `e2e/steps/<slug>.mjs`, then the transport probe. |
 | `E2E_WORLD_DB` | copied world `.db` to start from instead of an empty world. The file name is the world id. `E2E_SLUG` is required with it. |
 | `E2E_VISITOR` | visitor id for account A in a copied world. The visitor must have holdings or journal rows. |
-| `E2E_KEEP=1` | leave the app and mock model running after the browser gate and keep the accounts file for manual play. |
+| `E2E_KEEP=1` | leave the app and mock model running after the browser gate and keep credentials for manual play and republishing. |
 | `E2E_PROBE_KEY` | journal key for a transport-only run. It must be declared in the candidate's `journal_schema.json` and must not be a `latest` feed. |
 | `HEADFUL=1` | visible browser windows. |
 
@@ -150,6 +150,8 @@ It returns the result, including `checks`, `passed` and `runError`, and
 writes `report.md` and `result.json` into `runDir`. The runner prints the
 verdict and exits 0 only when all ten checks pass. Failures before the gate
 starts get a setup report from the runner.
+Each gate `page.evaluate` and step hook has a 30-second timeout. A timeout
+during a check reports `renderer stalled`, and the gate attempts the remaining checks.
 
 ## Run directory
 
@@ -160,7 +162,7 @@ starts get a setup report from the runner.
       web/static/               this run's assets, built with OUTDIR
       serve, seed, mockllm      binaries built from this tree
       logs/                     build, web, tailwind, seed, mockllm, server
-      creds/                    deleted at the end unless keeping accounts for manual play
+      creds/                    deleted at the end, or by the printed stop command with E2E_KEEP=1
       returning.json            copied world's selected visitor and raw holdings, when present
       report.md, result.json    kept
       *.png                     screenshots, when the gate takes them
@@ -179,10 +181,10 @@ page contexts through the gate, and deletes `creds/`. Logs, binaries, the
 world files and the report stay for inspection. With `E2E_KEEP=1` the browser
 still closes, but once the gate returns the app and mockllm stay up even if
 a browser check failed. The runner prints the app and play URLs, the
-owner-only accounts file, and a `kill` command for both servers. Sign in at
-the app URL and enter the world from the lobby. Setup failures and interrupts
-still clean up. The exit code is 0 only when the gate reports all ten checks
-passing.
+owner-only accounts file, and commands to republish the candidate or stop both
+servers and delete `creds/`. Sign in at the app URL and enter the world from
+the lobby. Setup failures and interrupts still clean up. The exit code is 0
+only when the gate reports all ten checks passing.
 
 Early failures (bad candidate path, missing step, missing Playwright) still
 create the run directory and write `report.md` and `result.json`.

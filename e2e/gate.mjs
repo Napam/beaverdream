@@ -7,9 +7,31 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const TOTAL = 10
+const RENDERER_TIMEOUT_MS = 30_000
 
 const log = (...parts) => console.log(...parts)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+class RendererStalled extends Error {}
+
+// Playwright's evaluate methods do not have a timeout. Bound them from Node
+// so the timer still fires when Chromium cannot run JavaScript.
+async function rendererCall(label, call) {
+  let timer
+  try {
+    return await Promise.race([
+      call(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new RendererStalled(`renderer stalled: ${label} exceeded ${RENDERER_TIMEOUT_MS / 1000}s`)),
+          RENDERER_TIMEOUT_MS
+        )
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 // Console noise that a healthy world produces. Page errors are never filtered.
 function noise(text) {
@@ -42,6 +64,15 @@ export async function gate({
   let returningCheck = 'not checked'
   const startedAt = Date.now()
 
+  function evaluate(page, fn, arg) {
+    const label = sessionFor(page)?.label ?? 'page'
+    return rendererCall(`${label} page.evaluate`, () => page.evaluate(fn, arg))
+  }
+
+  function callStep(name, page, ...args) {
+    return rendererCall(`${sessionFor(page).label} step.${name}`, () => step[name](page, ...args))
+  }
+
   async function waitUntil(fn, timeout = 8000, label = 'condition') {
     const begin = Date.now()
     let last = null
@@ -51,6 +82,7 @@ export async function gate({
         if (value) return value
         last = value
       } catch (err) {
+        if (err instanceof RendererStalled) throw err
         last = err
       }
       await sleep(150)
@@ -74,10 +106,11 @@ export async function gate({
     if (!session.page || session.page.isClosed()) return []
     let all = []
     try {
-      all = await session.page.evaluate(() =>
+      all = await evaluate(session.page, () =>
         window.__gate && Array.isArray(window.__gate.beacons) ? window.__gate.beacons : []
       )
-    } catch {
+    } catch (err) {
+      if (err instanceof RendererStalled) throw err
       return []
     }
     const fresh = all.slice(session.beaconSeen)
@@ -160,9 +193,9 @@ export async function gate({
     return Promise.all(
       openSessions().map(async (session) => ({
         label: session.label,
-        visitor: await session.page.evaluate(() => (window.bd ? window.bd.visitor : '')),
-        here: await session.page.evaluate(() => (window.bd ? window.bd.here() || [] : [])),
-        host: await session.page.evaluate(() => !!(window.bd && window.bd.host())),
+        visitor: await evaluate(session.page, () => (window.bd ? window.bd.visitor : '')),
+        here: await evaluate(session.page, () => (window.bd ? window.bd.here() || [] : [])),
+        host: await evaluate(session.page, () => !!(window.bd && window.bd.host())),
       }))
     )
   }
@@ -170,7 +203,7 @@ export async function gate({
   async function hostCount() {
     let count = 0
     for (const session of openSessions()) {
-      if (await session.page.evaluate(() => !!(window.bd && window.bd.host()))) count++
+      if (await evaluate(session.page, () => !!(window.bd && window.bd.host()))) count++
     }
     return count
   }
@@ -207,8 +240,8 @@ export async function gate({
     for (const { page, label } of openSessions()) {
       await waitUntil(
         async () => {
-          const roster = (await page.evaluate(() => window.bd.here())).sort()
-          const drawn = await step.bodies(page)
+          const roster = (await evaluate(page, () => window.bd.here())).sort()
+          const drawn = await callStep('bodies', page)
           if (drawn.length !== roster.length || [...drawn].sort().some((id, i) => id !== roster[i])) {
             throw new Error(`drawn ${JSON.stringify(drawn)}, roster ${JSON.stringify(roster)}`)
           }
@@ -256,7 +289,7 @@ export async function gate({
   }
 
   async function journalConf(page) {
-    return page.evaluate(() => {
+    return evaluate(page, () => {
       const tag = document.getElementById('bd-journal')
       if (!tag) return {}
       try {
@@ -268,7 +301,7 @@ export async function gate({
   }
 
   async function ensureProbeFeed(page, key) {
-    await page.evaluate((name) => {
+    await evaluate(page, (name) => {
       const feed = window.bd.journal(name)
       if (!feed.started)
         feed.start(
@@ -281,7 +314,8 @@ export async function gate({
   async function probeAppend(page, key, token) {
     let last = null
     for (let attempt = 0; attempt < 3; attempt++) {
-      const row = await page.evaluate(
+      const row = await evaluate(
+        page,
         async ({ name, value }) => {
           const feed = window.bd.journal(name)
           if (!feed.started)
@@ -295,7 +329,7 @@ export async function gate({
         { name: key, value: token }
       )
       if (row) return row
-      last = await page.evaluate(() =>
+      last = await evaluate(page, () =>
         window.__gate && window.__gate.refusals ? window.__gate.refusals.slice(-1)[0] : null
       )
       await sleep(400)
@@ -305,7 +339,8 @@ export async function gate({
 
   async function probeSeen(page, key, token) {
     await ensureProbeFeed(page, key)
-    return page.evaluate(
+    return evaluate(
+      page,
       ({ name, value }) => {
         const feed = window.bd.journal(name)
         return feed.rows.some((row) => row.payload && row.payload.gate === value)
@@ -318,7 +353,7 @@ export async function gate({
   // signal a hidden tab sends. Datastar closes the live stream and the live
   // script drops the host grant.
   async function hidePage(page) {
-    await page.evaluate(() => {
+    await evaluate(page, () => {
       Object.defineProperty(document, 'hidden', {
         configurable: true,
         get: () => true,
@@ -333,7 +368,7 @@ export async function gate({
 
   async function showPage(page) {
     if (!page || page.isClosed()) return
-    await page.evaluate(() => {
+    await evaluate(page, () => {
       delete document.hidden
       delete document.visibilityState
       document.dispatchEvent(new Event('visibilitychange'))
@@ -467,7 +502,7 @@ export async function gate({
       key: probeKey,
       returning,
       refusals: (page) =>
-        page.evaluate(() => (window.__gate && window.__gate.refusals ? window.__gate.refusals : [])),
+        evaluate(page, () => (window.__gate && window.__gate.refusals ? window.__gate.refusals : [])),
       probeAppend: (page, token) => probeAppend(page, probeKey, token),
       probeSeen: (page, token) => probeSeen(page, probeKey, token),
     }
@@ -490,14 +525,14 @@ export async function gate({
     }
 
     for (const session of sessions) {
-      if (step.setup) await step.setup(session.page, ctx)
+      if (step.setup) await callStep('setup', session.page, ctx)
       await shot(session, 'load')
     }
 
     await runCheck('both pages load on the published version', async () => {
       const details = []
       for (const session of sessions) {
-        const state = await session.page.evaluate(() => ({
+        const state = await evaluate(session.page, () => ({
           bd: !!window.bd,
           visitor: window.bd ? window.bd.visitor : '',
           here: window.bd ? window.bd.here() || [] : [],
@@ -520,7 +555,7 @@ export async function gate({
         details.push(`${session.label} v${state.docVersion}`)
       }
       if (returning) {
-        const { visitor, mine } = await lead.page.evaluate(() => ({
+        const { visitor, mine } = await evaluate(lead.page, () => ({
           visitor: window.bd.visitor,
           mine: window.__gate.initialHoldings,
         }))
@@ -544,7 +579,7 @@ export async function gate({
         const holdings = `returning ${visitor}: initial bd.state.mine agrees with saved holdings and passive income caps`
         if (step.returning) {
           returningCheck = 'step.returning failed'
-          await waitUntil(async () => (await step.returning(lead.page, ctx)) === true, 12000, 'step.returning')
+          await waitUntil(async () => (await callStep('returning', lead.page, ctx)) === true, 12000, 'step.returning')
           returningCheck = 'step.returning passed'
         }
         details.push(holdings)
@@ -575,8 +610,8 @@ export async function gate({
 
     await runCheck('action A shows in B', async () => {
       const token = `gate-${runID}-a2b`
-      const result = await step.act(lead.page, ctx, token)
-      await waitUntil(() => step.seen(sessions[1].page, ctx, token, result), 12000, 'B sees A action')
+      const result = await callStep('act', lead.page, ctx, token)
+      await waitUntil(() => callStep('seen', sessions[1].page, ctx, token, result), 12000, 'B sees A action')
       await assertClean('action A to B')
       await shot(lead, 'action-a')
       await shot(sessions[1], 'action-b')
@@ -585,8 +620,8 @@ export async function gate({
 
     await runCheck('action B shows in A', async () => {
       const token = `gate-${runID}-b2a`
-      const result = await step.act(sessions[1].page, ctx, token)
-      await waitUntil(() => step.seen(lead.page, ctx, token, result), 12000, 'A sees B action')
+      const result = await callStep('act', sessions[1].page, ctx, token)
+      await waitUntil(() => callStep('seen', lead.page, ctx, token, result), 12000, 'A sees B action')
       await assertClean('action B to A')
       await shot(sessions[1], 'action-b-reverse')
       await shot(lead, 'action-a-reverse')
@@ -605,19 +640,19 @@ export async function gate({
           'B sees the reload marker'
         )
       } else {
-        snapshot = await step.snapshot(lead.page, ctx)
+        snapshot = await callStep('snapshot', lead.page, ctx)
         if (snapshot == null) throw new Error('step.snapshot returned nothing')
       }
-      const before = await lead.page.evaluate(() => window.bd.visitor)
+      const before = await evaluate(lead.page, () => window.bd.visitor)
       await lead.page.reload({ waitUntil: 'domcontentloaded' })
       await waitWorldReady(lead.page)
-      if (step.setup) await step.setup(lead.page, ctx)
+      if (step.setup) await callStep('setup', lead.page, ctx)
       if (marker) {
         await waitUntil(() => probeSeen(lead.page, probeKey, marker), 15000, 'marker after reload')
       } else {
-        await waitUntil(() => step.restored(lead.page, snapshot), 12000, 'step state after reload')
+        await waitUntil(() => callStep('restored', lead.page, snapshot), 12000, 'step state after reload')
       }
-      const after = await lead.page.evaluate(() => window.bd.visitor)
+      const after = await evaluate(lead.page, () => window.bd.visitor)
       if (after !== before) throw new Error('visitor id changed across reload')
       await waitPresence(2, 15000)
       await waitBodies()
@@ -638,7 +673,7 @@ export async function gate({
       try {
         await hidePage(host.page)
         await waitUntil(
-          () => host.page.evaluate(() => !(window.bd && window.bd.host())),
+          () => evaluate(host.page, () => !(window.bd && window.bd.host())),
           3000,
           'hidden page drops its grant'
         )
@@ -655,7 +690,7 @@ export async function gate({
         if (step.handoff) {
           const nextSession = sessions.find((s) => s.label === next.label)
           await waitUntil(
-            () => step.handoff(nextSession.page, ctx),
+            () => callStep('handoff', nextSession.page, ctx),
             9000,
             'step actor progress on the new host'
           )
@@ -682,7 +717,7 @@ export async function gate({
       const host = sessions.find((s) => s.label === hostRow.label)
       const visitor = leavingRow.visitor
       const began = Date.now()
-      await leaving.context.close()
+      await rendererCall(`${leaving.label} context close`, () => leaving.context.close())
       await waitUntil(
         async () => {
           const list = await presence()
@@ -695,7 +730,7 @@ export async function gate({
       await waitHosts(1)
       let body = 'roster only'
       if (step.left) {
-        await waitUntil(() => step.left(host.page, visitor), 12000, 'step body removal')
+        await waitUntil(() => callStep('left', host.page, visitor), 12000, 'step body removal')
         body = 'body removed'
       }
       if (step.bodies) {
@@ -715,13 +750,10 @@ export async function gate({
     runError = err.stack || err.message
     log(`FAIL run: ${err.message}`)
   } finally {
-    for (const session of sessions) {
-      try {
-        await session.context.close()
-      } catch {}
-    }
     if (browser) {
       try {
+        // Closing the browser also closes its contexts. Chromium has a
+        // kill fallback if graceful browser shutdown stalls.
         await browser.close()
       } catch {}
     }

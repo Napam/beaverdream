@@ -153,6 +153,7 @@ func (h *Handlers) CreatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.hub.publish(topicPosts)
+	h.recordPostStatsLater()
 
 	h.queuePost(createdPost(post))
 	h.postDone(w, r)

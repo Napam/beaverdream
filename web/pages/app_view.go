@@ -52,6 +52,23 @@ type AppWorld struct {
 	// measures against.
 	PageLimit int
 	Alerts    int
+	// The lobby card's counts. Upvoted is the reader's own vote. Online
+	// counts the visitors on the world's page now. LastActiveAt is the later
+	// of the last post and the last turn, zero when neither happened.
+	Upvotes      int
+	Upvoted      bool
+	PostCount    int
+	Online       int
+	LastActiveAt time.Time
+}
+
+// Creator names the world's creator for a card: the display name, else the
+// username, else "" when unknown.
+func (w AppWorld) Creator() string {
+	if w.CreatorName != "" {
+		return w.CreatorName
+	}
+	return w.CreatorUsername
 }
 
 // HealthState is what the card shows at a glance: error, alerts, ok, or none
@@ -293,6 +310,12 @@ type AppView struct {
 	// the form is submitted.
 	InviteCode string
 
+	// Query and Sort are the lobby's search and order. WorldTotal counts the
+	// ready worlds before the search.
+	Query      string
+	Sort       string
+	WorldTotal int
+
 	Worlds     []AppWorld
 	Invites    []AppInviteRow
 	Identities []AppIdentity
@@ -310,6 +333,27 @@ type AppView struct {
 	NewPasswordResetFor string
 	// NewAPIToken is the one-time token after minting one.
 	NewAPIToken string
+}
+
+// LobbySort is one order the lobby offers.
+type LobbySort struct {
+	Value string
+	Label string
+}
+
+// LobbySorts are the lobby's orders. The first is the default.
+var LobbySorts = []LobbySort{
+	{Value: "active", Label: "recently active"},
+	{Value: "votes", Label: "most upvoted"},
+	{Value: "new", Label: "newest"},
+	{Value: "name", Label: "name, a to z"},
+	{Value: "online", Label: "most online"},
+	{Value: "posts", Label: "most posts"},
+}
+
+// WorldUpvotePath is the app route that sets the reader's vote on a world.
+func WorldUpvotePath(slug string) string {
+	return "/worlds/" + slug + "/upvote"
 }
 
 // WorldPlayPath is the app route that mints a handoff for a world.

@@ -50,7 +50,7 @@ scripts off the origin that holds the app session.
   On a world page, the world name in the breadcrumb is a switcher when there
   is more than one world.
 - The user pages are the warm surface: the lobby, the account, sign-in and the
-  invite form. An admin gets a **back office** pill there that opens `/admin`.
+  invite form. An admin gets a **back office** button there that opens `/admin`.
   The back office keeps the neutral gray chrome, and its header links back to
   the lobby.
 

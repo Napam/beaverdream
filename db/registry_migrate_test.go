@@ -116,8 +116,8 @@ func TestRegistryDataMigrationResetKeepsAuth(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read goose version: %v", err)
 	}
-	if version != 6 {
-		t.Errorf("goose version = %d, want 6", version)
+	if version != 7 {
+		t.Errorf("goose version = %d, want 7", version)
 	}
 }
 
@@ -318,8 +318,8 @@ func TestRegistryUpgradesPreSplitSchema(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read goose version: %v", err)
 	}
-	if version != 6 {
-		t.Errorf("goose version = %d, want 6", version)
+	if version != 7 {
+		t.Errorf("goose version = %d, want 7", version)
 	}
 
 	if _, err := provider.DownTo(ctx, 1); err != nil {
@@ -491,5 +491,100 @@ func TestRegistryInviteCodeMigration(t *testing.T) {
 	}
 	if got := countRows(t, ctx, conn, "invites"); got != 1 {
 		t.Errorf("invites after down = %d, want 1", got)
+	}
+}
+
+// An upgrade adds empty vote and post stats tables: the stats of existing
+// worlds stay unknown until the app reads their files. Votes and stats go
+// with their world, votes with their account, and down drops both tables.
+func TestRegistryWorldLobbyMigration(t *testing.T) {
+	ctx := context.Background()
+	conn := openRegistryDB(t)
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, beaverdream.RegistryMigrationsFS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 6); err != nil {
+		t.Fatalf("up to 6: %v", err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO identities (id, display_name) VALUES ('identity-1', 'Ada')`,
+		`INSERT INTO identities (id, display_name) VALUES ('identity-2', 'Bob')`,
+		`INSERT INTO worlds (id, slug, status, created_by)
+		 VALUES ('world-1', 'first-world', 'ready', 'identity-1')`,
+		`INSERT INTO worlds (id, slug, status, created_by)
+		 VALUES ('world-2', 'second-world', 'ready', 'identity-1')`,
+		`INSERT INTO world_health (world_id, last_status) VALUES ('world-1', 'changed')`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	for _, table := range []string{"world_upvotes", "world_post_stats"} {
+		if !tableExists(t, ctx, conn, table) {
+			t.Fatalf("%s missing after the upgrade", table)
+		}
+		if got := countRows(t, ctx, conn, table); got != 0 {
+			t.Errorf("%s rows after upgrade = %d, want 0", table, got)
+		}
+	}
+	if got := countRows(t, ctx, conn, "world_health"); got != 1 {
+		t.Errorf("world_health rows after upgrade = %d, want 1", got)
+	}
+
+	for _, statement := range []string{
+		`INSERT INTO world_upvotes (world_id, identity_id) VALUES ('world-1', 'identity-1')`,
+		`INSERT INTO world_upvotes (world_id, identity_id) VALUES ('world-1', 'identity-2')`,
+		`INSERT INTO world_upvotes (world_id, identity_id) VALUES ('world-2', 'identity-2')`,
+		`INSERT INTO world_post_stats (world_id, post_count, last_post_at)
+		 VALUES ('world-1', 3, '2026-01-02T03:04:05.000Z')`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO world_upvotes (world_id, identity_id) VALUES ('world-1', 'identity-1')`,
+	); err == nil {
+		t.Error("a second vote by the same account was stored")
+	}
+
+	if _, err := conn.ExecContext(ctx, `DELETE FROM worlds WHERE id = 'world-1'`); err != nil {
+		t.Fatalf("delete world: %v", err)
+	}
+	if got := countRows(t, ctx, conn, "world_post_stats"); got != 0 {
+		t.Errorf("world_post_stats rows after the world delete = %d, want 0", got)
+	}
+	if got := countRows(t, ctx, conn, "world_upvotes"); got != 1 {
+		t.Errorf("world_upvotes rows after the world delete = %d, want 1", got)
+	}
+	if _, err := conn.ExecContext(
+		ctx,
+		`DELETE FROM identities WHERE id = 'identity-2'`,
+	); err != nil {
+		t.Fatalf("delete identity: %v", err)
+	}
+	if got := countRows(t, ctx, conn, "world_upvotes"); got != 0 {
+		t.Errorf("world_upvotes rows after the account delete = %d, want 0", got)
+	}
+
+	if _, err := provider.DownTo(ctx, 6); err != nil {
+		t.Fatalf("down to 6: %v", err)
+	}
+	for _, table := range []string{"world_upvotes", "world_post_stats"} {
+		if tableExists(t, ctx, conn, table) {
+			t.Errorf("%s still exists after down", table)
+		}
+	}
+	if got := countRows(t, ctx, conn, "worlds"); got != 1 {
+		t.Errorf("worlds after down = %d, want 1", got)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("up again: %v", err)
 	}
 }

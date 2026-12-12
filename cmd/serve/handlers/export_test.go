@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
@@ -344,3 +345,12 @@ func (h *Handlers) QueuePostsIfIdleForTest(
 
 // HasWorkForTest reports a turn running, queued or waiting.
 func (h *Handlers) HasWorkForTest() bool { return h.hasWork() }
+
+// LockPostStatsForTest holds a world's post stats lock until the returned
+// unlock runs, so tests can delay its recount. Unlocking twice is fine.
+func LockPostStatsForTest(worldID string) func() {
+	mu := postStatsLock(worldID)
+	mu.Lock()
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
+}

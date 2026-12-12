@@ -43,6 +43,18 @@ with a test that builds the old schema, adds rows and upgrades it.
 - Render on the server: templ + Datastar, with HTML or signals over SSE.
   Client JavaScript is the exception. Before writing a script, ask whether the
   server can render it and an attribute can trigger it.
+- Code-owned pages (app, lobby, both admins) follow
+  [the Tao of Datastar](https://data-star.dev/guide/the_tao_of_datastar).
+  World pages are the model's and do things their own way.
+  - State lives on the server. Signals only hold user interaction (a toggle,
+    an open menu) and form input on its way to the server.
+  - The server drives the page by patching elements or signals over SSE. Send
+    a large chunk and let morph keep what did not change.
+  - Every page works as plain server-rendered HTML first: links and GET forms
+    navigate, POST forms redirect. Datastar goes on top. Leave browser history
+    to the browser.
+  - No optimistic updates. Show a loading indicator and let the server confirm.
+  - Semantic HTML that works with a keyboard and a screen reader.
 
 ## Commits
 

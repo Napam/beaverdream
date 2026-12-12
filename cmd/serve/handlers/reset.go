@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"net/http"
 
+	"github.com/Napam/beaverdream/lib/registry"
 	"github.com/Napam/beaverdream/web/pages"
 )
 
@@ -117,6 +119,41 @@ func (h *Handlers) ResetWorld(w http.ResponseWriter, r *http.Request) {
 		return "world reset to the original version", true
 	}()
 	if ok {
+		// The lobby's health and post stats are caches, so the reset does not
+		// wait on a busy registry to rewrite them. Close waits for the
+		// rewrite, so it never reads a closed world file.
+		h.workerWG.Add(1)
+		go func() {
+			defer h.workerWG.Done()
+			h.recordResetLobby()
+		}()
 		h.adminDone(w, r, h.panel(pages.PageSite), message)
 	}
+}
+
+// recordResetLobby rewrites the lobby's caches from the reset world file: its
+// newest page and last turn, no alerts, and its post count. It reads the file
+// inside the registry write, so a turn that lands after the reset keeps its
+// health however late this runs. It is best effort, like recordWorldHealth.
+func (h *Handlers) recordResetLobby() {
+	if h.reg == nil {
+		return
+	}
+	world := h.worldInfo()
+	if world.ID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lobbyCacheTimeout)
+	defer cancel()
+	if err := h.reg.RefreshWorldHealth(ctx, world.ID,
+		func(ctx context.Context) (registry.WorldHealth, error) {
+			return readWorldHealth(ctx, h.db)
+		},
+	); err != nil {
+		h.logger.Warn("Failed to record world health after a reset",
+			slog.String("world_id", world.ID),
+			slog.Any("error", err),
+		)
+	}
+	h.recordPostStats()
 }

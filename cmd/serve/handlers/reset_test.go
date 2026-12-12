@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -361,4 +362,147 @@ func TestResetCancelsTheRunningTurn(t *testing.T) {
 		current, err := queries.CurrentSite(ctx)
 		return err == nil && current.ID == 2
 	})
+}
+
+// A reset deletes every turn, so the lobby no longer ranks the world by the
+// last one: a reset world with no posts sorts after one that had a post.
+func TestResetClearsLobbyActivity(t *testing.T) {
+	in := newInstance(t, instanceOptions{})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := in.reg.SetWorldHealth(ctx, registry.WorldHealth{
+		WorldID: in.heroesID, LastTurnAt: now.Add(-time.Hour), LastStatus: "changed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.reg.SetWorldPostStats(ctx, registry.WorldPostStats{
+		WorldID: in.atlasID, PostCount: 1, LastPostAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admin := in.newBrowser(t)
+	admin.login(in, "admin", acceptanceAdminPassword)
+	if got := slugsOf(admin.lobby(in, "?sort=active")); !reflect.DeepEqual(
+		got, []string{"heroes", "atlas"},
+	) {
+		t.Fatalf("active order before the reset = %v", got)
+	}
+
+	resp := admin.post(
+		in.appURLFor("/admin/worlds/heroes/reset"),
+		url.Values{"csrf": {admin.csrf(in, "/")}},
+	)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset: status = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	want := []string{"atlas", "heroes"}
+	waitFor(t, "the reset world to drop its activity", func() bool {
+		return reflect.DeepEqual(slugsOf(admin.lobby(in, "?sort=active")), want)
+	})
+}
+
+// seedPageBytes is the size of a world file's oldest page, the one a reset
+// keeps.
+func seedPageBytes(t *testing.T, in *instance, id string) int {
+	t.Helper()
+	var n int
+	if err := in.worldDB(t, id).DB.QueryRow(
+		`SELECT length(css) + length(html) FROM site_versions ORDER BY id LIMIT 1`,
+	).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Resetting a world the lobby has no health for yet records the seed page's
+// size, so the admin card shows it.
+func TestResetRecordsSeedSizeForAFreshWorld(t *testing.T) {
+	in := newInstance(t, instanceOptions{})
+	ctx := context.Background()
+	if health, _ := in.reg.GetWorldHealth(ctx, []string{in.heroesID}); len(health) != 0 {
+		t.Fatalf("a fresh world has health %+v", health)
+	}
+	admin := in.newBrowser(t)
+	admin.login(in, "admin", acceptanceAdminPassword)
+	resp := admin.post(
+		in.appURLFor("/admin/worlds/heroes/reset"),
+		url.Values{"csrf": {admin.csrf(in, "/")}},
+	)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset: status = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	want := seedPageBytes(t, in, in.heroesID)
+	waitFor(t, "the reset to record the seed size", func() bool {
+		health, err := in.reg.GetWorldHealth(ctx, []string{in.heroesID})
+		row, ok := health[in.heroesID]
+		return err == nil && ok && row.PageBytes == want && row.LastTurnAt.IsZero()
+	})
+}
+
+// The reset rewrites the lobby's health in the background. A turn that lands
+// after the reset, while that write still waits on a busy registry, keeps its
+// health, even when the clock gives the turn and the reset the same time.
+func TestResetClearKeepsANewerTurn(t *testing.T) {
+	in := newInstance(t, instanceOptions{})
+	ctx := context.Background()
+	if err := in.reg.SetWorldHealth(ctx, registry.WorldHealth{
+		WorldID: in.heroesID, LastTurnAt: time.Now().UTC().Add(-time.Hour),
+		LastStatus: "changed", PageBytes: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admin := in.newBrowser(t)
+	admin.login(in, "admin", acceptanceAdminPassword)
+	admin.play(in, "heroes")
+	h := in.app.HandlersForTest(in.heroesID)
+	stamp := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h.SetClockForTest(func() time.Time { return stamp })
+
+	// An immediate transaction holds the registry's write lock, so the
+	// reset's write waits behind it. The reset runs on the world's handler
+	// directly, since sign-in also writes the registry.
+	tx, err := in.reg.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if code := postAdmin(t, h.ResetWorld, "/admin/reset", nil).Code; code != http.StatusOK {
+		t.Fatalf("reset: status = %d", code)
+	}
+
+	// A turn after the reset, stamped by the same clock, stores itself in the
+	// world file and then records its health.
+	if _, err := in.worldDB(t, in.heroesID).DB.ExecContext(ctx,
+		`INSERT INTO turns (kind, status, created_at) VALUES ('changeset', 'changed', ?)`,
+		registry.FormatTimestamp(stamp),
+	); err != nil {
+		t.Fatal(err)
+	}
+	seed := seedPageBytes(t, in, in.heroesID)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE world_health SET last_turn_at = ?, last_status = 'changed', page_bytes = ?
+		 WHERE world_id = ?`,
+		registry.FormatTimestamp(stamp), seed, in.heroesID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// The reset's background work ends with the post stats.
+	waitFor(t, "the reset's post stats", func() bool {
+		stats, ok := postStatsOf(t, in, in.heroesID)
+		return ok && stats.PostCount == 0
+	})
+	health, err := in.reg.GetWorldHealth(ctx, []string{in.heroesID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := health[in.heroesID]
+	if !got.LastTurnAt.Equal(stamp) || got.LastStatus != "changed" || got.PageBytes != seed {
+		t.Errorf("health after the reset = %+v, want the newer turn at %v with %d bytes",
+			got, stamp, seed)
+	}
 }

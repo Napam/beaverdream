@@ -6,28 +6,28 @@ import (
 	"github.com/Napam/beaverdream"
 )
 
-// The user surface is warm and branded: cream paper, beaver brown, round
-// shapes. The back office keeps the gray admin chrome, so a glance tells the
+// The user surface is warm and branded: cream paper, beaver brown, nearly
+// square corners. The back office keeps the gray admin chrome, so a glance tells the
 // two modes apart.
 const (
 	appUserBg     = "bg-[#fbf5ec] text-[#3b2a20] dark:bg-[#15110e] dark:text-[#ece2d6]"
 	appUserHeader = "border-b border-[#eadbc8] bg-[#fbf5ec]/90 dark:border-[#2b221b] dark:bg-[#15110e]/90"
-	appUserCard   = "rounded-2xl border border-[#eadbc8] bg-[#fffdf9] shadow-[0_1px_2px_rgba(90,60,35,0.06)] dark:border-[#2e241c] dark:bg-[#1e1813]"
+	appUserCard   = "rounded-sm border border-[#eadbc8] bg-[#fffdf9] shadow-[0_1px_2px_rgba(90,60,35,0.06)] dark:border-[#2e241c] dark:bg-[#1e1813]"
 	appUserLabel  = "text-[11px] font-semibold tracking-[0.14em] text-[#a4836a] uppercase dark:text-[#a08a77]"
 	appUserMuted  = "text-sm text-[#8a6f5c] dark:text-[#a6907d]"
 	appUserField  = "text-xs font-medium text-[#7a5b45] dark:text-[#b7a08c]"
-	appUserInput  = "w-full rounded-xl border border-[#e0cdb6] bg-[#fffdf9] px-3 py-2 text-sm text-[#3b2a20] placeholder:text-[#b49a83] focus:border-[#b3703b] focus:outline-none dark:border-[#3a2e25] dark:bg-[#17120e] dark:text-[#ece2d6] dark:placeholder:text-[#7a6555] dark:focus:border-[#c98a52]"
-	appUserButton = "inline-flex cursor-pointer items-center justify-center rounded-full bg-[#a35f2b] px-4 py-2 text-sm font-medium text-white hover:bg-[#8a4f22] disabled:cursor-default disabled:opacity-50 dark:bg-[#d9a066] dark:text-[#241a12] dark:hover:bg-[#e6b07a]"
-	appUserQuiet  = "inline-flex cursor-pointer items-center justify-center rounded-full border border-[#e0cdb6] px-4 py-2 text-sm text-[#7a5b45] hover:border-[#c9a683] hover:text-[#3b2a20] dark:border-[#3a2e25] dark:text-[#c4af9c] dark:hover:text-[#f0e6da]"
-	appUserWarn   = "inline-flex cursor-pointer items-center justify-center rounded-full border border-red-300 px-4 py-2 text-sm text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30"
-	appUserNav    = "rounded-full px-3 py-1.5 text-sm text-[#7a5b45] hover:bg-[#f1e3d2] hover:text-[#3b2a20] dark:text-[#bda894] dark:hover:bg-[#271f19] dark:hover:text-[#f0e6da]"
-	appUserEmpty  = "rounded-2xl border border-dashed border-[#dcc9b2] px-6 py-10 text-center dark:border-[#33281f]"
+	appUserInput  = "w-full rounded-xs border border-[#e0cdb6] bg-[#fffdf9] px-3 py-2 text-sm text-[#3b2a20] placeholder:text-[#b49a83] focus:border-[#b3703b] focus:outline-none dark:border-[#3a2e25] dark:bg-[#17120e] dark:text-[#ece2d6] dark:placeholder:text-[#7a6555] dark:focus:border-[#c98a52]"
+	appUserButton = "inline-flex cursor-pointer items-center justify-center rounded-xs border border-transparent bg-[#a35f2b] px-4 py-2 text-sm font-medium text-white hover:bg-[#8a4f22] disabled:cursor-default disabled:opacity-50 dark:bg-[#d9a066] dark:text-[#241a12] dark:hover:bg-[#e6b07a]"
+	appUserQuiet  = "inline-flex cursor-pointer items-center justify-center rounded-xs border border-[#e0cdb6] px-4 py-2 text-sm text-[#7a5b45] hover:border-[#c9a683] hover:text-[#3b2a20] dark:border-[#3a2e25] dark:text-[#c4af9c] dark:hover:text-[#f0e6da]"
+	appUserWarn   = "inline-flex cursor-pointer items-center justify-center rounded-xs border border-red-300 px-4 py-2 text-sm text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30"
+	appUserNav    = "rounded-xs px-3 py-1.5 text-sm text-[#7a5b45] hover:bg-[#f1e3d2] hover:text-[#3b2a20] dark:text-[#bda894] dark:hover:bg-[#271f19] dark:hover:text-[#f0e6da]"
+	appUserEmpty  = "rounded-sm border border-dashed border-[#dcc9b2] px-6 py-10 text-center dark:border-[#33281f]"
 )
 
 // appUserNavClass marks the one signed-in user page the visitor is on.
 func appUserNavClass(current, page string) string {
 	if current == page {
-		return "rounded-full px-3 py-1.5 text-sm font-medium text-[#3b2a20] dark:text-[#f5ece1]"
+		return "rounded-xs px-3 py-1.5 text-sm font-medium text-[#3b2a20] dark:text-[#f5ece1]"
 	}
 	return appUserNav
 }
@@ -57,9 +57,9 @@ func avatarInitial(value string) string {
 }
 
 // worldGrid is the lobby gallery: one column on a phone, two on a tablet,
-// three on a wide screen.
+// three on a laptop.
 func worldGrid() string {
-	return "mt-8 grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+	return "mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
 }
 
 // beaverLogo is the drawn mark, at the size the surface needs.
@@ -83,6 +83,7 @@ templ userShell(title string, body templ.Component) {
 			<link rel="icon" type="image/svg+xml" href={ beaverdream.StaticRootPath("static/assets/beaver.svg") }/>
 			<link rel="stylesheet" id="tailwindcss" href={ beaverdream.StaticRootPath("static/tailwind.css") }/>
 			@themeScript()
+			<script type="module" src={ beaverdream.StaticRootPath("static/datastar.js") }></script>
 		</head>
 		<body class={ "min-h-dvh antialiased " + appUserBg }>
 			@body
@@ -124,7 +125,7 @@ templ appHeader(view AppView, section string) {
 	<header class={ "sticky top-0 z-20 backdrop-blur " + appUserHeader }>
 		<div class="mx-auto flex min-h-16 w-full max-w-4xl flex-wrap items-center gap-x-4 gap-y-1 px-4 sm:px-6">
 			<a href="/" class="flex shrink-0 items-center gap-2.5">
-				<span class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#f3ddc4] dark:bg-[#33251a]">
+				<span class="flex h-9 w-9 items-center justify-center rounded-sm bg-[#f3ddc4] dark:bg-[#33251a]">
 					@beaverLogo(26)
 				</span>
 				<span class="text-[15px] font-semibold tracking-tight text-[#3b2a20] dark:text-[#f5ece1]">beaverdream</span>
@@ -147,11 +148,12 @@ templ appHeader(view AppView, section string) {
 }
 
 // userAdminLink is the one doorway from the warm user pages into the gray back
-// office. It is a pill, never a tab, so the two modes do not blur together.
+// office. It is a bordered button, never a tab, so the two modes do not blur
+// together.
 templ userAdminLink() {
 	<a
 		href="/admin"
-		class="inline-flex items-center gap-1.5 rounded-full border border-[#dcc4a8] bg-[#fff8ee] px-3 py-1.5 text-xs font-medium text-[#7a4a22] hover:border-[#c79c6b] hover:text-[#5a3415] dark:border-[#3a2e25] dark:bg-[#211a15] dark:text-[#d9b58f] dark:hover:text-[#f0d6b8]"
+		class="inline-flex items-center gap-1.5 rounded-xs border border-[#dcc4a8] bg-[#fff8ee] px-3 py-1.5 text-xs font-medium text-[#7a4a22] hover:border-[#c79c6b] hover:text-[#5a3415] dark:border-[#3a2e25] dark:bg-[#211a15] dark:text-[#d9b58f] dark:hover:text-[#f0d6b8]"
 	>
 		<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
 			<rect x="3" y="4" width="18" height="16" rx="2"></rect>
@@ -172,6 +174,7 @@ templ authShell(title string, body templ.Component) {
 			<link rel="icon" type="image/svg+xml" href={ beaverdream.StaticRootPath("static/assets/beaver.svg") }/>
 			<link rel="stylesheet" id="tailwindcss" href={ beaverdream.StaticRootPath("static/tailwind.css") }/>
 			@themeScript()
+			<script type="module" src={ beaverdream.StaticRootPath("static/datastar.js") }></script>
 		</head>
 		<body class={ "min-h-dvh antialiased " + appUserBg }>
 			<div class="relative flex min-h-dvh flex-col items-center px-4 py-10">
@@ -180,7 +183,7 @@ templ authShell(title string, body templ.Component) {
 				</div>
 				<div class="m-auto flex w-full max-w-md flex-col items-center">
 					<div class="mb-7 flex flex-col items-center gap-3">
-						<span class="flex h-20 w-20 items-center justify-center rounded-[1.6rem] bg-[#f3ddc4] shadow-[0_4px_14px_rgba(120,80,45,0.12)] dark:bg-[#33251a]">
+						<span class="flex h-20 w-20 items-center justify-center rounded-sm bg-[#f3ddc4] shadow-[0_4px_14px_rgba(120,80,45,0.12)] dark:bg-[#33251a]">
 							@beaverLogo(58)
 						</span>
 						<span class="text-lg font-semibold tracking-tight text-[#3b2a20] dark:text-[#f5ece1]">beaverdream</span>

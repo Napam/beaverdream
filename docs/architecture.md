@@ -72,6 +72,10 @@ Registry set:
 - `000005_world_health.sql`.
 - `000006_invite_codes.sql`: `invites.code`, so the admin list shows each open
   invite's link. Older invites keep an empty code and show no link.
+- `000007_world_lobby.sql`: `world_upvotes` (one vote per account per world)
+  and `world_post_stats` (the lobby's cached post count and last post time).
+  It adds no stats rows: posts live in the world files, so the app recounts
+  every ready world from its file at startup.
 
 `task db.migrate.down` rolls the registry back to the auth migration, keeping
 accounts and sessions; `task db.migrate.up` applies the data again. Rolling
@@ -132,7 +136,9 @@ wholesale: no full reset drops the auth tables.
 ## Code map
 
 - `lib/registry` owns the registry: schema, migrations, identity, login,
-  session, invite, role, usage and world-row reads and writes.
+  session, invite, role, usage and world-row reads and writes. `world.go` holds
+  the world rows and their health cache; `world_lobby.go` holds the lobby's
+  upvotes, post stats and creator names.
 - `lib/worlds` owns the world files: creation in three steps, open with
   `mode=rw`, migration on every open, lazy load and idle unload, deletion, and
   the crash cleanup for `creating` and `deleting` rows.
@@ -173,14 +179,16 @@ wholesale: no full reset drops the auth tables.
     `world_runtime.go` (world load, idle unload, drain, rename in place),
     `auth.go` (cookies, sessions, bearer tokens, CSRF, security headers,
     stream cancels), `principal.go` (the request's identity), `login.go`
-    (sign-in, sign-out, reset links, invite redemption), `lobby.go`,
+    (sign-in, sign-out, reset links, invite redemption), `lobby.go` (the
+    lobby's cards, search, sort and upvote),
     `handoff.go` (play code mint and exchange), `account.go` (name, password,
     logout everywhere, API tokens), `app_admin.go` (the back office tabs and
     their shared view), `app_admin_worlds.go` (world creation from the lobby
     and the admin, the creation policy, delete, rename),
     `app_admin_accounts.go` (invites, roles, reset links, disable),
     `app_admin_settings.go` (the settings tab's saves), `world_health.go` (the
-    health card), `urls.go`.
+    health card, the post stats recount, the health backfill and the post
+    stats recount at startup), `urls.go`.
   - `*Handlers`: `handlers.go` (the `Handlers` type, config, world wiring),
     `pages.go` (play, post, version), `live.go` (the stream and its
     projection), `hub.go` (topics and subscribers), `versions.go` (version
@@ -237,6 +245,9 @@ The stack is templ + Datastar: render on the server and send HTML or signals
 over SSE, with Datastar attributes doing the wiring. Client JavaScript is the
 exception, only where the browser has to do the work itself.
 
+Code-owned pages follow the Tao of Datastar, as listed under Design values in
+`AGENTS.md`. World pages are the model's and do things their own way.
+
 - The play page is assembled in Go (`lib/webmaster/site.go`), not templ. The
   app pages and both admins are templ with tailwind classes (the
   `web/pages` files in the code map); `web/pages/*.templ` is the place for
@@ -249,6 +260,21 @@ exception, only where the browser has to do the work itself.
 - `web/build.ts` bundles every `.ts` file in a `web/` subdirectory into
   `static/page-files/`; `web/components/formatted-integer-input.ts` is one,
   loaded by the back office shell in `web/pages/app.templ`.
+- The lobby is the reference code-owned page. Search and sort are one GET
+  form, so every result is a plain page with its own URL; a new sort applies
+  when the form is submitted. An upvote is a POST form carrying the wanted state
+  (`up=1` or `up=0`); without JavaScript it redirects back to the card, and
+  with Datastar the server answers with an SSE patch of that one card, or in
+  vote order a morph of the whole matching grid in its new order. The vote
+  form carries the lobby URL's `q`, `sort` and `created`, so a patched card
+  renders the same as a reload. The button shows a busy state until then; it
+  is never disabled, so keyboard focus stays on it. The lobby has one polite
+  status line (`#lobby-status`). The Datastar client reads only a 200 answer,
+  so a refused Datastar vote (bad token, bad form, missing world, server
+  error) answers 200 with its reason patched into that line, and a counted
+  vote clears it. A Datastar vote from an ended session gets the same, with a
+  sign-in link, from `anonymousApp` in `auth.go`; every other route and every
+  plain request keeps the 401. A plain form keeps its status pages.
 - Times render server-side in UTC inside `<time data-bd-time datetime>`, and a
   code-owned script (`lib/webmaster/localtime.go`, in every shell and in
   `SiteDoc`) rewrites the text into the visitor's zone and locale, including

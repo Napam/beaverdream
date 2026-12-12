@@ -43,6 +43,7 @@ func (a *App) AppRouter() *chi.Mux {
 		r.Post("/account/tokens/revoke", a.RevokeAPIToken)
 		r.Post("/worlds/{slug}/play", a.PlayHandoff)
 		r.Post("/worlds", a.CreateLobbyWorld)
+		r.Post("/worlds/{slug}/upvote", a.UpvoteWorld)
 
 		r.Group(func(ar chi.Router) {
 			ar.Use(a.requireAppAdmin)

@@ -53,6 +53,27 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
   with every signed-in account. Creation records the creator; the admin list
   shows their display name and username. Creators cannot rename, reset, heal,
   delete or send model instructions: those actions stay admin-only.
+- Every signed-in account can upvote a world once and take the vote back.
+  Votes go with the world and with the account.
+- The lobby card shows the world's creator, votes, post count, players on its
+  page now and when it was last active (the later of the last post and the
+  last turn). A search matches the world name and the creator's display name
+  or username, ignoring case. The sort is recently active (the default), most
+  upvoted, newest, name, most online or most posts, with the name breaking
+  ties. Any signed-in account can read
+  a world's creator name; a creator who is disabled or gone shows a fallback.
+- The registry caches each world's post count and newest post time for the
+  lobby (`world_post_stats`). Each post, including an admin instruction stored
+  as a post, recounts the world's posts in the background, after the post
+  answers. The recount has its own time limit, so a client that leaves does
+  not cancel it, and one world's recounts run in order. Replies are not
+  counted. After a reset the lobby's health is rewritten from the world file
+  (newest page, last turn, no alerts) and the counts go to zero, so the
+  reset world ranks as never played. The file is read inside the registry
+  write, so a turn that lands after the reset keeps its health however late
+  the rewrite runs. A recount lost to a crash or a failed registry write is
+  repaired on the next start, which recounts every ready world from its file
+  (about 35 ms for 50 worlds).
 - Creation starts open. An admin can close it from `/admin`; the setting
   survives a restart. Closing hides the member form and refuses their creates,
   but existing worlds stay playable and admins can always create.

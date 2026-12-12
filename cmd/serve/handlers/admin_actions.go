@@ -111,6 +111,7 @@ func (h *Handlers) SendInstruction(w http.ResponseWriter, r *http.Request) {
 			converted := createdPost(post)
 			trigger = &converted
 			h.hub.publish(topicPosts)
+			h.recordPostStatsLater()
 		}
 	}
 

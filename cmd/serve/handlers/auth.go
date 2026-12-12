@@ -263,8 +263,15 @@ func isMachinePath(path string) bool {
 	return false
 }
 
-// anonymousApp shows the login page to a browser and refuses a script.
+// anonymousApp shows the login page to a browser and refuses a script. A
+// Datastar vote reads only a 200 answer, so it gets the ended session in the
+// lobby's status line instead of a 401 it would drop.
 func (a *App) anonymousApp(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && isDatastar(r) && bearerToken(r) == "" &&
+		chi.RouteContext(r.Context()).RoutePattern() == "/worlds/{slug}/upvote" {
+		a.lobbySessionEnded(w, r)
+		return
+	}
 	if bearerToken(r) != "" || r.Method != http.MethodGet || !wantsHTML(r) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -361,10 +368,10 @@ func logRoute(r *http.Request) string {
 // A bearer request already skipped the check in requireApp. The refusal logs
 // the route and identity only: never the token, cookie or form.
 func (a *App) requireCSRF(w http.ResponseWriter, r *http.Request) bool {
-	p := principalFrom(r)
-	if p != nil && (p.API || p.CSRFOK) {
+	if csrfOK(r) {
 		return true
 	}
+	p := principalFrom(r)
 	attrs := []any{slog.String("route", logRoute(r))}
 	if p != nil {
 		attrs = append(attrs, slog.String("identity_id", p.IdentityID))
@@ -372,6 +379,13 @@ func (a *App) requireCSRF(w http.ResponseWriter, r *http.Request) bool {
 	a.logger.Warn("App write refused for a missing token", attrs...)
 	http.Error(w, "Bad token", http.StatusForbidden)
 	return false
+}
+
+// csrfOK reports whether a write carries a valid CSRF token or comes from an
+// API token, which needs none.
+func csrfOK(r *http.Request) bool {
+	p := principalFrom(r)
+	return p != nil && (p.API || p.CSRFOK)
 }
 
 // cancelIdentityStreams reaches every loaded world's hub. Disabling an identity

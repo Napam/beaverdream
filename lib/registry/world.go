@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -266,15 +265,10 @@ func (r *Registry) GetWorldHealth(
 	if len(ids) == 0 {
 		return health, nil
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT world_id, last_turn_at, last_status, page_bytes, alerts, updated_at
-		 FROM world_health WHERE world_id IN (`+placeholders+`)`,
-		args...,
+		 FROM world_health WHERE world_id IN (SELECT value FROM json_each(?))`,
+		idList(ids),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("read world health: %w", err)
@@ -314,12 +308,58 @@ func (r *Registry) SetWorldHealth(ctx context.Context, health WorldHealth) error
 	if health.WorldID == "" {
 		return fmt.Errorf("%w: world id is required", ErrInvalidInput)
 	}
+	return r.writeWorldHealth(ctx, r.db, health)
+}
+
+// RefreshWorldHealth rewrites one world's health row, creating it if needed,
+// from what read finds in the world file. read runs inside a registry write
+// transaction, so any other health write lands wholly before it or after it.
+// A turn stores itself in the world file before it writes its health, so a
+// turn that wrote first is already in what read sees, and the row always
+// matches the file. The rewrite clears the alerts.
+func (r *Registry) RefreshWorldHealth(
+	ctx context.Context,
+	worldID string,
+	read func(context.Context) (WorldHealth, error),
+) error {
+	if worldID == "" {
+		return fmt.Errorf("%w: world id is required", ErrInvalidInput)
+	}
+	// The registry opens every transaction immediate, so this waits for the
+	// write lock before read runs.
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("refresh world health: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	health, err := read(ctx)
+	if err != nil {
+		return fmt.Errorf("refresh world health: %w", err)
+	}
+	health.WorldID = worldID
+	health.Alerts = 0
+	health.KeepAlerts = false
+	if err := r.writeWorldHealth(ctx, tx, health); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("refresh world health: %w", err)
+	}
+	return nil
+}
+
+func (r *Registry) writeWorldHealth(
+	ctx context.Context,
+	db interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	},
+	health WorldHealth,
+) error {
 	lastTurn := ""
 	if !health.LastTurnAt.IsZero() {
 		lastTurn = FormatTimestamp(health.LastTurnAt)
 	}
-	now := r.timestamp()
-	_, err := r.db.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO world_health
 		   (world_id, last_turn_at, last_status, page_bytes, alerts, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
@@ -330,7 +370,7 @@ func (r *Registry) SetWorldHealth(ctx context.Context, health WorldHealth) error
 		   alerts = CASE WHEN ? THEN world_health.alerts ELSE excluded.alerts END,
 		   updated_at = excluded.updated_at`,
 		health.WorldID, lastTurn, health.LastStatus, health.PageBytes,
-		health.Alerts, now, health.KeepAlerts,
+		health.Alerts, r.timestamp(), health.KeepAlerts,
 	)
 	if err != nil {
 		return fmt.Errorf("write world health: %w", err)

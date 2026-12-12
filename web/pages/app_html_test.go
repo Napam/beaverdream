@@ -11,8 +11,11 @@ import (
 )
 
 // renderLobby returns the parsed page and every world card in document order.
+// A view with no WorldTotal counts its own worlds, as an unsearched lobby
+// does.
 func renderLobby(t *testing.T, view AppView) (*html.Node, []*html.Node) {
 	t.Helper()
+	view.WorldTotal = max(view.WorldTotal, len(view.Worlds))
 	var out bytes.Buffer
 	if err := AppLobby(view).Render(context.Background(), &out); err != nil {
 		t.Fatalf("render lobby: %v", err)
@@ -226,4 +229,101 @@ func TestLobbyGalleryRendersWithoutHealthRows(t *testing.T) {
 	if findHTML(cards[0], formTo("/worlds/fresh/play")) == nil {
 		t.Error("the world with no health row has no enter form")
 	}
+}
+
+// hiddenValue reads a hidden input of a form, or "" when it has none.
+func hiddenValue(form *html.Node, name string) string {
+	input := findHTML(form, func(n *html.Node) bool {
+		return n.Data == "input" && htmlAttr(n, "name") == name
+	})
+	if input == nil {
+		return ""
+	}
+	return htmlAttr(input, "value")
+}
+
+// Each card's vote form posts the state the reader wants next, with the
+// search and sort it returns to, and its button reports the reader's vote.
+func TestLobbyUpvoteFormPostsTheWantedState(t *testing.T) {
+	_, cards := renderLobby(t, AppView{
+		Name:  "Ada",
+		CSRF:  "csrf-1",
+		Query: "her",
+		Sort:  "votes",
+		Worlds: []AppWorld{
+			{Slug: "heroes", Upvotes: 3, Upvoted: true},
+			{Slug: "atlas"},
+		},
+	})
+	for i, tc := range []struct {
+		slug, up, pressed, count string
+	}{
+		{"heroes", "0", "true", "3"},
+		{"atlas", "1", "false", "0"},
+	} {
+		form := findHTML(cards[i], formTo("/worlds/"+tc.slug+"/upvote"))
+		if form == nil {
+			t.Fatalf("%s card has no upvote form", tc.slug)
+		}
+		if htmlAttr(form, "method") != "post" {
+			t.Errorf("%s upvote form method = %q, want post", tc.slug, htmlAttr(form, "method"))
+		}
+		for name, want := range map[string]string{
+			"csrf": "csrf-1", "up": tc.up, "q": "her", "sort": "votes",
+		} {
+			if got := hiddenValue(form, name); got != want {
+				t.Errorf("%s upvote %s = %q, want %q", tc.slug, name, got, want)
+			}
+		}
+		button := findHTML(form, byAttr("type", "submit"))
+		if button == nil {
+			t.Fatalf("%s upvote form has no button", tc.slug)
+		}
+		if got := htmlAttr(button, "aria-pressed"); got != tc.pressed {
+			t.Errorf("%s aria-pressed = %q, want %s", tc.slug, got, tc.pressed)
+		}
+		if got := htmlAttr(button, "data-upvotes"); got != tc.count {
+			t.Errorf("%s upvotes = %q, want %s", tc.slug, got, tc.count)
+		}
+	}
+}
+
+// A search with no match keeps the search form filled in, renders no card,
+// and offers a way back to every world. The sort select shows the order.
+func TestLobbySearchWithNoMatch(t *testing.T) {
+	doc, cards := renderLobby(t, AppView{
+		Name:       "Ada",
+		Query:      "zz",
+		Sort:       "posts",
+		WorldTotal: 2,
+	})
+	if len(cards) != 0 {
+		t.Fatalf("cards = %d, want none", len(cards))
+	}
+	search := findHTML(doc, byAttr("role", "search"))
+	if search == nil || htmlAttr(search, "method") != "get" || htmlAttr(search, "action") != "/" {
+		t.Fatal("the lobby has no GET search form to /")
+	}
+	if got := htmlAttr(findHTML(search, byAttr("name", "q")), "value"); got != "zz" {
+		t.Errorf("search value = %q, want zz", got)
+	}
+	selected := findHTML(search, func(n *html.Node) bool {
+		return n.Data == "option" && hasAttr(n, "selected")
+	})
+	if selected == nil || htmlAttr(selected, "value") != "posts" {
+		t.Errorf("selected sort = %v, want posts", selected)
+	}
+	main := findHTML(doc, func(n *html.Node) bool { return n.Data == "main" })
+	if findHTML(main, byAttr("href", "/")) == nil {
+		t.Error("an empty search offers no link back to every world")
+	}
+}
+
+func hasAttr(n *html.Node, key string) bool {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return true
+		}
+	}
+	return false
 }

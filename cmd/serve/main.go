@@ -152,10 +152,12 @@ func run(logger *slog.Logger) error {
 	})
 	defer app.Close()
 
-	// The lobby's health rows are a cache. Fill the missing ones once, before
-	// the listeners open, so the first page already knows which world is
-	// broken or nearly full.
+	// The lobby's health and post stats rows are caches. Before the listeners
+	// open, fill the missing health rows and recount every world's posts, so
+	// the first page already knows which world is broken, nearly full or busy
+	// and no post count stays stale across a restart.
 	app.BackfillWorldHealth(ctx)
+	app.RecountWorldPostStats(ctx)
 
 	appRouter := app.AppRouter()
 	playRouter := app.PlayRouter()

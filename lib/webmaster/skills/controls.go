@@ -40,6 +40,7 @@ const player = platformer({
 
 let last = 0
 function frame(now) {
+  keys.clearEdges()  // if you read pressed() or released(), do it just before this
   const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 0
   last = now
   for (const a of ['left', 'right', 'jump'])
@@ -47,7 +48,6 @@ function frame(now) {
     else player.release(a)
   player.update(dt)
   draw(player.me)  // the page's own canvas or DOM
-  keys.clearEdges()
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)
@@ -55,7 +55,9 @@ requestAnimationFrame(frame)
 
 - Input: a binding maps KeyboardEvent.code to an action, so two keys can share
   one action. held is read every frame; pressed and released are edges since
-  the last clearEdges, for one-shot actions like use or attack. A repeated
+  the last clearEdges, for one-shot actions like use or attack. Read all
+  pressed() and released() edges and immediately call clearEdges() at the
+  top of the frame so later input survives to the next frame. A repeated
   keydown keeps held and adds no edge, and press ignores an already held
   action, so holding jump does not bounce on landing. Touch feeds the same
   check, for example const on = a => keys.held(a) || touch[a], so a held

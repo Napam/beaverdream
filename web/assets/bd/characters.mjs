@@ -812,6 +812,9 @@ export function characterKit(THREE) {
     // turns it about its own 'x', 'y' or 'z' like a propeller: slowly at
     // rest, rate radians a second on the move or aloft.
     R.add = function (o) {
+      if (typeof o.on === 'string' && !Object.hasOwn(R.joints, o.on)) {
+        throw new Error('Unknown joint "' + o.on + '". Available joints: ' + Object.keys(R.joints).join(', '))
+      }
       var on = typeof o.on === 'string' ? R.joints[o.on] : o.on || chest, z = o.size || [H * 0.05], at = o.at || ZERO
       if (o.spin) { on = pivot(on, at[0], at[1], at[2]); at = ZERO; R.spin.push({ obj: on, axis: o.spin[0], rate: o.spin[1] }) }
       var mesh = part(o.name || 'extra', on, o.kind || 'ball', z[0], z[1] || 0, z[2] || 0, o.color || C.main, at[0], at[1], at[2])

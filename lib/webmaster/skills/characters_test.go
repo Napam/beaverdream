@@ -24,6 +24,17 @@ const THREE = await import(pathToFileURL(process.argv[3]).href)
 const kit = mod.characterKit(THREE)
 const DT = 1 / 60, v = new THREE.Vector3()
 
+{
+  const assert = (await import('node:assert/strict')).default
+  const r = kit.rig({ plan: 'quadruped' })
+  assert.throws(() => r.add({ on: 'handL' }), error => {
+    assert.equal(error.constructor, Error)
+    assert.match(error.message, /\bhandL\b/)
+    for (const joint of Object.keys(r.joints)) assert(error.message.includes(joint), error.message)
+    return true
+  })
+}
+
 function world(obj) { obj.updateWorldMatrix(true, false); return obj.getWorldPosition(new THREE.Vector3()) }
 // local turns a world point into the character's own frame: x left, z forward.
 function local(r, p) { return r.root.children[0].worldToLocal(p.clone()) }

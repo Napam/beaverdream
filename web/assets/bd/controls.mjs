@@ -6,8 +6,8 @@ const FORM = 'input, textarea, select, [contenteditable]'
 
 // bindKeys maps KeyboardEvent.code to an action name, so several keys can
 // share one action. held(action) says a bound key is down; pressed(action)
-// and released(action) are edges since the last clearEdges(), which the page
-// calls after each frame. active gates play input: a function returning false
+// and released(action) are edges since the last clearEdges(). Read and clear
+// them together at the start of the frame. active gates play input: a function returning false
 // leaves bound keys and scroll prevention to the browser and to forms.
 export function bindKeys(bindings, { active } = {}) {
   const live = typeof active === 'function' ? active : () => active === undefined || !!active

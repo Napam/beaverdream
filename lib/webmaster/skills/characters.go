@@ -88,8 +88,9 @@ kind is ball, cap, box, cone or cyl. size is [radius], [radius, length] or
 turn is [x, y, z] radians. name is its r.parts name (default extra). spin is
 [axis, rate]: the part turns about its own x, y or z like a propeller, slowly
 at rest and faster on the move. Joints: body, chest, head, armL, armR, handL,
-handR, legL, legR, wingL, wingR, tail, cape. They move with the joint.
-r.legs[i].sole is where a foot touches, r.tailTip the end of the tail and
+handR, legL, legR, wingL, wingR, tail, cape. Check r.joints for this plan:
+only biped has hand joints. Use r.legs[i].sole as a foot pivot on legged rigs.
+r.tailTip is the end of the tail and
 r.headR the head radius, for sizing what you add.
 
 Two ways to make it yours:

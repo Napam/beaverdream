@@ -156,6 +156,14 @@ An admin viewer's panel also links the world's admin page; nobody else's does.
 An admin turn shows its phase only: no names, reasoning or reason, and its row
 cannot open. A stop shows its label only.
 
+The server builds one bounded public projection per run-state change under
+`liveMu` and hands every subscriber that cached copy. Finished rounds cache
+only their public label and say/reply text; only `say` and `done` arguments
+are parsed for public speech, and the full draft stays available to the admin
+inspector. The redacted reasoning tail is computed outside `liveMu` from an
+immutable snapshot, cached until the reasoning changes, and published only if
+that snapshot is still current.
+
 ### Retry from the popup
 
 After a failed post turn the popup offers Retry. It requeues the failed turn's
@@ -170,7 +178,9 @@ stored trigger posts through the same path as the admin retry, so the worker,
   lock.
 - It refuses a failed admin instruction with 403.
 - It checks the budget of the turn's posters, who are the ones charged, and
-  never posts to the room.
+  never posts to the room. It reads the effective budget once for the batch;
+  an over-budget poster gets 429, while a budget-check error returns 500
+  `could not retry` and queues nothing.
 
 ## Shared state
 

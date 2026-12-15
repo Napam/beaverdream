@@ -1,8 +1,8 @@
 # Configuration
 
 Every setting is an environment variable. Server settings come from
-`lib/env/env.go`; `TURN_TIMEOUT` is read in `cmd/serve/handlers/handlers.go`,
-and the model limits under [Limits](#limits) by `lib/webmaster`. `.env.example`
+`lib/env/env.go`; `TURN_TIMEOUT` is read in `cmd/serve/handlers/turn.go`,
+and the model request and limit settings by `lib/webmaster`. `.env.example`
 lists these with their defaults, except the dev-only live-reload variables
 below. The Taskfile sets a few more for `task` runs.
 
@@ -118,15 +118,17 @@ files. Never copy a live `.db` file: the WAL may hold recent writes.
 - `DAILY_TOKENS_GLOBAL` (default `5000000`): tokens all identities may spend
   in a UTC day.
 
-`0` means unlimited for either. An admin can override either on the settings
-tab of the admin panel, with no restart. A stored row wins over the env value,
-including a stored `0` (unlimited) over a nonzero env value, and it persists
-across deploys: a stored override pins the value, so env changes apply only with that field's Override env toggle off (saving off clears the row). A post over budget gets `429` with reason
-`budget` and is not stored. A turn already running finishes, so the day can
-overshoot by one turn per running world. Admin turns never count and are never
-refused. A single turn can reach about 500k prompt tokens before compaction, so
-a per-identity limit below that allows about one turn a day. Tune from real
-usage.
+`0` means unlimited for either. Provider-reported usage from every round
+counts, including stalled and failed rounds. An admin can override either on
+the settings tab of the admin panel, with no restart. A stored row wins over
+the env value, including a stored `0` (unlimited) over a nonzero env value,
+and it persists across deploys: a stored override pins the value, so env
+changes apply only with that field's Override env toggle off (saving off
+clears the row). A post over budget gets `429` with reason `budget` and is not
+stored. A turn already running finishes, so the day can overshoot by one turn
+per running world. Admin turns never count and are never refused. A single
+turn can reach about 500k prompt tokens before compaction, so a per-identity
+limit below that allows about one turn a day. Tune from real usage.
 
 ## Model
 
@@ -145,6 +147,28 @@ usage.
   `medium`, `high`, `xhigh` and `max`. Leave it empty for a model that rejects
   the field. An admin can override it on the settings tab; a stored provider
   default (empty) wins over a nonempty env value until Override env is toggled off and saved.
+- `LLM_OUTPUT_TOKEN_PARAM` (default `max_tokens`): the output-limit field sent
+  on changeset and summary requests. Set `max_completion_tokens` (or
+  `max_completion`) for models that reject `max_tokens`, such as o-series. If
+  the provider rejects the configured field itself, the runner resends that
+  request with the alternate field and remembers the choice for its lifetime.
+- `LLM_TEMPERATURE` (default `0.8`): sampling temperature on changeset and
+  summary requests. Set `none` or `off` to leave the field out of the request
+  for a model that rejects sampling controls.
+- `LLM_TOP_P` (default unset): optional nucleus sampling value for changeset
+  and summary requests. Unset, `none` or `off` leaves it out of the request.
+- `LLM_SEED` (default unset): optional integer seed for changeset and summary
+  requests. Unset leaves it out of the request.
+
+Changeset requests ask for `tool_choice: required` and
+`parallel_tool_calls: true`. A provider that rejects `required` gets that
+round resent with `tool_choice: auto`, and later turns on the same runner start
+on `auto`. A provider that rejects `parallel_tool_calls` gets that round
+resent without the field and later turns omit it. These fallbacks and the
+output-field fallback are remembered for the runner's lifetime rather than
+probed on every turn. The summarizer is a separate server-owned call with no
+tools: it uses the same output-token parameter and sampling options as
+changeset requests, including the learned output-field fallback.
 
 ## Turn budget
 
@@ -165,11 +189,23 @@ deployment.
 - `LLM_MAX_OUTPUT_TOKENS` (default `250000`): one completion. It bounds a whole
   `set_site`; a larger page grows through edits. An admin can override it on
   the settings tab, from the next turn.
+- `LLM_CONTEXT_TOKENS` (default `1000000`): the model's complete context window,
+  covering the prompt, tool definitions and output cap. Before each changeset
+  request the loop reserves this turn's output cap plus 4,096 repair tokens,
+  then trims the oldest room log lines before dropping any work. When a later
+  round still does not fit, the oldest work group is evicted and the prompt is
+  rebased on the staged page and schemas with a compact record of posted
+  `say` text, rejected calls and deferred repairs; evicted skills can be loaded
+  again. If the page plus the prompt and tools still cannot fit, the turn fails
+  before sending with an actionable error naming the settings to change.
 - `COMPACT_AT_PROMPT_TOKENS` (default `500000`): the prompt budget, transcript
   plus page, in estimated tokens at four runes each. Past it the history is
   compacted. The room log backstop is four times this, in runes. This is the
   default: an admin can override it on the settings tab of the admin panel, and
-  the new value applies from the next turn.
+  the new value applies from the next turn. The compaction estimate starts from
+  the first attempted round's provider usage and complete request runes,
+  adjusts for the page-change and removed history, and falls back to the
+  system-plus-tools overhead plus history and page at four runes per token.
 - CSS and html are capped at two thirds of `COMPACT_AT_PROMPT_TOKENS`, in
   bytes (default `1333333`), so a full page still leaves room for history. The
   cap is derived, not a separate setting. The server skips compaction while the
@@ -177,11 +213,15 @@ deployment.
 - `LLM_IDLE_TIMEOUT` (default: 3m before the first event and while thinking, 2m
   once a tool call starts): how long a stream may go quiet before the round is
   retried. Setting it uses one value for every phase. Zero turns the check off.
+  A retryable midstream transport failure uses the same bounded stall retry.
 
 A full page at the default budget is about 333k tokens at the
-four-runes-per-token estimate. Check that the model's context holds
-`COMPACT_AT_PROMPT_TOKENS` plus the system and tool overhead plus
-`LLM_MAX_OUTPUT_TOKENS`.
+four-runes-per-token estimate. The in-turn context guard needs the complete
+request (system prompt, tool definitions, history and page) plus
+`LLM_MAX_OUTPUT_TOKENS` (or its admin override) and 4,096 repair tokens to fit
+`LLM_CONTEXT_TOKENS`. The defaults leave room in a 1M window; raise
+`LLM_CONTEXT_TOKENS` for a larger deployed context, or lower the output or
+compaction limits for a smaller one.
 
 ## Admin and API tokens
 

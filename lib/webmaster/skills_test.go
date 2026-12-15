@@ -104,6 +104,24 @@ func TestRunLoadsSeveralSkillsInOneRound(t *testing.T) {
 	}
 }
 
+func TestEveryRegisteredSkillLoadsWithItsBody(t *testing.T) {
+	seen := make(map[string]bool, len(skills.All))
+	for _, skill := range skills.All {
+		if seen[skill.Name] {
+			t.Errorf("skill %q is registered twice", skill.Name)
+		}
+		seen[skill.Name] = true
+		ed := newEditor(Site{})
+		got := ed.run("load_skill", `{"name":"`+skill.Name+`"}`)
+		if got != skill.Body {
+			t.Errorf("load_skill %q did not return the registered body", skill.Name)
+		}
+		if ed.dirty || ed.rejected != 0 || ed.done {
+			t.Errorf("loading %q changed the editor", skill.Name)
+		}
+	}
+}
+
 func body(t *testing.T, name string) string {
 	t.Helper()
 	b, ok := skills.Body(name)

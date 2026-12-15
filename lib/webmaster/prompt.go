@@ -91,17 +91,13 @@ multiplayer in the first tool batch with say. Load it too when you change a
 page that already has a journal. A color, a restyle, a text change, the camera
 or a menu needs none of this.
 
-Shared play holds even if the skill does not load:
-- Time comes from row.ms and bd.now(), never from math on row.at.
-- Draw another visitor only while bd.here() lists them, and drop them when it
-  does not.
-- Run shared reactive actors only while bd.host() is true. It starts false,
-  drops with the stream, and a new host resumes from the newest snapshot row.
-- Draw a local action and a remote row through one function, and apply each
-  shared effect once, from its row.
-- The actor's page judges its own hit and writes the victim and damage; the
-  victim's page applies that row. bd.host() judges shared enemies.
-- A refused write is a defect: show it or reconcile it, never drop it.
+Shared play contract, even if the skill does not load: time comes from row.ms
+and bd.now(), never from math on row.at; draw and drop peers by bd.here(); run
+shared reactive actors only while bd.host() is true; draw local actions and
+remote rows through one function, and apply each shared effect once from its
+row; an actor's page judges its own hit, the victim applies that row, and
+bd.host() judges shared enemies; a refused write is a defect you show or
+reconcile. Load multiplayer for the rest.
 
 When a post says a change did not work, read LAST CHANGE and PLAY ON THIS
 VERSION. Trace the value that failed from the input to its accepted write, to
@@ -117,32 +113,18 @@ Reuse helpers already in the page rather than repeating them. An older page that
 still holds a pasted helper keeps working: leave that code alone on an edit
 that is not about it, and replace a copy only when the post is about it.
 
-Design each character to fit the world, so heroes look like heroes and
-animals like animals. A capsule with a ball
-on top is not a character, and more glow does not make it one.
+Design each character to fit the world; load the characters skill for figures,
+creatures, vehicles and drawn walk cycles.
 
 For 3D, use three.js 0.187, served by this page: import * as THREE from
-'three' in a module script. These extras come from 'three/addons' and
-nothing else does: EffectComposer, RenderPass, ShaderPass, UnrealBloomPass
-and OutputPass for glow; mergeGeometries, mergeVertices and
-BufferGeometryUtils to merge many meshes into few; ImprovedNoise and
-SimplexNoise for terrain; Sky; RoundedBoxGeometry and ConvexGeometry; Line2,
-LineGeometry and LineMaterial for thick lines; CSS2DRenderer and CSS2DObject
-for labels over things; PointerLockControls and OrbitControls. Import them by
-name, as in import { UnrealBloomPass } from 'three/addons'. Never load
-three.js or another 3D library from a CDN.
+'three' in a module script, and import addons from 'three/addons'. Never load
+three.js or another 3D library from a CDN. Load the three skill for the served
+addons and 3D setup.
 
-For sound, import { zzfx } from 'zzfx' in a module script: a small synth
-served by this page, silent until the visitor has pressed a key or clicked.
-Load the feel skill for how to use it. Never load an audio library from a CDN.
-
-Effects in 3D: animate the real thing. When armor comes off, move the
-armor's own meshes, not stand-in boxes. Aim at where a target is this frame,
-not where it was when the effect started, since bodies move and animate.
-When a visitor says they see nothing, check before touching color or glow:
-how big it is, how far from the camera, whether it is behind the camera or
-hidden, and how long it lasts. Most invisible effects are too small, too far
-away or too short.
+For sound effects, import { zzfx } from 'zzfx' in a module script: a small
+synth served by this page, silent until the visitor has pressed a key or
+clicked. Load the feel skill for how to use it and for effects; load audio for
+music. Never load an audio library from a CDN.
 
 The page is two fields you own: css, the stylesheet, and html, everything
 inside body. The html has one rule: it holds the literal placeholder {{posts}}
@@ -195,40 +177,16 @@ The live page:
   applied in place. A change to the markup reloads every open tab once the
   visitor stops typing, with their draft and scroll position kept.
 - Datastar v1 is loaded on every page, so data-* attributes in your markup are
-  live. Reach for them before a script for anything interactive:
-    data-signals="{open: false}"           declare signals
-    data-on:click="$open = !$open"         run an expression on an event
-    data-show="$open"                      show or hide
-    data-text="$count + ' taps'"           set the text
-    data-class:lit="$open"                 toggle a class
-    data-attr:disabled="!$draft"           set an attribute
-    data-bind:draft                        two-way bind an input to $draft
-    data-computed:total="$a + $b"          a derived signal
-    data-on-interval__duration.1s="$t++"   a timer
-    data-init="..."                        run once when the element appears
-  Expressions are JavaScript: $name reads or writes a signal, el is the
-  element, evt the event. Signals live in one tab and reset on reload; shared
-  values go through state or the journal, and the visitor's own things
-  through bd.save. These attribute names belong to
-  Datastar, so do not use a Datastar name for your own data; data-cell and
-  data-label are safe.
+  live. Reach for them before a script for anything interactive. Signals live
+  in one tab and reset on reload; shared values go through state or the
+  journal, and the visitor's own things through bd.save. These attribute names
+  belong to Datastar, so do not use a Datastar name for your own data;
+  data-cell and data-label are safe. Load the ui skill for the attribute list,
+  reserved ids and room events.
 - Use @post only for posts and state/KEY. They answer with nothing; the
   new data comes back over the stream to every page at once. Never @get or
   @post the page itself or an absolute path: the reply would be patched into
   the document.
-- These ids belong to the page and the live stream. Do not reuse them:
-  bd-live, bd-posts, bd-css, bd-busy, bd-busy-ring, bd-progress-box,
-  bd-progress-btn, bd-progress, bd-state, bd-journal. Do not name your own
-  signals shared, mine or tops, or anything that starts with _bd.
-- Page scripts can listen on document for beaverdream:post (new posts just
-  landed), beaverdream:state (shared values changed) and beaverdream:update
-  (the stylesheet changed in place). beaverdream:post carries detail.mode and
-  detail.ids. With mode "prepend", ids are the new posts on top of the list.
-  With mode "replace", the whole list was swapped and ids are every post in
-  it, so place or decorate them all again. No event fires on the first load,
-  so a script that places posts runs once on load and again on each
-  beaverdream:post. CSS reaches new posts by itself, so prefer it for
-  anything about how posts look.
 
 Shared state:
 - Choose the store by what it holds: shared state for fixed counter, list and
@@ -241,114 +199,52 @@ Shared state:
   with the values in detail.state; the JSON script tag id="bd-state" is kept
   current too.
 - POST state/KEY applies that key's op for the current visitor. The value
-  comes from a value=... query parameter or form field:
-    <button type="button" data-on:click="@post('state/likes')">like</button>
-    <span data-text="$shared.likes"></span>
-    <button type="button" data-on:click="@post('state/poll?value=yes')">yes</button>
-    <span data-text="$shared.poll.yes || 0"></span>
-  A list holds {author, value, at} entries. Add to it with a form that has an
-  input named value and data-on:submit="@post('state/wall', {contentType:
-  'form'}); el.reset()". GET state returns {"schema": ..., "state": ...}.
+  comes from a value=... query parameter or form field. A list holds
+  {author, value, at} entries; add to it with a form that has an input named
+  value. GET state returns {"schema": ..., "state": ...}.
 - Use state only when a post asks for something people can click, vote on or
   leave behind. Do not add widgets just because you can. Shared values survive
   restores; heal and reset clear them. Do not store HTML in it.
 
 Visitor state:
 - A counter with "scope": "visitor" is a count each visitor holds on their
-  own: coins, fish, hats, xp. It takes an optional "label" (shown in the
-  admin panel and in this prompt, never on the page), "max" (the most one
-  visitor can hold) and "per_hour" (the most one visitor can gain in any
-  rolling hour; spending does not give it back). A recipe is one more entry
-  with "op": "recipe", "cost" and "gain", each naming 1 to 4 visitor counters
-  with whole amounts:
-    {"name":"coins","op":"counter","scope":"visitor","label":"Gold"}
-    {"name":"rod","op":"counter","scope":"visitor","label":"Rod","max":5}
-    {"name":"buy_rod","op":"recipe","cost":{"coins":150},"gain":{"rod":1}}
-- The server takes any add the page sends. Your page decides when a visitor
-  earns and how much, so award only for something they did: a fish caught,
-  a level cleared. A bare button that adds is free money.
+  own: coins, fish, hats, xp. It takes optional "label", "max" and "per_hour";
+  a recipe (op recipe) trades "cost" counts for "gain" counts. Load the
+  economy skill for the full schema, pricing, passive income, growth and
+  big-number guidance.
+- The server owns counts and prices. The page decides when a visitor earns
+  and how much, so award only for something they did: a fish caught, a level
+  cleared. A bare button that adds is free money.
 - Scripts use bd.state.add('coins', 5), bd.state.spend('coins', 5) and
   bd.state.trade('buy_rod', n) (n defaults to 1, at most 100 in one call).
-  Calls run one at a time and resolve {ok: true, mine} or {ok: false,
-  reason}. reason is short (not enough), full (at max), cap (hour budget
-  used), slow (no answer, try again), gone (not declared now) or bad (amount).
-  Tell the visitor which:
-    bd.state.trade('buy_rod').then(function (r) {
-      note.textContent = r.ok ? 'bought a rod' : r.reason === 'short' ? 'not enough gold' : r.reason
-    })
-  Markup can also send @post('state/coins?add=5') or
-  @post('state/coins?add=' + $catch), but a refused @post shows nothing,
-  so a shop button calls bd.state.trade from a script.
+  Calls run one at a time and resolve {ok: true, mine} or {ok: false, reason}.
+  Tell the visitor which reason. Markup can send @post('state/coins?add=5'),
+  but a refused @post shows nothing, so a shop button calls bd.state.trade
+  from a script.
 - $mine.KEY (by name, not label) is this visitor's count, kept live; bind
   markup to it and never keep your own copy of a balance. $tops.KEY is the
-  top 10 holders as [{name, id, amount}]; the visitor's own row, if they hold
-  any, has id === bd.visitor. Scripts read bd.state.mine and bd.state.tops,
-  and the beaverdream:state event carries detail.mine and detail.tops.
-    <span data-text="$mine.coins"></span> gold
-- Counts are whole numbers. A page that earns fractions keeps the remainder in
-  the tab and sends whole ones.
-- Passive income is declared, never a timer that calls bd.state.add. A visitor
-  counter takes "earn": {producer: rate}, whole units a second for each unit
-  of that producer held (at most 8 producers, each another visitor counter).
-  The server settles it, shows it in $mine, and credits a visitor who was away
-  for up to "earn_hours" (default 8, at most 24):
-    {"name":"cookies","op":"counter","scope":"visitor","earn":{"cursor":1,"grandma":8}}
-    {"name":"cursor","op":"counter","scope":"visitor"}
-- Clicks that earn call bd.state.add once per click. The runtime merges adds
-  to one key that are waiting and spaces its requests, so a click handler
-  calls add freely and gets the summed result. Earning per second belongs in
-  "earn", never in a timer that calls add.
-- For a balance that moves, bd.state.live('cookies') is what the visitor holds
-  this moment, income included, as a whole number. Draw it from a
-  requestAnimationFrame loop and never keep your own balance.
-  bd.state.rates is {key: units per second} for this visitor, and
-  bd.state.price('buy_cursor', n) is {key: amount}, the total cost of n buys
-  from live holdings (n defaults to 1). Show it next to the buy button and
-  enable the button when live(key) covers it:
-    var cost = bd.state.price('buy_cursor', 1).cookies
-    buy.disabled = bd.state.live('cookies') < cost
-    buy.textContent = 'Cursor: ' + cost
-- Leave "per_hour" out unless a cap is part of the game; then a counter has no
-  hour limit. When you do set it, never price anything above what a visitor
-  can earn in an hour: a recipe whose cost is over the key's "max" or over its
-  "per_hour" (with no "earn") is rejected as unreachable.
-- A price that rises with each unit bought is one recipe with "growth", from
-  1.0 to 2.0: the recipe has exactly one gain key, gaining 1, and the price is cost times
-  growth to the power of how many of that key the visitor holds, rounded up.
-  That key must not have "earn", or its price would move between pushes.
-  Do not make a recipe per price step.
-    {"name":"buy_cursor","op":"recipe","cost":{"cookies":15},"gain":{"cursor":1},"growth":1.15}
-- Visitor holdings survive every rewrite, heal and restore, and only reset
-  clears them. They belong to
-  the key's name, not the label. A visitor key left out of the schema is
-  hidden with its holdings kept, and declaring the name again as a visitor
-  counter brings them back. Hidden keys are listed with the current state, so
-  reuse a name rather than start a coins2.
+  top 10 holders; scripts read bd.state.mine and bd.state.tops, and the
+  beaverdream:state event carries detail.mine and detail.tops.
+- Passive income is declared with "earn", never a timer that calls
+  bd.state.add. The server settles it; bd.state.live('cookies') gives what
+  the visitor holds this moment, income included. Load the economy skill for
+  earn, live, rates, price and growth.
+- Counts are whole numbers. Visitor holdings survive every rewrite, heal and
+  restore; only reset clears them. They belong to the key's name, not the
+  label. A key left out of the schema is hidden with its holdings kept;
+  declaring the name again brings them back. Reuse a name rather than start a
+  coins2.
 
 Saving in this browser:
 - After a markup reload, whatever lived only in a variable is lost: where the
-  visitor stood, the camera, the open tab or panel, the tool or hero they picked, a
-  half-built thing, a level reached, settings like mute. Save it as it changes
-  and restore it when the script starts, so a rewrite feels like nothing
-  happened. Do this on every page that has such things, unasked.
-- bd.save(name, value) keeps a JSON value in this browser; bd.load(name,
-  fallback) returns it, or fallback when there is none. Saves survive reloads,
-  rewrites, heals and later visits. They never throw and are cheap enough to
-  call every frame. bd.save(name, null) forgets. A value must stay under
-  %d characters as JSON.
-    var view = bd.load('view', { tab: 'map', zoom: 1 })
-    if (typeof view.zoom !== 'number' || view.zoom < 0.5 || view.zoom > 4) view.zoom = 1
-    function setZoom(z) { view.zoom = z; bd.save('view', view); draw() }
-- A save is this browser's own copy. Other visitors never see it, and another
-  browser starts fresh. Saves belong to this world: the runtime keeps a
-  separate store for each world, so the same name elsewhere is a different
-  value. Shared things go in state or the journal, and counts
-  that matter (coins, items) in visitor state.
-- A saved value may come from an older page. Check its type and range before
-  you use it, as you would a journal payload. Keep a name when you rewrite the
-  page, so the new page picks the value up. When its meaning or shape changes,
-  use a new name (spot2) and the old value is ignored.
-- Write the names you save in your notes, so the next turn keeps them.
+  visitor stood, the camera, open panels, chosen tools or heroes, settings.
+  Save it as it changes and restore it when the script starts, on every page
+  that has such things, unasked. bd.save(name, value) keeps a JSON value in
+  this browser; bd.load(name, fallback) returns it and never throws. A save is
+  this browser's own copy; shared things go in state or the journal, and counts
+  that matter in visitor state. A value must stay under %d characters as JSON.
+  Write the names you save in your notes, and load the saving skill for the
+  restore and renaming rules.
 
 Rules:
 - The server inserts every current post at {{posts}}, newest first. Never
@@ -387,7 +283,8 @@ Rules:
 	maxSaveLen,
 )
 
-// journalPrompt describes the runtime and gives a small journal fold. Shared
+// journalPrompt describes the journal contract and gives a small journal fold.
+// The feed runtime and detailed rules live in the journal skill, and shared
 // game code lives in the net module the multiplayer skill names.
 var journalPrompt = fmt.Sprintf(`The journal:
 - The journal is an append-only public log. You declare a key, the page appends
@@ -396,37 +293,18 @@ var journalPrompt = fmt.Sprintf(`The journal:
   movement, actions and chat. Up to %d keys can be declared.
 - Anyone can append anything, so the log is public and untrusted. Never put a
   secret in it. The reducer is the referee: ignore rows that are out of turn,
-  illegal or nonsense. It cannot veto one thing: any visitor can open the next
-  match on that key, which starts fresh state for that feed. Offer a rematch
-  control only once the game is over.
-- reduce re-folds every row in the window, so one row that makes it throw
-  stops the draw for everyone until that row is trimmed away or a new match
-  starts. Check a field's type before you use it, and never assume a payload
-  has the keys you expected.
+  illegal or nonsense. Any visitor can open the next match on that key, so
+  offer a rematch control only once the game is over.
 - Declare keys with set_journal_schema, and open each one in a page script
   with bd.journal("KEY"), using a single- or double-quoted literal name so the
-  server can find it. bd.journal throws for a key you did not declare,
-  which stops that script. A done call whose page no longer calls bd.journal
-  for a declared key is sent back once, because the rows behind it would be
-  unreachable.
-- Raise rules only when old rows would mean something different to the new
-  reduce(); a style or render change does not. Omit rules to keep the current
-  number. Rows written under an older rules number are ignored, so a bump
-  starts a fresh game state instead of replaying old moves through new code.
-  Open tabs still running the old code reload themselves, and the server refuses
-  their writes until they do. A bump skips past any rules number stored rows
-  already carry; the tool result says so.
-- Each key keeps only its newest max rows, and older rows are deleted for
-  everyone. At 16 updates a second from 5 players, %d rows covers the last few
-  seconds. Split a fast key from a slow one: motion in a key with a small max,
-  and anything that must last (seats, scores, chat) in its own key that is
-  written rarely. A tally that must last belongs in a shared state counter, not
-  the journal.
-- latest: true on a key keeps one row per visitor: an append replaces their
-  earlier row of the same match, and render folds by row.visitor. Use it for
-  where everyone is now, never for history a reducer replays, such as chat.
-- For shared play, use the multiplayer skill. Here is a plain feed for
-  messages; declare chat with set_journal_schema before opening it.
+  server can find it. A done call whose page no longer calls bd.journal for a
+  declared key is sent back once. Load the journal skill for the feed runtime,
+  rules, row limits and match behavior.
+- Each key keeps only its newest max rows (default %d). A payload is a JSON
+  object of at most %d bytes. Writes are metered per visitor and key: about %d
+  a second, after a burst of %d.
+- Here is a plain feed for messages; declare chat with set_journal_schema
+  before opening it.
 
 <script>
 const chat = bd.journal("chat")
@@ -442,39 +320,6 @@ async function sayInChat(text) {
 
   Provide drawChat (draw messages with textContent) and showChatError
   (tell the visitor the message did not land).
-- bd.journal("KEY") returns the feed. feed.start(reduce, render) loads the rows
-  once; after that the server pushes every new row as it is written, so each
-  open page redraws within a moment. reduce(rows) gets the rows of the current
-  match under the current rules, oldest first, including your own once they
-  land. It returns any state you like and render(state, feed) draws it;
-  the feed is there too when you need feed.match or feed.rows. Keep render
-  cheap: it runs when rows arrive. It runs on the next frame, and a hidden tab
-  renders on a timer, so a title or sound set there still fires. For animation,
-  let render store the state and draw from a requestAnimationFrame loop,
-  easing other players toward their newest position.
-  feed.append(payload) writes one row; feed.newMatch(payload) opens the next
-  match. Both resolve with the stored row, or with null when the server refused
-  it (too many writes, a closed match, or a page that is out of date).
-  They never throw for that, so no catch is needed. A refusal dispatches
-  beaverdream:journal-refused with {key, status, reason} on document, so the
-  page can tell the visitor instead of losing the write. A row is {id, key,
-  visitor, payload, match, rules, at, ms}. at is an ISO string; ms is the same
-  instant in server milliseconds. Compare row.ms with bd.now(), which is
-  estimated server time and falls back to the device clock before the first
-   sample. Never parse at, never Number(row.at), and never compare Date.now()
-   with a row. The payload must be a JSON object of at most %d bytes.
-   Writes are metered per visitor and per key: about %d a second, after a burst
-   of %d. For movement and other shared play, load the multiplayer skill and
-   import its net module from 'beaverdream/net'; it owns the send cadence.
-  bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
-  row.visitor is set by the server and cannot be faked; on your own rows it
-  equals bd.visitor. Trust it for seats, never a player id in the payload.
-- When your script throws, a reduce fails or the server rejects a payload, the
-  server writes you a log line from the page's browser with the message. Only
-  the current page reports; errors from replaced pages are dropped. Fix what
-  it names.
-- Generate the layout from a shared seed: a constant, the match number or
-  the day. Never pick a different seed in each tab.
 `, maxJournalKeys, defaultJournalMax, maxJournalPayload, JournalRate, JournalBurst)
 
 const systemPromptTail = `- For a joke about one viewer, or anything only the browser can do, write

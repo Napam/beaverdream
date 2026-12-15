@@ -278,12 +278,18 @@ func (h *Handlers) stopTurn(turnID int64) bool {
 	h.liveMu.Lock()
 	cancel := h.cancelRun
 	match := h.running != nil && h.running.TurnID == turnID && turnID != 0 &&
-		!h.running.Finishing
+		!h.running.Finishing && cancel != nil
+	if match {
+		h.running.Stopped = true
+		h.running.Finishing = true
+		h.running.publicDirty = true
+	}
 	h.liveMu.Unlock()
-	if !match || cancel == nil {
+	if !match {
 		return false
 	}
 	cancel(errAdminStop)
+	h.hub.publish(topicBusy)
 	return true
 }
 
@@ -324,6 +330,15 @@ func (h *Handlers) queuedWork() ([]sqlc.Post, []waitingInstruction) {
 	defer h.liveMu.Unlock()
 	return append([]sqlc.Post(nil), h.pending...),
 		append([]waitingInstruction(nil), h.waiting...)
+}
+
+// interactiveWorkWaiting reports work that waits for the changeset lock: a
+// queued post, a waiting admin instruction or an alert repair. Compaction
+// yields between chunks when one arrives.
+func (h *Handlers) interactiveWorkWaiting() bool {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	return len(h.pending) > 0 || len(h.waiting) > 0 || h.pendingRepair != nil
 }
 
 // oldestPendingID is the lowest id among queued posts, or zero.

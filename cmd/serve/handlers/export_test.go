@@ -264,6 +264,20 @@ func (h *Handlers) EndRunForTest() { h.endRun(nil) }
 
 func (h *Handlers) AddRunMessageForTest(message webmaster.Message) { h.addRunMessage(message) }
 
+func (h *Handlers) SetRunningTurnForTest(id int64) { h.setRunningTurn(id) }
+
+func (h *Handlers) RunningTurnIDForTest() int64 {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	if h.running == nil {
+		return 0
+	}
+	return h.running.TurnID
+}
+
+// SetModelSemForTest replaces the model slot limiter for one test.
+func (h *Handlers) SetModelSemForTest(sem chan struct{}) { h.modelSem = sem }
+
 // SubscribersForTest counts the open streams on the world's hub.
 func (h *Handlers) SubscribersForTest() int { return h.hub.subscriberCount() }
 
@@ -325,6 +339,20 @@ func (h *Handlers) DraftSubscribersForTest() int {
 		}
 	}
 	return n
+}
+
+// SetChangesetTimeoutForTest shortens the turn timeout for one test.
+func SetChangesetTimeoutForTest(d time.Duration) func() {
+	old := changesetTimeout
+	changesetTimeout = d
+	return func() { changesetTimeout = old }
+}
+
+// SetBeforeRoomLoadForTest pauses a reserved turn before it reads the room.
+func SetBeforeRoomLoadForTest(fn func(int64)) func() {
+	old := beforeRoomLoad
+	beforeRoomLoad = fn
+	return func() { beforeRoomLoad = old }
 }
 
 // LockChangesetsForTest holds the changeset lock, as a running turn does, and

@@ -38,7 +38,9 @@ The kit has no house style. Every plan is a skeleton: the spec picks the
 colors, proportions, material and extras, and r.add adds what makes the
 character itself. A stock body is a starting point, not a finished look. Two
 worlds on the same plan should still be told apart by silhouette, palette and
-details.
+details. Design each character to fit the world, so heroes look like heroes
+and animals like animals. A capsule with a ball on top is not a character,
+and more glow does not make it one.
 
 Plans, by how they move:
 - Walkers: biped (two legs and arms), quadruped (four legs), bug (many

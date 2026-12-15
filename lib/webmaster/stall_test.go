@@ -221,6 +221,9 @@ func TestRunRetriesAStreamWithoutAFinishReason(t *testing.T) {
 	if got := res.Rounds[0]; !got.Stalled || got.FinishReason != "no finish reason" {
 		t.Errorf("first round = %+v", got)
 	}
+	if got := res.Rounds[0]; got.PromptTokens != 10 || got.CompletionTokens != 1 {
+		t.Errorf("discarded round usage = %+v, want the reported 10+1 tokens kept", got)
+	}
 	if res.Rounds[1].Trace.ReasoningTokens != 2 {
 		t.Errorf("reasoning tokens = %d, want 2", res.Rounds[1].Trace.ReasoningTokens)
 	}
@@ -522,5 +525,490 @@ func TestWatchdogZeroLimitDisarms(t *testing.T) {
 	case <-fired:
 		t.Fatal("the watchdog fired after a zero limit")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Tool calls are assembled by provider index and dispatched in ascending index
+// order, even when the stream sends them interleaved and out of order.
+func TestRunDispatchesInterleavedToolCallsByIndex(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(fields map[string]any) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{fields}},
+			}, nil)
+		}
+		call(map[string]any{
+			"index": 1, "id": "b", "type": "function",
+			"function": map[string]any{"name": "edit", "arguments": ""},
+		})
+		call(map[string]any{
+			"index": 0, "id": "a", "type": "function",
+			"function": map[string]any{"name": "edit", "arguments": ""},
+		})
+		call(map[string]any{
+			"index": 1, "function": map[string]any{
+				"arguments": `{"target":"html","old":"one",`,
+			},
+		})
+		call(map[string]any{
+			"index": 0, "function": map[string]any{
+				"arguments": `{"target":"html","old":"one",`,
+			},
+		})
+		call(map[string]any{
+			"index": 1, "function": map[string]any{"arguments": `"new":"two"}`},
+		})
+		call(map[string]any{
+			"index": 0, "function": map[string]any{"arguments": `"new":"three"}`},
+		})
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+		sseChunk(w, nil, map[string]any{
+			"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: "<h1>one</h1>" + PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v", err, res.Done)
+	}
+	want := "<h1>three</h1>" + PostsPlaceholder
+	if res.Site.HTML != want {
+		t.Errorf("html = %q, want index 0 dispatched before index 1: %q", res.Site.HTML, want)
+	}
+	calls := res.Messages[2].ToolCalls
+	if len(calls) != 2 || calls[0].ID != "a" || calls[1].ID != "b" {
+		t.Fatalf("calls = %+v, want a before b", calls)
+	}
+	if calls[0].Result != "ok" || !strings.HasPrefix(calls[1].Result, "rejected:") {
+		t.Errorf("results = %q, %q", calls[0].Result, calls[1].Result)
+	}
+}
+
+// Duplicate provider IDs are normalized to unique IDs shared by the assistant
+// call and its tool result.
+func TestRunNormalizesDuplicateToolCallIDs(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(tc map[string]any) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{tc}},
+			}, nil)
+		}
+		call(map[string]any{
+			"index": 0, "id": "dup", "type": "function",
+			"function": map[string]any{
+				"name": "edit", "arguments": `{"target":"html","old":"one","new":"two"}`,
+			},
+		})
+		call(map[string]any{
+			"index": 1, "id": "dup", "type": "function",
+			"function": map[string]any{
+				"name": "edit", "arguments": `{"target":"html","old":"two","new":"three"}`,
+			},
+		})
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: "<h1>one</h1>" + PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v", err, res.Done)
+	}
+	if res.Site.HTML != "<h1>three</h1>"+PostsPlaceholder {
+		t.Errorf("html = %q", res.Site.HTML)
+	}
+	ids := map[string]bool{}
+	for _, call := range res.Messages[2].ToolCalls {
+		if call.ID == "" || ids[call.ID] {
+			t.Errorf("tool call id %q is missing or duplicated", call.ID)
+		}
+		ids[call.ID] = true
+	}
+	var req struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(model.bodies[1], &req); err != nil {
+		t.Fatalf("decode retry request: %v", err)
+	}
+	var assistantIDs, resultIDs []string
+	for _, message := range req.Messages {
+		if message.Role == "assistant" {
+			for _, call := range message.ToolCalls {
+				assistantIDs = append(assistantIDs, call.ID)
+			}
+		}
+		if message.Role == "tool" {
+			resultIDs = append(resultIDs, message.ToolCallID)
+		}
+	}
+	if len(assistantIDs) != 2 || len(resultIDs) != 2 ||
+		assistantIDs[0] == assistantIDs[1] ||
+		assistantIDs[0] != resultIDs[0] || assistantIDs[1] != resultIDs[1] {
+		t.Errorf("assistant ids %v, result ids %v, want two matching unique ids",
+			assistantIDs, resultIDs)
+	}
+}
+
+// A provider that omits tool call indices still gets separate calls instead of
+// collapsing them into index zero.
+func TestRunKeepsCallsWhenTheProviderOmitsIndices(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(id, arguments string) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{map[string]any{
+					"id": id, "type": "function",
+					"function": map[string]any{"name": "edit", "arguments": arguments},
+				}}},
+			}, nil)
+		}
+		call("a", `{"target":"css","old":"","new":"a{}"}`)
+		call("b", `{"target":"css","old":"","new":"b{}"}`)
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v", err, res.Done)
+	}
+	if res.Site.CSS != "a{}\nb{}" {
+		t.Errorf("css = %q, want both calls applied in order", res.Site.CSS)
+	}
+}
+
+// A provider that omits tool call indices and streams the name in chunks
+// still gets one call with the assembled name.
+func TestRunAssemblesChunkedToolNameWhenTheProviderOmitsIndex(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(tc map[string]any) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{tc}},
+			}, nil)
+		}
+		call(map[string]any{
+			"id": "a", "type": "function",
+			"function": map[string]any{"name": "set_", "arguments": ""},
+		})
+		call(map[string]any{
+			"function": map[string]any{"name": "site", "arguments": ""},
+		})
+		call(map[string]any{
+			"function": map[string]any{
+				"arguments": `{"html":"<h1>hi</h1>` + PostsPlaceholder + `"}`,
+			},
+		})
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: "<h1>one</h1>" + PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v", err, res.Done)
+	}
+	calls := res.Messages[2].ToolCalls
+	if len(calls) != 1 || calls[0].Name != "set_site" || calls[0].ID != "a" ||
+		calls[0].Result != "ok" {
+		t.Fatalf("calls = %+v, want one set_site call with id a", calls)
+	}
+	if res.Site.HTML != "<h1>hi</h1>"+PostsPlaceholder {
+		t.Errorf("html = %q", res.Site.HTML)
+	}
+}
+
+// A provider that sends the call ID after the first index-less delta still
+// attaches it to the same call.
+func TestRunAttachesLateToolCallIDWhenTheProviderOmitsIndex(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(tc map[string]any) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{tc}},
+			}, nil)
+		}
+		call(map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name": "set_site", "arguments": `{"html":"<h1>hi</h1>`,
+			},
+		})
+		call(map[string]any{
+			"id": "a", "type": "function",
+			"function": map[string]any{"arguments": PostsPlaceholder + `"}`},
+		})
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: "<h1>one</h1>" + PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v", err, res.Done)
+	}
+	calls := res.Messages[2].ToolCalls
+	if len(calls) != 1 || calls[0].Name != "set_site" || calls[0].ID != "a" ||
+		calls[0].Result != "ok" {
+		t.Fatalf("calls = %+v, want one set_site call with id a", calls)
+	}
+	if res.Site.HTML != "<h1>hi</h1>"+PostsPlaceholder {
+		t.Errorf("html = %q", res.Site.HTML)
+	}
+}
+
+// Reusing one provider index for a different call is a protocol error.
+func TestRunRejectsIncompatibleToolCallIndexReuse(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		call := func(id string) {
+			sseChunk(w, map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{map[string]any{
+					"index": 0, "id": id, "type": "function",
+					"function": map[string]any{
+						"name": "edit", "arguments": `{"target":"css","old":"","new":"a{}"}`,
+					},
+				}}},
+			}, nil)
+		}
+		call("a")
+		call("b")
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{first, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 4)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err == nil || !strings.Contains(err.Error(), "reused tool call index") {
+		t.Fatalf("err = %v, want incompatible index reuse", err)
+	}
+	if model.count() != 1 || res.Changed {
+		t.Errorf("requests %d, changed %v, want one failed request", model.count(), res.Changed)
+	}
+}
+
+// Empty tool deltas are keepalive noise and must not rearm the stall watchdog.
+func TestRunEmptyToolDeltasDoNotRearmTheWatchdog(t *testing.T) {
+	emptyDeltas := func(w http.ResponseWriter, r *http.Request) {
+		sseHeaders(w)
+		sseChunk(w, map[string]any{"index": 0, "delta": map[string]any{
+			"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c1", "type": "function",
+				"function": map[string]any{"name": "edit", "arguments": ""},
+			}},
+		}}, nil)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for range 40 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				sseChunk(w, map[string]any{"index": 0, "delta": map[string]any{
+					"tool_calls": []any{map[string]any{"index": 0}},
+				}}, nil)
+			}
+		}
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+		}, nil)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{emptyDeltas, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 3)
+	m.idle = IdleLimits{
+		First: 2 * time.Second,
+		Think: 2 * time.Second,
+		Call:  200 * time.Millisecond,
+	}
+	started := time.Now()
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done || model.count() != 2 {
+		t.Fatalf("err %v, done %v, requests %d", err, res.Done, model.count())
+	}
+	if !res.Rounds[0].Stalled {
+		t.Error("the quiet round with empty tool deltas was not marked stalled")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("took %s, the empty deltas kept resetting the watchdog", elapsed)
+	}
+}
+
+// A 200 SSE response with an in-band provider error or malformed event JSON is
+// permanent: it fails on the first request instead of being retried as a
+// transport drop.
+func TestRunDoesNotRetryPermanentStreamErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "provider error event",
+			payload: `data: {"error":{"message":"provider says no","type":"invalid_request_error"}}` + "\n\n",
+			want:    "provider says no",
+		},
+		{
+			name:    "malformed event json",
+			payload: `data: {"id":"chatcmpl-test",` + "\n\n",
+			want:    "unexpected end of JSON input",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fail := func(w http.ResponseWriter, _ *http.Request) {
+				sseHeaders(w)
+				_, _ = io.WriteString(w, tc.payload)
+			}
+			model := &scriptedModel{handlers: []http.HandlerFunc{fail, realDone}}
+			srv := httptest.NewServer(model)
+			defer srv.Close()
+			m := stallChangesetRunner(srv, 3)
+
+			res, err := m.Run(
+				context.Background(),
+				Site{HTML: PostsPlaceholder},
+				Room{},
+				Post{Body: "hi"},
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if model.count() != 1 {
+				t.Errorf("requests = %d, want the permanent error surfaced at once", model.count())
+			}
+			if res.Changed {
+				t.Error("a failed permanent error changed the page")
+			}
+		})
+	}
+}
+
+// A stream cut by a transport error mid-response is retried through the bounded
+// stall path instead of failing the turn at once.
+func TestRunRetriesATransportFailureMidstream(t *testing.T) {
+	abort := func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(buf, "HTTP/1.1 200 OK\r\n"+
+			"Content-Type: text/event-stream\r\nContent-Length: 10000\r\n\r\n")
+		_, _ = fmt.Fprint(buf,
+			`data: {"id":"x","object":"chat.completion.chunk","model":"m",`+
+				`"choices":[{"index":0,"delta":{"content":"partial"}}]}`+"\n\n")
+		_ = buf.Flush()
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{abort, realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 3)
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil || !res.Done || model.count() != 2 {
+		t.Fatalf("err %v, done %v, requests %d, want a retry after the transport cut",
+			err, res.Done, model.count())
+	}
+	first := res.Rounds[0]
+	if !first.Stalled || first.Trace == nil || first.Trace.StallPhase != "transport" {
+		t.Errorf("first round = %+v, want a transport stall", first)
+	}
+	if strings.Contains(res.Messages[2].Content, "partial") &&
+		len(res.Messages[2].ToolCalls) == 0 {
+		t.Errorf("partial transport text reached the transcript: %+v", res.Messages[2])
+	}
+	if string(model.bodies[0]) != string(model.bodies[1]) {
+		t.Error("the retry is not the same request")
 	}
 }

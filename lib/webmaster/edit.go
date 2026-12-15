@@ -114,7 +114,7 @@ func editMissHint(field, old, target string) string {
 		for n := first; n <= last; n++ {
 			fmt.Fprintf(&b, "\n%d: %s", n, clip(strings.TrimSpace(lines[n-1]), 120))
 		}
-		return "\nThe %s now reads:" + clip(b.String(), 600)
+		return fmt.Sprintf("\nThe %s now reads:%s", target, clip(b.String(), 600))
 	}
 	return fmt.Sprintf(
 		"\nThe %s has %d lines; copy a shorter piece that appears once, "+

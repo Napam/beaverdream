@@ -191,9 +191,17 @@ tasks:
         -e OPENAI_MODEL \
         -e OPENAI_API_KEY \
         -e OPENAI_REASONING_EFFORT \
+        -e LLM_OUTPUT_TOKEN_PARAM \
+        -e LLM_TEMPERATURE \
+        -e LLM_TOP_P \
+        -e LLM_SEED \
         -e OPENCODE_SESSION_ID \
         -e TURN_MAX_ROUNDS \
         -e TURN_TIMEOUT \
+        -e LLM_MAX_OUTPUT_TOKENS \
+        -e LLM_CONTEXT_TOKENS \
+        -e COMPACT_AT_PROMPT_TOKENS \
+        -e LLM_IDLE_TIMEOUT \
         -e ADMIN_PASSWORD \
         -e APP_SESSION_TTL \
         -e PLAY_SESSION_TTL \

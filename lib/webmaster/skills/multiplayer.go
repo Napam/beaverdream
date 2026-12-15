@@ -33,6 +33,18 @@ attributes cannot see those names.
   net.frame(dt)
 </script>
 
+SHARED PLAY CONTRACT (holds even if this skill does not load):
+- Time comes from row.ms and bd.now(), never from math on row.at.
+- Draw another visitor only while bd.here() lists them, and drop them when it
+  does not.
+- Run shared reactive actors only while bd.host() is true. It starts false,
+  drops with the stream, and a new host resumes from the newest snapshot row.
+- Draw a local action and a remote row through one function, and apply each
+  shared effect once, from its row.
+- The actor's page judges its own hit and writes the victim and damage; the
+  victim's page applies that row. bd.host() judges shared enemies.
+- A refused write is a defect: show it or reconcile it, never drop it.
+
 Slot schemas: moves {latest:true}, board {max:1000}, acts {max:60},
 sim {max:5}; optional rounds {max:60}.
 An existing key may fill a slot when its schema, saved data and row format

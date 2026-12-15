@@ -123,9 +123,9 @@ wholesale: no full reset drops the auth tables.
   holdings, state ops and journal, and rewinds the world's id sequences. The
   registry is never reset: identities, sessions, invites, roles, usage and
   other worlds survive, so an old play session still works. It cancels that
-  world's turn in flight and drops its queue before it takes `h.mu`, so it
-  never waits on a model call and cannot race a changeset. Posts that arrive
-  during the reset stay queued and run after it.
+  world's turn in flight (including a compaction summary) and drops its queue
+  before it takes `h.mu`, so it never waits on a model call and cannot race a
+  changeset. Posts that arrive during the reset stay queued and run after it.
 - Restore copies an old version forward as a new row. History stays
   immutable.
 - Publish ships a hand-written page through the admin API as a normal
@@ -143,17 +143,19 @@ wholesale: no full reset drops the auth tables.
   `mode=rw`, migration on every open, lazy load and idle unload, deletion, and
   the crash cleanup for `creating` and `deleting` rows.
 - `lib/webmaster` owns the model contract and the play page, in one package.
-  - The model loop: `changeset.go` (the loop), `stream.go` (one streamed round
-    and its drafts), `trace.go` (`IdleLimits`, the stall watchdog, the admin
-    trace), `tools.go` (tool dispatch), `tool_schema.go` (the tool schemas and
-    the `Tools` list the admin reads), `edit.go` (the page edit engine and
-    size checks), `prompt.go` (the system prompt), `user_prompt.go` (the user
-    prompt and its sections), `last_change.go` (the last change section and
-    its window), `linediff.go` (the line diff behind it), `page_moves.go` (the
-    check behind the keys hint), `room.go` (the turn type, the room log and
-    the change summary), `summarize.go` (the compaction summary),
-    `play_report.go` (the play report lines), `constants.go` (caps, and
-    `LimitsFor`), `identity.go` (`CleanIdentity`).
+  - The model loop: `changeset.go` (the loop, context budget and provider
+    fallbacks), `stream.go` (one streamed round, tool-call ordering and its
+    drafts), `trace.go` (`IdleLimits`, the stall watchdog, the admin trace),
+    `tools.go` (tool dispatch and required-argument checks), `tool_schema.go`
+    (the tool schemas and the `Tools` list the admin reads), `edit.go` (the
+    page edit engine and size checks), `prompt.go` (the stable system prompt
+    contract), `user_prompt.go` (the user prompt and its sections),
+    `last_change.go` (the last change section and its window), `linediff.go`
+    (the line diff behind it), `page_moves.go` (the check behind the keys
+    hint), `room.go` (the turn type, the room log, oldest-prefix chunking and
+    the change summary), `summarize.go` (the compaction summary and truncation
+    handling), `play_report.go` (the play report lines), `constants.go` (caps,
+    provider request env and `LimitsFor`), `identity.go` (`CleanIdentity`).
   - Both halves read `state_schema.go` (visitor counters, recipes and their
     prices) and `journal_schema.go`.
   - The play page: `site.go` (`Site`, `Post`, base CSS, the post list, the
@@ -162,7 +164,7 @@ wholesale: no full reset drops the auth tables.
     `journal_runtime.go` (the code-owned `bd` runtime: journal, `bd.state` and
     `bd.save`), `localtime.go`, `pagecheck.go` (`CheckPage`), `scopecheck.go`
     (introduced scope findings) and `swallow.go` (`PostsSwallowedBy`).
-  - `lib/webmaster/skills` holds the skills and their registry;
+  - `lib/webmaster/skills` holds the fifteen skills and their registry;
     `lib/webmaster/internal/jsrun` runs JavaScript from tests in node or bun,
     importing a served module file with `RunModule` and extracting a script
     block from code-owned text with `Run`.
@@ -195,13 +197,14 @@ wholesale: no full reset drops the auth tables.
     writes, carry forward), `state.go` (shared state), `earn.go` and
     `holdings.go` (visitor counters and trades), `journal.go` (feeds),
     `client_errors.go` (the error beacon), `turn.go` (the changeset run path),
-    `run_state.go` (the running turn's state and its drafts), `queue.go`
-    (queued posts, the worker and stop/resume), `compact.go` (room compaction
-    and summaries), `posts.go` (author names and post rows), `budget.go` (the
-    daily budget: its limit, refusal, charge and read route), `settings.go`
-    (the compaction limits and turn model a turn runs under), `progress.go`
-    (the progress popup's data and redaction), `retry.go` (admin and player
-    retry of a failed turn), `play_economy.go` (the economy lines of the play
+    `run_state.go` (the running turn's state, bounded checkpoints and drafts),
+    `queue.go` (queued posts, the worker and stop/resume), `compact.go` (room
+    compaction, oldest-forward chunks and summaries), `posts.go` (cached author
+    names and post rows), `budget.go` (the daily budget: its limit, refusal,
+    charge, first-round prompt measurement and read route), `settings.go` (the
+    compaction limits and turn model a turn runs under), `progress.go` (the
+    cached public progress projection, data and redaction), `retry.go` (admin
+    and player retry of a failed turn), `play_economy.go` (the economy lines of the play
     report), `admin.go` (the world admin pages), `admin_actions.go`
     (instruction, stop, undo, heal, restore), `admin_publish.go` (the
     hand-written publish route), `reset.go`, `admin_live.go` (the admin

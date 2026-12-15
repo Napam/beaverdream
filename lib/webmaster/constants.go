@@ -1,6 +1,9 @@
 package webmaster
 
 import (
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Napam/beaverdream/lib/env"
@@ -20,6 +23,87 @@ var maxOutputTokens = env.GetEnvPositiveInt("LLM_MAX_OUTPUT_TOKENS", 250_000)
 // DefaultMaxOutputTokens is the env-configured output cap when no admin
 // setting overrides it for a turn.
 func DefaultMaxOutputTokens() int { return maxOutputTokens }
+
+// The provider context window is the real ceiling on one request: prompt,
+// tool definitions and the output cap together. LLM_CONTEXT_TOKENS sets it to
+// the deployed model's window.
+var contextWindowTokens = env.GetEnvPositiveInt("LLM_CONTEXT_TOKENS", 1_000_000)
+
+// contextRepairHeadroomTokens reserves room for the next round's tool result
+// and framing after one completion, so a turn can still repair its call.
+const contextRepairHeadroomTokens = 4_096
+
+// The output token parameter varies by provider. Legacy max_tokens stays the
+// default; max_completion_tokens is for models that reject it, such as
+// o-series. LLM_OUTPUT_TOKEN_PARAM picks one.
+const (
+	outputTokenParamMaxTokens           = "max_tokens"
+	outputTokenParamMaxCompletionTokens = "max_completion_tokens"
+)
+
+var configuredOutputTokenParam = outputTokenParamFromEnv()
+
+func outputTokenParamFromEnv() string {
+	value := strings.ToLower(strings.TrimSpace(
+		env.GetEnv("LLM_OUTPUT_TOKEN_PARAM", outputTokenParamMaxTokens),
+	))
+	switch value {
+	case outputTokenParamMaxCompletionTokens, "max_completion":
+		return outputTokenParamMaxCompletionTokens
+	default:
+		return outputTokenParamMaxTokens
+	}
+}
+
+// Sampling defaults. LLM_TEMPERATURE sets the temperature (none or off omits
+// it for models that reject sampling controls); LLM_TOP_P and LLM_SEED are
+// optional and left out of the request when unset.
+var (
+	configuredTemperature = temperatureFromEnv()
+	configuredTopP        = optionalFloatFromEnv("LLM_TOP_P")
+	configuredSeed        = optionalInt64FromEnv("LLM_SEED")
+)
+
+func temperatureFromEnv() *float64 {
+	fallback := 0.8
+	raw, ok := os.LookupEnv("LLM_TEMPERATURE")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return &fallback
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "off") {
+		return nil
+	}
+	value, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return &fallback
+	}
+	return &value
+}
+
+func optionalFloatFromEnv(name string) *float64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+		return nil
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil
+	}
+	return &value
+}
+
+func optionalInt64FromEnv(name string) *int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &value
+}
 
 // maxBrokenArgumentRounds stops a provider that answers round after round
 // with tool calls whose arguments are not JSON. Such a round is not a wrong

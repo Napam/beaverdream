@@ -33,14 +33,32 @@ func (h *Handlers) authorName(ctx context.Context, id string) string {
 	return identity.DisplayName
 }
 
-// turnAuthorName resolves a room-log author. A changeset already stores
-// display names; a post or reply stores the identity id.
-func (h *Handlers) turnAuthorName(ctx context.Context, kind, author string) string {
-	switch kind {
-	case webmaster.TurnPost:
-		return h.authorName(ctx, author)
-	case webmaster.TurnReply:
-		return h.replyAuthor(ctx, author)
+// authorResolver caches display-name lookups for one room build. It skips
+// replies, whose author the room renderer never reads.
+type authorResolver struct {
+	names  map[string]string
+	lookup func(context.Context, string) string
+}
+
+func (h *Handlers) newAuthorResolver() *authorResolver {
+	return &authorResolver{
+		names:  make(map[string]string),
+		lookup: h.authorName,
+	}
+}
+
+func (r *authorResolver) author(ctx context.Context, id string) string {
+	if name, ok := r.names[id]; ok {
+		return name
+	}
+	name := r.lookup(ctx, id)
+	r.names[id] = name
+	return name
+}
+
+func (r *authorResolver) turnAuthor(ctx context.Context, kind, author string) string {
+	if kind == webmaster.TurnPost {
+		return r.author(ctx, author)
 	}
 	return author
 }
@@ -48,16 +66,18 @@ func (h *Handlers) turnAuthorName(ctx context.Context, kind, author string) stri
 // replyAuthor names the webmaster on the page. A legacy reply row stores the
 // role word, so it reads as the current name.
 func (h *Handlers) replyAuthor(ctx context.Context, author string) string {
-	if author == "webmaster" {
+	if author == "webmaster" || author == personaName {
 		return personaName
 	}
 	return h.authorName(ctx, author)
 }
 
 func (h *Handlers) postFromRow(ctx context.Context, row sqlc.Post) webmaster.Post {
-	author := h.authorName(ctx, row.Author)
+	var author string
 	if row.Kind == webmaster.TurnReply {
 		author = h.replyAuthor(ctx, row.Author)
+	} else {
+		author = h.authorName(ctx, row.Author)
 	}
 	return webmaster.Post{
 		ID:       row.ID,

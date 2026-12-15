@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
 // Draft is the round the model is writing, as far as it has arrived. Calls
@@ -38,10 +42,12 @@ type reply struct {
 	Choices bool
 	// FirstToken is how long the model took to send its first words.
 	FirstToken time.Duration
-	// Stalled is true when the watchdog cut the stream. Whatever arrived is
-	// partial and must not be used.
+	// Stalled is true when the watchdog cut the stream or the transport
+	// broke it. Whatever arrived is partial and must not be used.
 	Stalled bool
-	Trace   *RoundTrace
+	// TransportErr names the transport error behind a stalled stream.
+	TransportErr string
+	Trace        *RoundTrace
 }
 
 // complete runs one round as a stream. OnDraft hears the answer as it grows,
@@ -84,10 +90,68 @@ func (m *ChangesetRunner) complete(
 
 	out := reply{Draft: Draft{Round: round}, Trace: trace}
 	var reasoning, content strings.Builder
-	// A delta names its tool call by index. at maps that index to the call's
-	// place in out.Calls, in the order the calls first appeared.
-	at := make(map[int64]int)
-	var args []*strings.Builder
+
+	type callKey struct {
+		synthetic bool
+		seq       int
+		index     int64
+	}
+	type partialCall struct {
+		key   callKey
+		order int
+		call  ToolCall
+		args  strings.Builder
+	}
+	byKey := make(map[callKey]*partialCall)
+	var partials []*partialCall
+	var openMissing *partialCall
+	syntheticSeq := 0
+	// Enter a call for a delta. An index the provider gave keeps its own key;
+	// a missing index gets a synthetic key so calls never collapse into zero.
+	enterCall := func(call openai.ChatCompletionChunkChoiceDeltaToolCall) *partialCall {
+		if call.JSON.Index.Valid() {
+			key := callKey{index: call.Index}
+			if pc := byKey[key]; pc != nil {
+				return pc
+			}
+			pc := &partialCall{key: key, order: len(partials)}
+			byKey[key] = pc
+			partials = append(partials, pc)
+			return pc
+		}
+		// Missing indices: continue by matching id, then the open synthetic
+		// call while its name or arguments can still continue, else start a
+		// new synthetic call. A late id joins the open call when it has none.
+		if call.ID != "" {
+			for _, pc := range partials {
+				if pc.key.synthetic && pc.call.ID == call.ID {
+					return pc
+				}
+			}
+		}
+		canExtendName := openMissing != nil && openMissing.args.Len() == 0 &&
+			(openMissing.call.Name == "" || !isCompleteToolName(openMissing.call.Name))
+		if call.ID != "" {
+			if openMissing != nil && openMissing.call.ID == "" &&
+				(call.Function.Name == "" || canExtendName) {
+				return openMissing
+			}
+		} else if call.Function.Name != "" {
+			if canExtendName {
+				return openMissing
+			}
+		} else if openMissing != nil {
+			return openMissing
+		}
+		key := callKey{synthetic: true, seq: syntheticSeq}
+		syntheticSeq++
+		pc := &partialCall{key: key, order: len(partials)}
+		byKey[key] = pc
+		partials = append(partials, pc)
+		openMissing = pc
+		return pc
+	}
+
 	phase := "waiting"
 	// prev is the phase the stream was in when the current gap began.
 	prev := "waiting"
@@ -100,6 +164,7 @@ func (m *ChangesetRunner) complete(
 			trace.GapPhase = during
 		}
 	}
+	var reuseErr error
 	for stream.Next() {
 		chunk := stream.Current()
 		trace.keep(chunks, chunk.RawJSON())
@@ -163,31 +228,55 @@ func (m *ChangesetRunner) complete(
 				phase = "content"
 			}
 			for _, call := range delta.ToolCalls {
-				i, seen := at[call.Index]
-				if !seen {
-					i = len(out.Calls)
-					at[call.Index] = i
-					out.Calls = append(out.Calls, ToolCall{})
-					args = append(args, &strings.Builder{})
+				if call.ID == "" && call.Function.Name == "" && call.Function.Arguments == "" {
+					// Empty tool deltas are keepalive noise, not growth.
+					continue
 				}
+				pc := enterCall(call)
 				if call.ID != "" {
-					out.Calls[i].ID = call.ID
+					if pc.call.ID != "" && pc.call.ID != call.ID {
+						reuseErr = fmt.Errorf(
+							"provider reused tool call index %d for different calls",
+							call.Index,
+						)
+						break
+					}
+					if pc.call.ID == "" {
+						pc.call.ID = call.ID
+						grew = true
+					}
 				}
 				if call.Function.Name != "" {
+					if pc.call.Name != "" &&
+						(pc.args.Len() > 0 || isCompleteToolName(pc.call.Name)) {
+						reuseErr = fmt.Errorf(
+							"provider reused tool call index %d for different calls",
+							call.Index,
+						)
+						break
+					}
 					trace.Events.ToolName++
 					if trace.Name == 0 {
 						trace.Name = time.Since(start)
 					}
+					pc.call.Name += call.Function.Name
+					grew = true
+					phase = "call"
 				}
 				if call.Function.Arguments != "" {
 					trace.Events.ToolArgs++
+					pc.args.WriteString(call.Function.Arguments)
+					pc.call.Arguments = pc.args.String()
+					grew = true
+					phase = "call"
 				}
-				out.Calls[i].Name += call.Function.Name
-				args[i].WriteString(call.Function.Arguments)
-				out.Calls[i].Arguments = args[i].String()
-				grew = true
-				phase = "call"
 			}
+			if reuseErr != nil {
+				break
+			}
+		}
+		if reuseErr != nil {
+			break
 		}
 		if !grew {
 			if !finishHere && (!hasUsage || len(chunk.Choices) > 0) {
@@ -204,7 +293,7 @@ func (m *ChangesetRunner) complete(
 		prev = phase
 		lastGrow = now
 		trace.LastEvent = now
-		if len(out.Calls) > 0 {
+		if len(partials) > 0 {
 			armed, armedPhase = limits.Call, "call"
 		} else {
 			armed, armedPhase = limits.Think, phase
@@ -214,7 +303,10 @@ func (m *ChangesetRunner) complete(
 		out.Content = content.String()
 		if m.OnDraft != nil {
 			draft := out.Draft
-			draft.Calls = append([]ToolCall(nil), out.Calls...)
+			draft.Calls = make([]ToolCall, len(partials))
+			for i, pc := range partials {
+				draft.Calls[i] = pc.call
+			}
 			draft.Updated = time.Now()
 			m.OnDraft(draft)
 		}
@@ -232,21 +324,107 @@ func (m *ChangesetRunner) complete(
 	sort.Strings(trace.UnknownFields)
 
 	err := stream.Err()
-	if err != nil && errors.Is(context.Cause(roundCtx), errStalled) && ctx.Err() == nil {
-		trace.Stalled = true
-		trace.StallPhase = armedPhase
-		trace.StallLimit = armed
-		out.Stalled = true
-		err = nil
-	}
-	// A provider that leaves out the id still needs one, because each tool
-	// result names the call it answers.
-	for i := range out.Calls {
-		if out.Calls[i].ID == "" {
-			out.Calls[i].ID = fmt.Sprintf("call_%d_%d", round, i)
+	if reuseErr != nil {
+		err = reuseErr
+	} else if err != nil && ctx.Err() == nil {
+		if errors.Is(context.Cause(roundCtx), errStalled) {
+			trace.Stalled = true
+			trace.StallPhase = armedPhase
+			trace.StallLimit = armed
+			out.Stalled = true
+			err = nil
+		} else {
+			var apiErr *openai.Error
+			if !errors.As(err, &apiErr) && (trace.Status != 0 || chunks > 0) &&
+				retryableStreamError(err) {
+				// A stream cut by the transport is retried like a clean
+				// premature close. Cancellation, provider HTTP errors,
+				// in-band provider errors and broken event JSON stay
+				// immediate.
+				trace.Stalled = true
+				trace.StallPhase = "transport"
+				out.Stalled = true
+				out.TransportErr = err.Error()
+				err = nil
+			}
 		}
 	}
+
+	// Normalize IDs in dispatch order: every call needs a unique id because
+	// each tool result names the call it answers. Providers can omit ids or
+	// repeat one across calls.
+	sort.SliceStable(partials, func(i, j int) bool {
+		a, b := partials[i], partials[j]
+		if a.key.synthetic != b.key.synthetic {
+			return !a.key.synthetic
+		}
+		if !a.key.synthetic && a.key.index != b.key.index {
+			return a.key.index < b.key.index
+		}
+		if a.key.synthetic && a.key.seq != b.key.seq {
+			return a.key.seq < b.key.seq
+		}
+		return a.order < b.order
+	})
+	used := make(map[string]bool, len(partials))
+	out.Calls = make([]ToolCall, 0, len(partials))
+	for i, pc := range partials {
+		id := pc.call.ID
+		if id == "" {
+			id = fmt.Sprintf("call_%d_%d", round, i)
+		}
+		base := id
+		for n := 1; used[id]; n++ {
+			id = fmt.Sprintf("%s_%d", base, n)
+		}
+		used[id] = true
+		out.Calls = append(out.Calls, ToolCall{
+			ID:        id,
+			Name:      pc.call.Name,
+			Arguments: pc.call.Arguments,
+		})
+	}
 	return out, err
+}
+
+// retryableStreamError reports whether a midstream error is a transport
+// interruption. Protocol errors, in-band provider errors and malformed event
+// JSON are deterministic and must surface instead of being replayed.
+func retryableStreamError(err error) bool {
+	var streamErr *ssestream.StreamError
+	if errors.As(err, &streamErr) {
+		return false
+	}
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		return false
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+// isCompleteToolName reports whether a name equals one of the advertised
+// tools, so a second name on the same provider index is index reuse rather
+// than another name chunk.
+func isCompleteToolName(name string) bool {
+	switch name {
+	case "edit", "set_site", "set_state_schema", "set_journal_schema",
+		"load_skill", "say", "done":
+		return true
+	}
+	return false
 }
 
 // reasoningDelta pulls "reasoning_content" out of one streamed delta. ok is

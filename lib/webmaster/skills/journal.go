@@ -1,0 +1,81 @@
+package skills
+
+// journalReference is the journal skill: the feed runtime, row limits, rules
+// and match behavior. The runtime lives in journal_runtime.go; journal tests
+// run it and journal_runtime_test.go checks the feed API. The small chat fold
+// stays in the system prompt so the model sees one plain feed before loading
+// this.
+const journalReference = `JOURNAL REFERENCE:
+The journal is an append-only public log. You declare a key, the page appends
+small JSON payloads, and each visitor's page reads the rows in order and folds
+them into the state it draws. Use it for custom shared events such as
+movement, actions, chat and rounds; use shared state for fixed counters, lists
+and choices, and visitor state for holdings.
+
+DECLARING AND OPENING
+- Declare keys with set_journal_schema, and open each one in a page script
+  with bd.journal("KEY") using a single- or double-quoted literal name so the
+  server can find it. A done call whose page no longer calls bd.journal for a
+  declared key is sent back once, because the rows behind it would be
+  unreachable. bd.journal throws for a key you did not declare, which stops
+  that script.
+- Send every key you keep in each schema write; omitted keys become
+  unavailable to the page while their rows remain stored.
+- Raise rules only when old rows would mean something different to the new
+  reduce(); a style or render change keeps the current number. Omit rules to
+  keep it. Rows under an older rules number are ignored, so a bump starts a
+  fresh game state. Open tabs still running the old code reload themselves,
+  and the server refuses their writes until they do. A bump skips past any
+  rules number stored rows already carry; the tool result says so.
+- Each key keeps only its newest max rows, and older rows are deleted for
+  everyone. At 16 updates a second from 5 players, a few hundred rows covers
+  the last few seconds. Split a fast key from a slow one: motion in a key with
+  a small max, and anything that must last (seats, scores, chat) in its own
+  key written rarely. A tally that must last belongs in a shared state
+  counter, not the journal.
+- latest: true keeps one row per visitor: an append replaces their earlier row
+  of the same match, and render folds by row.visitor. Use it for where
+  everyone is now, never for history a reducer replays, such as chat.
+
+FEED RUNTIME
+- feed.start(reduce, render) loads the rows once; after that the server pushes
+  every new row as it is written, so each open page redraws within a moment.
+- reduce(rows) gets the rows of the current match under the current rules,
+  oldest first, including your own once they land. It returns any state you
+  like; render(state, feed) draws it. Keep render cheap: it runs when rows
+  arrive, on the next frame, and a hidden tab renders on a timer, so a title
+  or sound set there still fires. For animation, let render store the state
+  and draw from a requestAnimationFrame loop, easing other players toward
+  their newest position.
+- feed.append(payload) writes one row; feed.newMatch(payload) opens the next
+  match. Both resolve with the stored row, or with null when the server refused
+  it (too many writes, a closed match, or a page that is out of date). They
+  never throw for that, so no catch is needed. A refusal dispatches
+  beaverdream:journal-refused with {key, status, reason} on document, so the
+  page can tell the visitor instead of losing the write.
+- A row is {id, key, visitor, payload, match, rules, at, ms}. at is an ISO
+  string; ms is the same instant in server milliseconds. Compare row.ms with
+  bd.now(), which is estimated server time and falls back to the device clock
+  before the first sample. Never parse at, never Number(row.at), and never
+  compare Date.now() with a row.
+- reduce re-folds every row in the window, so one row that makes it throw
+  stops the draw for everyone until that row is trimmed away or a new match
+  starts. Check a field's type before you use it, and never assume a payload
+  has the keys you expected.
+- bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
+  row.visitor is set by the server and cannot be faked; on your own rows it
+  equals bd.visitor. Trust it for seats, never a player id in the payload.
+- When your script throws, a reduce fails or the server rejects a payload, the
+  server writes you a log line from the page's browser with the message. Only
+  the current page reports; errors from replaced pages are dropped. Fix what
+  it names.
+- Anyone can append anything, so the log is public and untrusted. Never put a
+  secret in it. The reducer is the referee: ignore rows that are out of turn,
+  illegal or nonsense. It cannot veto one thing: any visitor can open the next
+  match on that key, which starts fresh state for that feed. Offer a rematch
+  control only once the game is over.
+- Generate the layout from a shared seed: a constant, the match number or the
+  day. Never pick a different seed in each tab.
+- For shared play, load the multiplayer skill and import its net module from
+  'beaverdream/net'; it owns the send cadence and feed slots.
+`

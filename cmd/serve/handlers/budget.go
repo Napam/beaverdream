@@ -78,48 +78,68 @@ func (h *Handlers) recordUsage(
 	}
 }
 
-// promptCharge is what the provider reported for a finished turn's first round:
-// the prompt tokens it charged and the runes that prompt held. Both are zero
-// when nothing was reported, and then the rune estimate decides.
+// promptCharge is what the provider reported for a finished turn's first
+// request: the prompt tokens it charged and the complete request runes that
+// prompt held, tools and framing included. Both are zero when nothing was
+// reported, and then the rune estimate decides.
 type promptCharge struct {
 	tokens int64
 	runes  int64
 }
 
-// promptChargeFromMessages reads the first assistant round that reported prompt
-// tokens out of a stored turn conversation. That round's prompt is the turn's
-// prompt, so it measures what the next turn sends; later rounds add their own
-// tool results and would overshoot. A turn stored as "[]", a crash, a round
-// with no stats or a mock that reports nothing leaves the charge zero, so
-// compaction falls back to the rune estimate.
-func promptChargeFromMessages(messagesJSON string) promptCharge {
-	if messagesJSON == "" {
+// promptChargeFromRounds reads the first attempted round's charge. Later
+// rounds carry tool results and reasoning and must not stand in for the
+// initial request when the first round reported no usage; a missing first
+// charge leaves the fallback estimate to decide.
+func promptChargeFromRounds(rounds []webmaster.RoundStats) promptCharge {
+	if len(rounds) == 0 {
 		return promptCharge{}
 	}
-	var messages []webmaster.Message
-	if err := json.Unmarshal([]byte(messagesJSON), &messages); err != nil {
+	first := rounds[0]
+	if first.PromptTokens <= 0 || first.Trace == nil || first.Trace.PromptRunes <= 0 {
 		return promptCharge{}
 	}
-	for _, message := range messages {
-		if message.Role != "assistant" || message.Stats == nil ||
-			message.Stats.PromptTokens <= 0 {
-			continue
-		}
-		charge := promptCharge{tokens: message.Stats.PromptTokens}
-		if message.Stats.Trace != nil {
-			charge.runes = int64(message.Stats.Trace.PromptRunes)
-		}
-		return charge
+	return promptCharge{
+		tokens: first.PromptTokens,
+		runes:  int64(first.Trace.PromptRunes),
 	}
-	return promptCharge{}
+}
+
+func (c promptCharge) measured() bool {
+	return c.tokens > 0 && c.runes > 0
 }
 
 // tokensFor turns a rune count into tokens with the charge's measured ratio
-// when the provider reported one, and the old four-runes-per-token estimate
+// when the provider reported one, and the four-runes-per-token estimate
 // otherwise. The unit it used rides along for the compaction log.
 func (c promptCharge) tokensFor(runes int64) (int64, string) {
-	if c.tokens > 0 && c.runes > 0 {
+	if runes <= 0 {
+		return 0, "rune estimate"
+	}
+	if c.measured() {
 		return (runes*c.tokens + c.runes - 1) / c.runes, "reported prompt tokens"
+	}
+	return runes / 4, "rune estimate"
+}
+
+// estimatePromptTokens predicts the complete next request from the measured
+// initial request, adjusting for the page change and for history removed by
+// compaction. Without a measurement it adds the fixed prompt overhead to the
+// history and page and divides by four runes per token.
+func estimatePromptTokens(
+	charge promptCharge,
+	overheadRunes, historyRunes, pageRunes, baseHistoryRunes, basePageRunes int64,
+) (int64, string) {
+	if charge.measured() {
+		runes := charge.runes + (pageRunes - basePageRunes) + (historyRunes - baseHistoryRunes)
+		if runes < 1 {
+			runes = 1
+		}
+		return (runes*charge.tokens + charge.runes - 1) / charge.runes, "reported prompt tokens"
+	}
+	runes := overheadRunes + historyRunes + pageRunes
+	if runes < 1 {
+		runes = 1
 	}
 	return runes / 4, "rune estimate"
 }

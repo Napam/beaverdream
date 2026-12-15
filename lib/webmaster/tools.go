@@ -26,6 +26,9 @@ type editor struct {
 	// badArguments counts calls whose arguments did not parse, so the loop
 	// can tell a round of broken tool markup from a round of wrong edits.
 	badArguments int
+	// terminal is set when a done call was accepted in this response. The
+	// loop resets it before each response.
+	terminal bool
 	// loaded names the skills this turn already returned. Their bodies stay
 	// in the conversation, so a second load only points back at them.
 	loaded map[string]bool
@@ -79,10 +82,17 @@ func (e *editor) decodeCall(tool, arguments string, into any, example string) st
 		}
 		return e.argumentsRejected(arguments, err)
 	}
+	if strings.TrimSpace(arguments) == "null" {
+		return fmt.Sprintf("rejected: %s needs a JSON object; the call takes %s", tool, example)
+	}
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return "rejected: arguments carry more than one JSON value; send one object"
 	}
 	return ""
+}
+
+func missingRequired(tool, fields, example string) string {
+	return fmt.Sprintf("rejected: %s requires %s; the call takes %s", tool, fields, example)
 }
 
 func (e *editor) apply(name, arguments string) string {
@@ -132,29 +142,35 @@ func (e *editor) apply(name, arguments string) string {
 
 	case "edit":
 		var in struct {
-			Target string `json:"target"`
-			Old    string `json:"old"`
-			New    string `json:"new"`
+			Target *string `json:"target"`
+			Old    *string `json:"old"`
+			New    *string `json:"new"`
 		}
-		if msg := e.decodeCall(
-			"edit", arguments, &in,
-			`{"target":"html","old":"<h1>","new":"<h2>"}`,
-		); msg != "" {
+		example := `{"target":"html","old":"<h1>","new":"<h2>"}`
+		if msg := e.decodeCall("edit", arguments, &in, example); msg != "" {
 			return msg
 		}
-		return e.edit(in.Target, in.Old, in.New)
+		if in.Target == nil || in.Old == nil || in.New == nil {
+			return missingRequired("edit", "target, old and new", example)
+		}
+		return e.edit(*in.Target, *in.Old, *in.New)
 
 	case "set_state_schema":
 		var in struct {
-			Keys []StateKeyInput `json:"keys"`
+			Keys *[]StateKeyInput `json:"keys"`
 		}
-		if msg := e.decodeCall(
-			"set_state_schema", arguments, &in,
-			`{"keys":[{"name":"coins","op":"counter","scope":"visitor"}]}`,
-		); msg != "" {
+		example := `{"keys":[{"name":"coins","op":"counter","scope":"visitor"}]}`
+		if msg := e.decodeCall("set_state_schema", arguments, &in, example); msg != "" {
 			return msg
 		}
-		schema, err := CleanStateSchema(in.Keys)
+		if in.Keys == nil {
+			return missingRequired(
+				"set_state_schema",
+				"keys (send an empty array to clear the schema)",
+				example,
+			)
+		}
+		schema, err := CleanStateSchema(*in.Keys)
 		if err != nil {
 			return "rejected: " + err.Error()
 		}
@@ -164,17 +180,22 @@ func (e *editor) apply(name, arguments string) string {
 
 	case "set_journal_schema":
 		var in struct {
-			Keys []JournalKeyInput `json:"keys"`
+			Keys *[]JournalKeyInput `json:"keys"`
 		}
-		if msg := e.decodeCall(
-			"set_journal_schema", arguments, &in,
-			`{"keys":[{"name":"moves","max":300,"latest":true}]}`,
-		); msg != "" {
+		example := `{"keys":[{"name":"moves","max":300,"latest":true}]}`
+		if msg := e.decodeCall("set_journal_schema", arguments, &in, example); msg != "" {
 			return msg
+		}
+		if in.Keys == nil {
+			return missingRequired(
+				"set_journal_schema",
+				"keys (send an empty array to clear the schema)",
+				example,
+			)
 		}
 		current := e.site
 		schema, notes, err := CleanJournalSchema(
-			in.Keys, ParseJournalSchema(current.JournalSchema), current.JournalRulesUsed,
+			*in.Keys, ParseJournalSchema(current.JournalSchema), current.JournalRulesUsed,
 		)
 		if err != nil {
 			return "rejected: " + err.Error()
@@ -191,41 +212,43 @@ func (e *editor) apply(name, arguments string) string {
 
 	case "load_skill":
 		var in struct {
-			Name string `json:"name"`
+			Name *string `json:"name"`
 		}
-		if msg := e.decodeCall(
-			"load_skill", arguments, &in,
-			`{"name":"controls"}`,
-		); msg != "" {
+		example := `{"name":"controls"}`
+		if msg := e.decodeCall("load_skill", arguments, &in, example); msg != "" {
 			return msg
 		}
-		body, ok := skills.Body(in.Name)
+		if in.Name == nil {
+			return missingRequired("load_skill", "name", example)
+		}
+		body, ok := skills.Body(*in.Name)
 		if !ok {
 			return fmt.Sprintf(
 				"rejected: no skill %q; the skills are %s",
-				in.Name, strings.Join(skills.Names(), ", "),
+				*in.Name, strings.Join(skills.Names(), ", "),
 			)
 		}
-		if e.loaded[in.Name] {
+		if e.loaded[*in.Name] {
 			return fmt.Sprintf(
 				"ok: %s was already loaded this turn; use the earlier result",
-				in.Name,
+				*in.Name,
 			)
 		}
-		e.loaded[in.Name] = true
+		e.loaded[*in.Name] = true
 		return body
 
 	case "say":
 		var in struct {
-			Text string `json:"text"`
+			Text *string `json:"text"`
 		}
-		if msg := e.decodeCall(
-			"say", arguments, &in,
-			`{"text":"sure, adding a sun"}`,
-		); msg != "" {
+		example := `{"text":"sure, adding a sun"}`
+		if msg := e.decodeCall("say", arguments, &in, example); msg != "" {
 			return msg
 		}
-		text := truncateRunes(strings.TrimSpace(in.Text), MaxSayLen)
+		if in.Text == nil {
+			return missingRequired("say", "text", example)
+		}
+		text := truncateRunes(strings.TrimSpace(*in.Text), MaxSayLen)
 		if text == "" {
 			return "rejected: say needs text"
 		}
@@ -238,22 +261,29 @@ func (e *editor) apply(name, arguments string) string {
 
 	case "done":
 		var in struct {
-			Reason string  `json:"reason"`
-			Reply  string  `json:"reply"`
+			Reason *string `json:"reason"`
+			Reply  *string `json:"reply"`
 			Notes  *string `json:"notes"`
 		}
-		if msg := e.decodeCall(
-			"done", arguments, &in,
-			`{"reason":"added a sun","reply":"sun is up"}`,
-		); msg != "" {
+		example := `{"reason":"added a sun","reply":"sun is up"}`
+		if msg := e.decodeCall("done", arguments, &in, example); msg != "" {
 			return msg
 		}
+		if in.Reason == nil {
+			return missingRequired("done", "reason", example)
+		}
+		if e.terminal {
+			return "rejected: done was already called in this response"
+		}
+		e.terminal = true
 		e.done = true
-		e.reason = truncateRunes(strings.TrimSpace(in.Reason), maxReasonLen)
+		e.reason = truncateRunes(strings.TrimSpace(*in.Reason), maxReasonLen)
 		// A deferred done may be called again after a fix without repeating
 		// its reply, so an empty reply keeps the one already given.
-		if reply := strings.TrimSpace(in.Reply); reply != "" {
-			e.reply = truncateRunes(reply, MaxReplyLen)
+		if in.Reply != nil {
+			if reply := strings.TrimSpace(*in.Reply); reply != "" {
+				e.reply = truncateRunes(reply, MaxReplyLen)
+			}
 		}
 		if in.Notes != nil {
 			notes := truncateRunes(strings.TrimSpace(*in.Notes), MaxNotesLen)

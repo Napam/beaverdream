@@ -68,6 +68,42 @@ func RenderLog(log []Turn, triggerIDs map[int64]bool, budget int) string {
 	return strings.Join(lines[first:], "\n")
 }
 
+// RenderLogOldest renders the longest oldest prefix of log whose rendered
+// lines fit within budget runes, and reports how many turns of log it
+// consumed. A turn with no rendered line still counts as consumed, so a
+// caller advancing a cursor never stops on it. It stops before adding a line
+// that would pass the budget; if even the oldest line is too long, it consumes
+// nothing.
+func RenderLogOldest(log []Turn, triggerIDs map[int64]bool, budget int) (string, int) {
+	var b strings.Builder
+	used := 0
+	lines := 0
+	included := 0
+	for i, turn := range log {
+		if turn.Kind == TurnPost && triggerIDs[turn.ID] {
+			included = i + 1
+			continue
+		}
+		line := renderTurn(turn)
+		if line == "" {
+			included = i + 1
+			continue
+		}
+		size := len([]rune(line)) + 1
+		if used+size > budget {
+			break
+		}
+		if lines > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+		used += size
+		lines++
+		included = i + 1
+	}
+	return b.String(), included
+}
+
 // LogRunes counts what RenderLog would emit before its budget, so the caller
 // can decide whether the uncompacted history is big enough to compact.
 func LogRunes(log []Turn, triggerIDs map[int64]bool) int {

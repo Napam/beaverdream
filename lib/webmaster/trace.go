@@ -86,8 +86,9 @@ type RoundTrace struct {
 	Stalled    bool          `json:"stalled,omitempty"`
 	StallPhase string        `json:"stall_phase,omitempty"`
 	StallLimit time.Duration `json:"stall_limit_ns,omitempty"`
-	// PromptRunes is the size of the request's messages, so prompt tokens over
-	// runes shows the real ratio.
+	// PromptRunes is the size of the complete serialized request prompt:
+	// messages including their framing plus the tool definitions, so prompt
+	// tokens over runes shows the real ratio.
 	PromptRunes int `json:"prompt_runes,omitempty"`
 	// Head and Tail are the first two and last twenty raw chunks, clipped.
 	Head []string `json:"head,omitempty"`

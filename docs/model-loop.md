@@ -14,16 +14,23 @@ budget); see [architecture.md](architecture.md) for the file map.
 - When the turn finishes, the version (if any) and the finished turn are
   written in one transaction.
 - A crash leaves a running turn; `New` marks it as an error so it is never
-  resumed as a live turn. While it runs, the prompt and each finished round are
-  saved to its `messages`, and failing a turn keeps them, so the admin sees what
-  a crashed turn read and did. A failed turn with no saved prompt shows the
-  posts it answered, read back from `turns` the way a retry reads them.
+  resumed as a live turn. While it runs, the prompt is saved at once and the
+  transcript is checkpointed every five assistant rounds, for crashes; the
+  finish transaction stores the full conversation. Failing a turn keeps its
+  saved messages, so the admin sees what a crashed turn read and did. A failed
+  turn with no saved prompt shows the posts it answered, read back from
+  `turns` the way a retry reads them.
 - Keeping the page is a real turn. `done` with no edits writes no version and
   records `status = 'kept'`; no `done` at all records `silent`. Do not reject
   a no-op: the plain-world rule lives in the prompt, not in code.
 - A model error leaves the current version alone. `Changed` is forced false
   and no version row is written, but the turn is still recorded with its
-  error.
+  error. Five broken-argument rounds in a turn, a stall streak of three, a
+  prose-only reply cut off by the output cap, a cut-off tool call with no
+  repair round left, and a stream with no choice at all are failed turns:
+  staged edits and any deferred reply are discarded while the transcript stays
+  in the record. Intentional no-ops and ordinary round-budget endings stay
+  separate.
 - Heal, undo, restore and publish record an event turn in the same transaction
   as their version. The webmaster's notes survive heal and failed turns.
   Publish can replace the notes; the next turn inherits them as it would
@@ -41,7 +48,11 @@ budget); see [architecture.md](architecture.md) for the file map.
   but skips automatic repairs; the e2e runner sets it for its local server.
 - Stop turn cancels the running turn with the cause `errAdminStop`. It names
   the turn id, so a late click cannot stop the next turn, and it never takes
-  `h.mu`. The turn is stored as an error labeled "stopped by admin".
+  `h.mu`. Accepting a stop and moving the turn to finishing are one decision
+  under `liveMu`: a stop that wins prevents the page from committing, and a
+  stop after finishing is refused. An accepted stop fails the turn
+  uncommitted, including while it loads the room or waits for a model slot,
+  and the turn is stored as an error labeled "stopped by admin".
 
 ## Talking in the room
 
@@ -80,16 +91,30 @@ posts are skipped in the log because NEW POST shows them whole.
 A finished failed turn keeps its line too, ending in
 `[failed before writing the page]`, so a `say` that acknowledged the work is
 not left looking like a shipped change. A running turn is not read back.
+Post authors resolve once per room build, and reply rows render as Naps
+without a registry lookup.
 
 ## Compaction
 
 - Compaction is one-way. When the whole prompt reaches the configured budget,
   or a 10k-turn backstop, the server replaces the uncompacted history with one
   summary message and starts a fresh log after that point.
-- The budget is 500k tokens by default. The first decision takes the prompt
-  tokens the provider reported for the finished turn's first round, and later
-  chunks are measured with the ratio that count implies; four runes per token
-  when no usage came back.
+- The budget is 500k tokens by default. The first decision uses the first
+  attempted round of the finished turn: the provider's prompt tokens and the
+  complete serialized request runes (`PromptRunes`, including tool definitions
+  and message framing). It predicts the next request by scaling that ratio
+  across the page size change and the history removed by compaction; with no
+  first-round usage it adds the fixed system and tool overhead to the history
+  and page at four runes per token.
+- Summarizer input moves oldest-first: each query takes up to 1,000 rows and
+  includes the longest rendered prefix that fits the room-log rune budget and
+  the summarizer's own context window after the previous summary, instructions
+  and output cap. The summary cursor advances only through rows included (a row
+  with no rendered line is consumed without taking space), and the oldest row
+  alone exceeding the budget fails compaction. A summary cut off by the output
+  cap (`finish_reason: length`) or refused for context length is rejected and
+  retried with half the chunk, down to one turn; truncated text is never
+  stored. Retries count against the eight-call budget per changeset.
 - The thresholds are `Config.CompactAfterTokens` and
   `Config.CompactAfterTurns`; tests set them low. The token budget is also an
   admin setting (`compact_after_tokens`, settings tab) that overrides the
@@ -103,7 +128,12 @@ not left looking like a shipped change. A running turn is not read back.
 - Compaction runs after the finish transaction, still under `h.mu`, on turns
   before the finished one and before any queued post; the finished turn stays
   in the next log. The log query reads at least `CompactAfterTurns` turns, so
-  its start never slides before compaction.
+  its start never slides before compaction. Compaction has its own five-minute
+  total deadline per turn, still follows reset and world shutdown
+  cancellation (including a summary already in flight and after the turn's own
+  deadline fired), and stops before a retry or between chunks when a queued
+  post, waiting admin instruction or alert repair needs the lock. Up to eight
+  summary calls, retries included, run per turn.
 
 ## Turn settings
 
@@ -156,7 +186,9 @@ only the env value applies while it is off. See
   lines and the economy lines are the last the cap drops.
 - The system prompt is one string, stable until an admin changes the budget
   (it states the page cap), and includes `BaseCSS` and a sample post rendered
-  by `RenderPosts`.
+  by `RenderPosts`. It keeps the runtime contract, tool-selection rules and
+  short module/CDN rules; detailed how-tos for UI, journal runtime, saves,
+  economy, three.js and characters live in skills.
 
 ## Page edits
 
@@ -168,9 +200,13 @@ only the env value applies while it is off. See
   the stylesheet or the html, or append when `old` is empty) and `set_site`
   (whole fields, for a restyle or a different kind of page). Output tokens are
   the latency, so the prompt steers small changes to `edit`.
-- A call that carries a field its tool schema does not define is rejected with
-  the field name and the corrected call shape, so the model can fix it in one
-  round. Broken JSON keeps the resample path.
+- A call that carries a field its tool schema does not define, misses a
+  required field (or sends it as `null`), or sends `null` instead of an object
+  is rejected with the field name and the corrected call shape, so the model
+  can fix it in one round. Deliberate empty values stay valid (an empty
+  `new` deletes, an empty `reason` stays quiet), and `keys: []` clears a
+  schema. Broken JSON keeps the resample path. Only the first `done` in a
+  response is accepted; a second `done` is rejected.
 - An edit result goes through the same `cleanCSS` / `CleanHTML` as a whole
   write, and a rejected edit leaves the field alone. `set_site` cleans every
   field before it assigns any, and a write that changes nothing is "ok (no
@@ -188,8 +224,16 @@ only the env value applies while it is off. See
 ### Deferred done
 
 - When a response calls `done` next to a rejected call and rounds remain, the
-  loop defers that `done` so the model can fix the call; its reason and notes
-  stay as the fallback.
+  loop defers the accepted `done` so the model can fix the call; its reason
+  and notes stay as the fallback. Only the accepted `done`'s result is
+  replaced; a rejected `done` keeps its own argument error, and a second valid
+  `done` is rejected.
+- All newly actionable shipping problems (hidden posts, script errors,
+  unopened or undeclared keys and introduced scope findings) are returned
+  together in one deferred `done` result, clipped to 2,000 runes with a bounded
+  share for each category and room for the repair sentence. A category marked
+  warned is one shown in full; a clipped category stays eligible next `done`,
+  and checks are reused while the page and schemas are unchanged.
 - `PostsSwallowedBy` reads the html before `{{posts}}` as the browser would and
   names an unclosed comment, raw-text element or tag that hides `{{posts}}`.
   When this turn's edits caused it and rounds remain, `done` is deferred once
@@ -218,9 +262,10 @@ only the env value applies while it is off. See
   wall-clock time), and startup member reads of a `var` before it is assigned.
   The startup TDZ rule skips conditional operands of `||`, `&&`, `??` and
   ternaries.
-  It compares the page the turn ships with the page it started from. The
-  findings this turn introduced go to the slog log, a capped number per turn,
-  whether or not they also deferred `done`.
+  It compares the page the turn ships with the page it started from; the
+  shipping gate reuses its findings when the page and schemas are unchanged.
+  The findings this turn introduced go to the slog log, a capped number per
+  turn, whether or not they also deferred `done`.
 - Every declared journal key must be opened by a `bd.journal("key")` call in
   the page, and a `done` that leaves a key newly unopened is deferred (see
   [play-page.md](play-page.md#journal)).
@@ -230,35 +275,73 @@ only the env value applies while it is off. See
 
 ## Requests and streaming
 
-- Every completion sends `tool_choice: required`; `done` is the only way to
-  end a turn with words. A provider that rejects `required` over `tool_choice`
-  itself (some accept only `auto`, muse-ember included) gets that round resent
-  once with `auto`, and the rest of the turn stays on `auto`.
+- Every changeset completion sends `tool_choice: required` and
+  `parallel_tool_calls: true`; `done` is the only way to end a turn with words.
+  A provider that rejects `required` over `tool_choice` itself (some accept
+  only `auto`, muse-ember included) gets that round resent with `auto`, and
+  later turns on the runner start on `auto`. A provider that rejects
+  `parallel_tool_calls` gets the round resent without that field and the
+  runner remembers it. The output cap uses `max_tokens` by default or
+  `max_completion_tokens` from `LLM_OUTPUT_TOKEN_PARAM`; a provider rejecting
+  the field itself gets one resent with the alternate, remembered for the
+  runner's lifetime. Temperature, `top_p` and `seed` come from env as
+  described in [configuration.md](configuration.md).
 - Every round streams, with `include_usage`, or the stream reports no tokens.
   The loop still acts only on the whole reply; the chunks exist so the admin
   can watch. The summarizer does not stream.
 - A round whose tool arguments are not JSON, or carry the provider's own tool
   markup, is a broken sample, not an edit to fix. It is resampled without
   being appended to the conversation, because replaying the markup puts it
-  back in the prompt and the model copies it; five such rounds end the turn.
-  Valid JSON of the wrong shape is an ordinary rejection.
+  back in the prompt and the model copies it; five broken rounds in a turn end
+  it as a failed turn. Valid JSON of the wrong shape is an ordinary
+  rejection.
 - A provider that returns `reasoning_content` gets it back with every
   assistant tool call, since its thinking mode requires it; without it the
   model loses the tool format.
+- Tool calls are assembled by provider index and dispatched in ascending index
+  order even when deltas interleave; calls without an index stay separate
+  calls. Missing or duplicate IDs are normalized to unique IDs shared by the
+  assistant call and its tool result, and a provider reusing an index for a
+  different call fails the turn as a protocol error. Empty tool deltas are
+  ignored.
+- The context window bounds the complete request: messages with framing plus
+  tool definitions. Before sending, the loop estimates it from four runes per
+  token until a round reports prompt tokens, then from that measured ratio.
+  The fixed prompt is built once, the rendered room log is sized on its own,
+  and each history group keeps its serialized size as it joins or leaves the
+  request. When a request is too large, the room log is trimmed oldest-first
+  before any work is dropped; if the page plus system prompt and tools still
+  cannot fit with no log, the turn fails before any request with an error
+  naming the prompt tokens, page bytes, context window, output and repair
+  reserves and the env settings to change. In later rounds, if trimming the log
+  is not enough, the oldest work group is evicted: the prompt is rebased on the
+  staged page and schemas, a compact record keeps posted `say` text, rejected
+  calls and deferred repairs, and evicted skills may be loaded again. If the
+  request still does not fit after all work is evicted, the turn fails with the
+  same context error. The page itself is never trimmed. The prompt budget
+  reserves the output cap plus 4,096 tokens for the next round's repair.
 
 ### Stalls
 
 - A round whose stream goes quiet is dropped and sent again, never acted on.
   `IdleLimits` (3 min before the first event and while thinking, 2 min once a
   tool call's name has arrived) reset on every chunk that adds text, reasoning
-  or call bytes, so a slow stream that keeps moving is never cut. A stream that
-  closes with no finish reason and no usable call is treated the same way.
+  or call bytes, so a slow stream that keeps moving is never cut; empty tool
+  deltas do not reset it. A stream that closes with no finish reason and no
+  usable call, returns no choice at all (including usage only), or that fails
+  with a transport error after the response started, is treated the same way
+  (the transport case records the `transport` stall phase). Provider HTTP
+  errors, in-band provider error events, malformed event JSON and cancellation
+  stay immediate.
 - A retry sends the identical request after a short pause, keeps nothing of
   the dropped round (its reasoning must not go back to the provider), and
   counts toward a streak of three, which ends the turn as an error with the
-  page untouched.
+  page untouched. Provider-reported usage from stalled and failed rounds is
+  recorded before classification and still counts against the daily budget.
 - Stalled and resampled rounds do not use up `maxRounds`. A call cut off by
-  `finish_reason: length` is rejected with a message, not resampled.
+  `finish_reason: length` is rejected with a message, not resampled, while a
+  repair round remains; if the cut-off call lands on the last working round it
+  fails the turn. A prose-only reply cut off the same way fails the turn.
 - Never put raw stream text in `Message.Content` or `Message.Reasoning`: the
   first goes back to the provider and the second can become the turn's reason.
   It lives in `RoundStats.Trace`, which only the admin reads.
@@ -268,18 +351,25 @@ only the env value applies while it is off. See
 Skills are how-tos the model reads with `load_skill(name)`, registered in
 `skills/skills.go`. A body is only ever a tool result: never in the room log,
 the page or the system prompt. A turn loads each skill once; a second load
-points back at the first result. A skill load is not an edit and does not end
+points back at the first result unless context eviction dropped that group,
+which allows loading it again. A skill load is not an edit and does not end
 the turn, so the system prompt has the model send its loads in one response of
 their own, then edit. Each summary says when to load the skill, in the words
 a post would use, because the model picks before it has planned anything.
 
 The skills are `controls`, `multiplayer`, `feel`, `audio`, `space`,
-`entities`, `paths`, `random`, `canvas`, `characters` and `economy` (eleven in
-all); each teaches general technique, never one world's game. A body names the
-built-in module it uses, as `beaverdream/<name>`, and one short module example;
-the implementation is the served module, so there is no code to paste.
-`economy` is the exception: `bd.state` already does its work, so its body shows
-the calls and it has no module.
+`entities`, `paths`, `random`, `canvas`, `characters`, `three`, `ui`,
+`economy`, `journal` and `saving` (fifteen in all); each teaches general
+technique, never one world's game. The ten module skills (`controls` through
+`characters`) name the built-in module they use, as `beaverdream/<name>`, and
+one short module example; the implementation is the served module, so there
+is no code to paste. The other five teach the calls and libraries the page
+already serves: `three` the served three.js 0.187 build and addons, `ui` the
+Datastar attributes, reserved ids and room events, `economy` the `bd.state`
+schema and pricing, `journal` the `bd.journal` feed runtime and rules, and
+`saving` the `bd.save`/`bd.load` restore and renaming rules. Detailed guidance
+for these areas lives in the skill bodies, keeping the stable system prompt
+small.
 
 The modules are tested where they live: `skills/<name>_test.go` imports
 `web/assets/bd/<name>.mjs` with `jsrun.RunModule` in an ES module harness, and
@@ -315,14 +405,19 @@ Economy keeps `bd.state.price` parity with Go's `RecipeTotal` in
   same trigger ids, so a retry of a retry reads them directly. A crash can
   leave no stored prompt, so the posts are read back from the table rather
   than parsed out of the messages.
+- Player retry reads the effective budget once for the batch and refuses a
+  budget-check database error with 500 `could not retry` without queueing
+  anything; an over-budget refusal answers 429 like a normal post.
 - The player Retry button in the progress popup is described in
   [play-page.md](play-page.md#retry-from-the-popup).
 
 ## Daily budget
 
-- The daily token budget is charged in model tokens per UTC day. `usage` lives
-  in the registry and is written after the world commit, not in the world
-  finish transaction, because one transaction cannot span two SQLite files.
+- The daily token budget is charged in model tokens per UTC day. Every round
+  the provider reported usage for counts, including stalled and failed rounds.
+  `usage` lives in the registry and is written after the world commit, not in
+  the world finish transaction, because one transaction cannot span two SQLite
+  files.
 - The post check refuses over-budget posts with 429 reason `budget` and stores
   nothing. A budget refusal never goes to the error beacon.
 - A batch splits its tokens evenly across its distinct identities; the global
@@ -339,8 +434,9 @@ Economy keeps `bd.state.price` parity with Go's `RecipeTotal` in
   (a plain request renders the whole page), so no redirect needs a secret.
   Each page opens its own stream for its own panels.
 - A turn's conversation is stored whole when it finishes (a running turn saves
-  only the prompt and its rounds, for crashes), so the changesets page shows
-  the running turn from memory: the prompt and every finished round in full as
+  its prompt at once and checkpoints the transcript every five assistant
+  rounds, for crashes), so the changesets page shows the running turn from
+  memory: the prompt and every finished round in full as
   `ChangesetRunner.OnMessage` hears them, and the round being written as
   `#admin-draft`, which `OnDraft` fills chunk by chunk.
 - A draft publishes `topicDraft` at most every 100 ms and patches only

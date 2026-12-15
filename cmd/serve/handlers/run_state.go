@@ -17,6 +17,10 @@ const (
 	// draftEvery bounds how often a streaming round repaints the admin panel.
 	// A fast model sends dozens of chunks a second; the panel needs a few.
 	draftEvery = 100 * time.Millisecond
+	// runningCheckpointEvery bounds how often a running turn rewrites its
+	// whole conversation for crash recovery. The prompt is saved at once and
+	// the finish transaction stores the full transcript.
+	runningCheckpointEvery = 5
 )
 
 // runState is what the live endpoint and the admin panel show while a
@@ -34,9 +38,18 @@ type runState struct {
 	Messages   []webmaster.Message `json:"-"`
 	Draft      *webmaster.Draft    `json:"-"`
 	RoundDone  bool                `json:"-"`
-	// Finishing is true once the model is done and the turn is being stored.
-	// A stop after that point would change nothing but the label.
+	// Finishing is true once the model is done and the turn is being stored,
+	// or once an admin stop was accepted. A stop after that point is refused.
 	Finishing bool `json:"-"`
+	// Stopped marks an admin stop accepted while the model phase was open.
+	Stopped bool `json:"-"`
+	// finished caches each finished round's public label and speech, and
+	// public is the bounded public projection built once per state update.
+	finished    []cachedFinished
+	unchecked   int
+	public      publicProgress
+	publicSet   bool
+	publicDirty bool
 }
 
 // beginRun, endRun and the snapshot helpers keep the live state in one place.
@@ -44,7 +57,14 @@ func (h *Handlers) beginRun(origin string, authors []string) {
 	h.liveMu.Lock()
 	now := time.Now()
 	h.draining = 0
-	h.running = &runState{Origin: origin, Authors: authors, Round: 1, Since: now, RoundSince: now}
+	h.running = &runState{
+		Origin:      origin,
+		Authors:     authors,
+		Round:       1,
+		Since:       now,
+		RoundSince:  now,
+		publicDirty: true,
+	}
 	h.lastError = ""
 	h.liveMu.Unlock()
 	h.hub.publish(topicBusy)
@@ -91,21 +111,28 @@ func (h *Handlers) setRunningRound(round int) {
 		h.running.RoundSince = time.Now()
 		h.running.Draft = nil
 		h.running.RoundDone = false
+		h.running.publicDirty = true
 	}
 	h.liveMu.Unlock()
 	h.logger.Info("Changeset round started", slog.Int("round", round))
 	h.hub.publish(topicBusy)
 }
 
-// setFinishing marks the run as past its model calls, so a stop that arrives
-// now is refused instead of mislabeling a turn that is already complete.
-func (h *Handlers) setFinishing() {
+// setFinishing moves the run past its model calls, atomically with stopTurn's
+// acceptance under liveMu. It reports whether an accepted stop won instead, in
+// which case the turn must fail uncommitted.
+func (h *Handlers) setFinishing(turnID int64) (stopped bool) {
 	h.liveMu.Lock()
 	if h.running != nil {
-		h.running.Finishing = true
+		stopped = h.running.Stopped
+		if !stopped && h.running.TurnID == turnID {
+			h.running.Finishing = true
+			h.running.publicDirty = true
+		}
 	}
 	h.liveMu.Unlock()
 	h.hub.publish(topicBusy)
+	return stopped
 }
 
 // setRunningTurn names the stored turn this run is writing, and tells the
@@ -130,6 +157,9 @@ func (h *Handlers) finishRunningTurn() {
 		h.running.Messages = nil
 		h.running.Draft = nil
 		h.running.RoundDone = false
+		h.running.finished = nil
+		h.running.unchecked = 0
+		h.running.publicDirty = true
 	}
 	h.liveMu.Unlock()
 	h.hub.publish(topicTurns)
@@ -141,21 +171,38 @@ func (h *Handlers) finishRunningTurn() {
 func (h *Handlers) addRunMessage(message webmaster.Message) {
 	var turnID int64
 	var messages []webmaster.Message
+	save := false
 	h.liveMu.Lock()
 	if h.running != nil {
 		h.running.Messages = append(h.running.Messages, message)
 		if message.Role == "assistant" {
 			h.running.Draft = nil
 			h.running.RoundDone = true
+			h.running.finished = append(
+				h.running.finished,
+				cacheFinishedRound(message),
+			)
+			h.running.unchecked++
 		}
-		turnID, messages = h.running.TurnID, h.running.Messages
+		if message.Role == "user" {
+			save = true
+		} else if message.Role == "assistant" &&
+			h.running.unchecked >= runningCheckpointEvery {
+			save = true
+			h.running.unchecked = 0
+		}
+		h.running.publicDirty = true
+		turnID = h.running.TurnID
+		if save {
+			messages = append([]webmaster.Message(nil), h.running.Messages...)
+		}
 	}
 	h.liveMu.Unlock()
 	h.hub.publish(topicBusy)
-	// The prompt and each finished round go to the row too, so a turn cut
-	// off by a crash or a restart still shows what it read and did. Tool
-	// results ride along with the next round or the finish.
-	if turnID > 0 && (message.Role == "user" || message.Role == "assistant") {
+	// The prompt and bounded checkpoints of the rounds go to the row, so a
+	// turn cut off by a crash or a restart still shows most of what it read
+	// and did. The finish transaction stores the whole transcript.
+	if turnID > 0 && save {
 		h.saveRunningMessages(turnID, messages)
 	}
 }
@@ -203,6 +250,7 @@ func (h *Handlers) setDraft(draft webmaster.Draft) {
 	}
 	before := publicPhase(h.running)
 	h.running.Draft = &draft
+	h.running.publicDirty = true
 	phaseChanged := publicPhase(h.running) != before
 	queue := !h.draftQueued
 	h.draftQueued = true

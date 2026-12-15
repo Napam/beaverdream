@@ -96,6 +96,17 @@ row in EVENTS and nothing else. A new kind of event is a new row. Keep the
 order: a kill reads bigger than a hit, a hit bigger than a shot. Trauma 0.1 is
 barely felt, 0.3 is clear, 0.6 is big. A burst of events caps at 1.
 
+IN 3D:
+- Animate the real thing. When armor comes off, move the armor's own meshes,
+  not stand-in boxes. Aim at where a target is this frame, not where it was
+  when the effect started, since bodies move and animate.
+- When a visitor says they see nothing, check before touching color or glow:
+  how big it is, how far from the camera, whether it is behind the camera or
+  hidden, and how long it lasts. Most invisible effects are too small, too far
+  away or too short.
+- The same local feel applies in 3D: fx.at is the listener (set z too), and
+  particles are written to a Points position buffer each frame.
+
 MORE, where the action wants it: knockback and recoil from the hit direction;
 a 0.08 to 0.15s windup and glow before a heavy move; a fading trail behind a
 fast body; damage text rising and fading; speed lines or a wider FOV at speed;

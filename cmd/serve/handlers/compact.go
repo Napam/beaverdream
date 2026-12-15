@@ -23,12 +23,43 @@ const (
 	// compactMaxTurns caps one summarizer input, so a large backlog is folded
 	// in several changesets instead of one call that overflows the model.
 	compactMaxTurns = 1000
-	// compactMaxChunks bounds the summarizer calls in one changeset.
+	// compactMaxChunks bounds the summary calls in one changeset, including
+	// retries for a truncated or context-limited request.
 	compactMaxChunks = 8
-	// summarizeTimeout is separate from the changeset budget so a slow summary
-	// cannot starve the rewrite that follows it.
-	summarizeTimeout = 5 * time.Minute
+	// compactTimeout bounds all summarizer work one turn may do, independent
+	// of the changeset deadline so an almost-expired turn can still compact.
+	compactTimeout = 5 * time.Minute
 )
+
+// compactionContext gives compaction its own deadline while still following a
+// reset or world shutdown from the turn's context. A changeset timeout or an
+// admin stop does not cancel it.
+func compactionContext(turnCtx context.Context) (context.Context, context.CancelCauseFunc) {
+	// runContext carries a lifecycle context that only reset and world close
+	// cancel, so a turn deadline that already fired cannot swallow the later
+	// reset signal.
+	if lifecycle, ok := turnCtx.Value(lifecycleContextKey{}).(context.Context); ok {
+		base, cancelCause := context.WithCancelCause(lifecycle)
+		ctx, cancelTimeout := context.WithTimeout(base, compactTimeout)
+		return ctx, func(cause error) {
+			cancelTimeout()
+			cancelCause(cause)
+		}
+	}
+	base, cancelCause := context.WithCancelCause(context.WithoutCancel(turnCtx))
+	stop := context.AfterFunc(turnCtx, func() {
+		cause := context.Cause(turnCtx)
+		if errors.Is(cause, errWorldReset) || errors.Is(cause, errWorldClosed) {
+			cancelCause(cause)
+		}
+	})
+	ctx, cancelTimeout := context.WithTimeout(base, compactTimeout)
+	return ctx, func(cause error) {
+		stop()
+		cancelTimeout()
+		cancelCause(cause)
+	}
+}
 
 // compactRoom folds the uncompacted history before the turn id before into
 // one summary when it reaches either the message or the token threshold. It
@@ -38,24 +69,23 @@ const (
 // finished turn itself stays in the next log.
 //
 // The token budget covers the whole prompt: the transcript plus pageRunes, the
-// size of the page the next turn reads. The first decision uses the prompt
-// tokens the provider charged for the first round of the finished turn, which
-// is the only measure of the prompt that includes the cached system message
-// without that turn's later rounds. Later chunks are measured with the ratio
-// that charge implies. A charge of zero, from a mock or a crashed turn, keeps
-// the old four-runes-per-token estimate.
+// size of the page the next turn reads. The first decision uses the provider's
+// count for the initial request of the finished turn and scales the change in
+// page and history size by the ratio that count implies. When no first-round
+// usage came back, the fixed system and tool overhead joins the rune estimate.
 //
 // If the page alone fills the budget, compacting cannot help, so it logs once
 // and leaves the history alone instead of summarizing on every turn.
 func (h *Handlers) compactRoom(
 	ctx context.Context,
 	before int64,
-	pageRunes int64,
+	pageBefore int64,
+	pageAfter int64,
 	charge promptCharge,
 	limits webmaster.Limits,
 	model webmaster.TurnModel,
 ) error {
-	pageTokens, pageUnit := charge.tokensFor(pageRunes)
+	pageTokens, pageUnit := charge.tokensFor(pageAfter)
 	if pageTokens >= int64(limits.CompactTokens) {
 		if !h.pageOverBudget {
 			h.pageOverBudget = true
@@ -83,7 +113,19 @@ func (h *Handlers) compactRoom(
 		return nil
 	}
 
+	overhead := int64(webmaster.PromptOverheadRunes(limits))
+	logBudget := limits.LogRunes
+	if logBudget <= 0 {
+		logBudget = webmaster.DefaultLimits().LogRunes
+	}
+	resolver := h.newAuthorResolver()
+	var baseHistory int64
+	measured := false
+	calls := 0
 	for chunks := 0; chunks < compactMaxChunks; chunks++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		stats, err := h.queries.SummaryStats(ctx, sqlc.SummaryStatsParams{
 			ID:   from,
 			ID_2: upTo,
@@ -95,13 +137,13 @@ func (h *Handlers) compactRoom(
 			return nil
 		}
 		chars := numericInt64(stats.Chars)
-		tokens, unit := charge.tokensFor(chars + pageRunes)
-		if chunks == 0 && charge.tokens > 0 {
-			// The provider's own count for the first round that just ran
-			// includes the system message and the new post, so it decides the
-			// first question exactly; the estimate only measures the history.
-			tokens, unit = charge.tokens, "reported prompt tokens"
+		if !measured {
+			baseHistory = chars
+			measured = true
 		}
+		tokens, unit := estimatePromptTokens(
+			charge, overhead, chars, pageAfter, baseHistory, pageBefore,
+		)
 		if stats.Turns < int64(h.compactAfterTurns) &&
 			tokens < int64(limits.CompactTokens) {
 			return nil
@@ -124,19 +166,48 @@ func (h *Handlers) compactRoom(
 			turns[i] = webmaster.Turn{
 				ID:      row.ID,
 				Kind:    row.Kind,
-				Author:  h.turnAuthorName(ctx, row.Kind, row.Author),
+				Author:  resolver.turnAuthor(ctx, row.Kind, row.Author),
 				Body:    row.Body,
 				Said:    row.Said,
 				Changes: row.Changes,
 				Status:  row.Status,
 			}
 		}
+		_, included := webmaster.RenderLogOldest(turns, nil, logBudget)
+		if included == 0 {
+			return fmt.Errorf(
+				"the oldest turn does not fit the %d-rune summary log budget",
+				logBudget,
+			)
+		}
 
-		text, err := h.summarize(ctx, previous, turns, limits, model)
+		var text string
+		size := included
+		for {
+			if calls >= compactMaxChunks {
+				return fmt.Errorf(
+					"the summary call budget (%d) was spent before the chunk fit",
+					compactMaxChunks,
+				)
+			}
+			if calls > 0 && h.interactiveWorkWaiting() {
+				return nil
+			}
+			calls++
+			chunk := turns[:size]
+			text, err = h.summarize(ctx, previous, chunk, limits, model)
+			if !errors.Is(err, webmaster.ErrSummaryTruncated) {
+				break
+			}
+			if size == 1 {
+				return err
+			}
+			size = max(1, size/2)
+		}
 		if err != nil {
 			return err
 		}
-		through := rows[len(rows)-1].ID
+		through := rows[size-1].ID
 		if _, err := h.queries.CreateSummary(ctx, sqlc.CreateSummaryParams{
 			ThroughTurnID: through,
 			Text:          text,
@@ -146,22 +217,23 @@ func (h *Handlers) compactRoom(
 
 		h.logger.Info("Room compacted",
 			slog.Int64("through_turn_id", through),
-			slog.Int("turns", len(turns)),
+			slog.Int("turns", size),
 			slog.Int64("estimated_tokens", tokens),
 			slog.String("tokens_unit", unit),
 		)
 
 		from = through
 		previous = text
-		if len(rows) < compactMaxTurns {
+		if h.interactiveWorkWaiting() {
 			return nil
 		}
 	}
 	return nil
 }
 
-// summarize gives the summarizer its own budget. It must not inherit an
-// almost-expired changeset deadline, even though it still runs under h.mu.
+// summarize runs one summarizer call under the compaction context's total
+// deadline. The context is independent of the changeset deadline but follows
+// reset and world shutdown cancellation.
 func (h *Handlers) summarize(
 	ctx context.Context,
 	previous string,
@@ -169,16 +241,11 @@ func (h *Handlers) summarize(
 	limits webmaster.Limits,
 	model webmaster.TurnModel,
 ) (string, error) {
-	summaryCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		summarizeTimeout,
-	)
-	defer cancel()
-	if !h.acquireModel(summaryCtx) {
-		return "", summaryCtx.Err()
+	if !h.acquireModel(ctx) {
+		return "", ctx.Err()
 	}
 	defer h.releaseModel()
-	text, err := h.runner.Summarize(summaryCtx, previous, turns, limits, model)
+	text, err := h.runner.Summarize(ctx, previous, turns, limits, model)
 	if err != nil {
 		return "", fmt.Errorf("summarize: %w", err)
 	}
@@ -227,11 +294,12 @@ func (h *Handlers) roomFor(ctx context.Context, before int64) (webmaster.Room, e
 		return webmaster.Room{}, fmt.Errorf("list room log: %w", err)
 	}
 	turns := make([]webmaster.Turn, len(rows))
+	resolver := h.newAuthorResolver()
 	for i, row := range rows {
 		turns[len(rows)-1-i] = webmaster.Turn{
 			ID:      row.ID,
 			Kind:    row.Kind,
-			Author:  h.turnAuthorName(ctx, row.Kind, row.Author),
+			Author:  resolver.turnAuthor(ctx, row.Kind, row.Author),
 			Body:    row.Body,
 			Said:    row.Said,
 			Changes: row.Changes,

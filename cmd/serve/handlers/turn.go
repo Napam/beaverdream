@@ -23,6 +23,10 @@ import (
 // overrides it for a provider that is slower still.
 var changesetTimeout = env.GetEnvPositiveDuration("TURN_TIMEOUT", time.Hour)
 
+// beforeRoomLoad is a test seam that pauses a reserved turn just before it
+// reads the room.
+var beforeRoomLoad func(turnID int64)
+
 // runChangeset runs one admin changeset and waits for it. It takes h.mu, then starts
 // the timeout, so time spent queued behind another changeset does not eat the
 // model's budget.
@@ -192,15 +196,21 @@ func (h *Handlers) runChangesetHeld(
 		defer cancel()
 		h.liveMu.Lock()
 		var messages []webmaster.Message
+		stopped := false
 		if h.running != nil && h.running.TurnID == turn.ID {
 			messages = h.running.Messages
+			stopped = h.running.Stopped
 		}
 		h.liveMu.Unlock()
 		if len(messages) > 0 {
 			h.saveRunningMessages(turn.ID, messages)
 		}
+		errorText := "the changeset did not finish"
+		if stopped {
+			errorText = errAdminStop.Error()
+		}
 		if err := h.queries.FailTurn(closeCtx, sqlc.FailTurnParams{
-			ErrorText: "the changeset did not finish",
+			ErrorText: errorText,
 			ID:        turn.ID,
 		}); err != nil {
 			h.logger.Error(
@@ -225,8 +235,14 @@ func (h *Handlers) runChangesetHeld(
 	// admin applies from the next turn and never splits one.
 	limits, _ := effectiveLimits(ctx, h.reg, h.cfg, h.logger)
 	model := effectiveTurnModel(ctx, h.reg, h.cfg, h.runner, h.logger)
+	if beforeRoomLoad != nil {
+		beforeRoomLoad(turn.ID)
+	}
 	room, err := h.roomFor(ctx, turn.ID)
 	if err != nil {
+		if h.turnStopped(turn.ID) {
+			return webmaster.Result{}, errAdminStop
+		}
 		return webmaster.Result{}, err
 	}
 	room.Limits = limits
@@ -238,17 +254,39 @@ func (h *Handlers) runChangesetHeld(
 	// prompt carries what the turn wrote.
 	room.LastChanges = h.lastChangeForTurn(ctx, current, triggerPosts)
 
-	if !h.acquireModel(ctx) {
-		return webmaster.Result{}, ctx.Err()
+	var res webmaster.Result
+	var mutErr error
+	var elapsed int64
+	if h.acquireModel(ctx) {
+		start := time.Now()
+		res, mutErr = h.runner.RunPosts(ctx, currentSite, room, triggers)
+		elapsed = time.Since(start).Milliseconds()
+		h.releaseModel()
+	} else {
+		mutErr = context.Cause(ctx)
+		if mutErr == nil {
+			mutErr = ctx.Err()
+		}
 	}
-	start := time.Now()
-	res, mutErr := h.runner.RunPosts(ctx, currentSite, room, triggers)
-	elapsed := time.Since(start).Milliseconds()
-	h.releaseModel()
-	h.setFinishing()
-
+	cause := context.Cause(ctx)
+	stopped := h.setFinishing(turn.ID)
+	if stopped {
+		mutErr = errAdminStop
+		res.Changed = false
+		res.Changes = ""
+		res.Reply = ""
+		res.Notes = nil
+		res.Done = false
+		res.Reason = ""
+	} else if mutErr == nil && cause != nil {
+		mutErr = cause
+	}
 	if mutErr != nil {
 		res.Changed = false
+		res.Changes = ""
+		res.Reply = ""
+		res.Notes = nil
+		res.Done = false
 	}
 
 	status := "silent"
@@ -292,7 +330,7 @@ func (h *Handlers) runChangesetHeld(
 	errorText := ""
 	if mutErr != nil {
 		errorText = mutErr.Error()
-		if errors.Is(context.Cause(ctx), errAdminStop) {
+		if stopped || errors.Is(context.Cause(ctx), errAdminStop) {
 			errorText = errAdminStop.Error()
 			mutErr = errAdminStop
 		}
@@ -406,15 +444,22 @@ func (h *Handlers) runChangesetHeld(
 	}
 	compactStart := time.Now()
 	if ctx.Err() != context.Canceled {
-		if err := h.compactRoom(
-			context.WithoutCancel(ctx),
+		compactCtx, cancelCompaction := compactionContext(ctx)
+		err := h.compactRoom(
+			compactCtx,
 			turn.ID,
+			int64(webmaster.PageRunes(currentSite)),
 			int64(webmaster.PageRunes(nextPage)),
-			promptChargeFromMessages(messagesJSON),
+			promptChargeFromRounds(res.Rounds),
 			limits,
 			model,
-		); err != nil {
-			h.logger.Error("Failed to compact the room", slog.Any("error", err))
+		)
+		cause := context.Cause(compactCtx)
+		cancelCompaction(nil)
+		if err != nil {
+			if !errors.Is(cause, errWorldReset) && !errors.Is(cause, errWorldClosed) {
+				h.logger.Error("Failed to compact the room", slog.Any("error", err))
+			}
 		}
 	}
 	compactMs := time.Since(compactStart).Milliseconds()
@@ -542,13 +587,30 @@ func changesetContext(ctx context.Context) (context.Context, context.CancelCause
 	return runContext(context.WithoutCancel(ctx))
 }
 
+type lifecycleContextKey struct{}
+
+// turnStopped reports whether an admin stop was accepted for this turn.
+func (h *Handlers) turnStopped(turnID int64) bool {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	return h.running != nil && h.running.TurnID == turnID && h.running.Stopped
+}
+
 // runContext bounds one turn by changesetTimeout. Its cancel takes a cause, so
-// a stop from the admin can be told from a timeout or a reset.
+// a stop from the admin can be told from a timeout or a reset. A separate
+// lifecycle context follows only reset and world close, so compaction can
+// still be canceled after the turn deadline fired.
 func runContext(parent context.Context) (context.Context, context.CancelCauseFunc) {
-	base, cancelCause := context.WithCancelCause(parent)
-	ctx, cancelTimeout := context.WithTimeout(base, changesetTimeout)
+	lifecycle, cancelLifecycle := context.WithCancelCause(parent)
+	modelBase, cancelModel := context.WithCancelCause(parent)
+	ctx, cancelTimeout := context.WithTimeout(modelBase, changesetTimeout)
+	ctx = context.WithValue(ctx, lifecycleContextKey{}, lifecycle)
 	return ctx, func(cause error) {
-		cancelCause(cause)
+		if !errors.Is(cause, errAdminStop) &&
+			!errors.Is(cause, context.DeadlineExceeded) {
+			cancelLifecycle(cause)
+		}
+		cancelModel(cause)
 		cancelTimeout()
 	}
 }

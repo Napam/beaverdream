@@ -76,12 +76,7 @@ func (h *Handlers) Progress(w http.ResponseWriter, r *http.Request) {
 	// Idle shows the recent turns under an idle header; the stream stays open
 	// and goes live again when the next turn starts.
 	show := func() (busy bool, err error) {
-		_, queued, running, _ := h.liveSnapshot()
-		busy = running != nil || queued > 0
-		progress := webmaster.Progress{Phase: "idle"}
-		if busy {
-			progress = progressOf(queued, running)
-		}
+		progress, busy := h.publicProgress()
 		progress.Recent = recent
 		if p.Admin {
 			progress.AdminURL = adminURL
@@ -159,27 +154,229 @@ func publicPhase(r *runState) string {
 	return "thinking"
 }
 
-// progressOf is the public progress: queued when only posts wait, otherwise
-// the running turn's phase. An admin turn shows its phase and time only: no
-// names, rounds, speech or reasoning.
-func progressOf(queued int, running *runState) webmaster.Progress {
-	p := webmaster.Progress{Queued: queued}
-	if running == nil {
-		p.Phase = "queued"
+// publicProgress is the bounded public view of a running turn. finished
+// caches each round's label and speech; the projection is rebuilt only when
+// the run changes, not once per subscriber.
+type cachedFinished struct {
+	label   string
+	edits   int
+	elapsed time.Duration
+	texts   []string
+}
+
+type publicProgress struct {
+	phase   string
+	rounds  []webmaster.ProgressRound
+	earlier int
+	hasLive bool
+	// reasoningRound and reasoningRunes identify the reasoning snapshot behind
+	// thinking, so argument-only draft updates reuse the cached redacted tail.
+	reasoningRound int
+	reasoningRunes int
+	thinking       string
+}
+
+func cacheFinishedRound(message webmaster.Message) cachedFinished {
+	round := cachedFinished{}
+	if message.Stats != nil {
+		round.elapsed = message.Stats.Elapsed
+	}
+	names := make([]string, 0, len(message.ToolCalls))
+	for _, call := range message.ToolCalls {
+		names = append(names, call.Name)
+		if strings.HasPrefix(call.Result, "rejected") {
+			continue
+		}
+		if text, ok := publicCallText(call.Name, call.Arguments); ok {
+			round.texts = append(round.texts, text)
+		}
+	}
+	round.label, round.edits = roundLabel(names, len(round.texts) > 0)
+	return round
+}
+
+// publicCallText reads only the arguments the public popup may show: say's
+// text and done's reply. Every other tool's arguments stay unparsed.
+func publicCallText(call, arguments string) (string, bool) {
+	var key string
+	switch call {
+	case "say":
+		key = "text"
+	case "done":
+		key = "reply"
+	default:
+		return "", false
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(args[key], &value) != nil {
+		return "", false
+	}
+	return sayText(call, key, value)
+}
+
+// draftPublicTexts reads the say and done speech out of the live draft. Only
+// those calls' arguments are parsed.
+func draftPublicTexts(draft *webmaster.Draft) []string {
+	if draft == nil {
+		return nil
+	}
+	var calls []webmaster.ToolCall
+	for _, call := range draft.Calls {
+		if call.Name == "say" || call.Name == "done" {
+			calls = append(calls, webmaster.ToolCall{
+				Name:      call.Name,
+				Arguments: call.Arguments,
+			})
+		}
+	}
+	if len(calls) == 0 {
+		return nil
+	}
+	view := pages.RunProgress{Draft: &webmaster.Draft{Calls: calls}}.LiveDraft()
+	var texts []string
+	for _, call := range view.Calls {
+		for _, arg := range call.Args {
+			if !arg.Quoted {
+				continue
+			}
+			if text, ok := sayText(call.Name, arg.Key, arg.Value); ok {
+				texts = append(texts, text)
+			}
+		}
+	}
+	return texts
+}
+
+func buildPublicProgress(r *runState) publicProgress {
+	p := publicProgress{phase: publicPhase(r)}
+	if r.Origin == "admin" {
 		return p
 	}
-	p.Phase = publicPhase(running)
-	p.Elapsed = time.Since(running.Since)
-	if running.Origin != "admin" {
-		p.Rounds, p.Earlier = progressRounds(running)
-		names := running.Authors
-		if len(names) > maxProgressAuthors {
-			p.More = len(names) - maxProgressAuthors
-			names = names[:maxProgressAuthors]
+	type merged struct{ rounds, edits int }
+	var steps []webmaster.ProgressRound
+	var counts []merged
+	for i := len(r.finished) - 1; i >= 0; i-- {
+		finished := r.finished[i]
+		round := webmaster.ProgressRound{
+			Phase:   "done",
+			Label:   finished.label,
+			Elapsed: finished.elapsed,
+			Texts:   finished.texts,
 		}
-		p.Authors = append([]string(nil), names...)
+		// Adjacent rounds with the same label are one row; a round with a
+		// quote is never merged, so each quote stays readable.
+		if n := len(steps); n > 0 && len(round.Texts) == 0 && len(steps[n-1].Texts) == 0 &&
+			steps[n-1].Label == round.Label {
+			steps[n-1].Elapsed += round.Elapsed
+			counts[n-1].rounds++
+			counts[n-1].edits += finished.edits
+			continue
+		}
+		steps = append(steps, round)
+		counts = append(counts, merged{rounds: 1, edits: finished.edits})
 	}
+	for i := range steps {
+		switch c := counts[i]; {
+		case c.edits > 1:
+			steps[i].Label = fmt.Sprintf("%s (%d changes)", steps[i].Label, c.edits)
+		case c.rounds > 1:
+			steps[i].Label = fmt.Sprintf("%s (x%d)", steps[i].Label, c.rounds)
+		}
+	}
+	if len(steps) > maxFinishedRounds {
+		p.earlier = len(steps) - maxFinishedRounds
+		steps = steps[:maxFinishedRounds]
+	}
+	// Between a finished round and the next, the finished round is already
+	// stored and nothing is in flight yet to show.
+	if !r.Finishing && (r.Draft != nil || !r.RoundDone) {
+		live := webmaster.ProgressRound{
+			Phase: p.phase,
+			Live:  true,
+		}
+		if r.Draft != nil {
+			live.Thinking = r.public.thinking
+			live.Texts = draftPublicTexts(r.Draft)
+		}
+		steps = append([]webmaster.ProgressRound{live}, steps...)
+		p.hasLive = true
+	}
+	p.rounds = steps
 	return p
+}
+
+// publicProgress returns the public progress panel's data, building the
+// bounded projection once per state change under liveMu. Reasoning is redacted
+// outside the lock from an immutable snapshot and cached until it changes.
+func (h *Handlers) publicProgress() (webmaster.Progress, bool) {
+	for {
+		h.liveMu.Lock()
+		queued := len(h.pending) + h.draining + len(h.waiting)
+		if h.running == nil {
+			h.liveMu.Unlock()
+			if queued == 0 {
+				return webmaster.Progress{Phase: "idle"}, false
+			}
+			return webmaster.Progress{Queued: queued, Phase: "queued"}, true
+		}
+		r := h.running
+		var reasoning string
+		computeTail := false
+		if r.Origin != "admin" && r.Draft != nil {
+			reasoning = r.Draft.Reasoning
+			computeTail = r.public.reasoningRound != r.Round ||
+				r.public.reasoningRunes != len(reasoning)
+		}
+		if computeTail {
+			round := r.Round
+			h.liveMu.Unlock()
+			tail := thinkingTail(reasoning)
+			h.liveMu.Lock()
+			if h.running != r || r.Round != round || r.Draft == nil ||
+				r.Draft.Reasoning != reasoning {
+				h.liveMu.Unlock()
+				continue
+			}
+			r.public.reasoningRound = round
+			r.public.reasoningRunes = len(reasoning)
+			r.public.thinking = tail
+			r.publicDirty = true
+		}
+		if !r.publicSet || r.publicDirty {
+			cached := r.public
+			next := buildPublicProgress(r)
+			next.reasoningRound = cached.reasoningRound
+			next.reasoningRunes = cached.reasoningRunes
+			next.thinking = cached.thinking
+			r.public = next
+			r.publicSet = true
+			r.publicDirty = false
+		}
+		p := webmaster.Progress{
+			Queued:  queued,
+			Phase:   r.public.phase,
+			Elapsed: time.Since(r.Since),
+			Rounds:  append([]webmaster.ProgressRound(nil), r.public.rounds...),
+			Earlier: r.public.earlier,
+		}
+		if r.public.hasLive && len(p.Rounds) > 0 {
+			p.Rounds[0].Elapsed = time.Since(r.RoundSince)
+		}
+		if r.Origin != "admin" {
+			names := r.Authors
+			if len(names) > maxProgressAuthors {
+				p.More = len(names) - maxProgressAuthors
+				names = names[:maxProgressAuthors]
+			}
+			p.Authors = append([]string(nil), names...)
+		}
+		h.liveMu.Unlock()
+		return p, true
+	}
 }
 
 // thinkingTail is the newest part of a round's reasoning for the popup:
@@ -192,102 +389,6 @@ func thinkingTail(reasoning string) string {
 		return "…" + string(runes[len(runes)-webmaster.MaxThinkingLen:])
 	}
 	return string(runes)
-}
-
-// progressRounds lays out the running turn's rounds, newest first: the round
-// in flight, then each finished one. Players read the say and reply
-// text, and the tail of the in-flight round's reasoning, which goes
-// only to a player's panel while that round is being written: never a
-// finished round's reasoning, and never the done reason, notes, other arguments or results.
-// A finished round is named from its tool names only. Adjacent rounds with
-// the same label merge into one row ("Edited the page (5 changes)", "Read up
-// on a technique (x2)") with their times added. Only the newest
-// maxFinishedRounds rows are listed; the rest are counted.
-func progressRounds(r *runState) (rounds []webmaster.ProgressRound, earlier int) {
-	// steps are the finished rows, newest first; counts[i] is what row i merged.
-	type merged struct{ rounds, edits int }
-	var steps []webmaster.ProgressRound
-	var counts []merged
-	// Between a finished round and the next, the finished round is already
-	// stored and nothing is in flight yet to show.
-	if !r.Finishing && (r.Draft != nil || !r.RoundDone) {
-		live := webmaster.ProgressRound{
-			Phase:   publicPhase(r),
-			Live:    true,
-			Elapsed: time.Since(r.RoundSince),
-		}
-		if r.Draft != nil {
-			live.Thinking = thinkingTail(r.Draft.Reasoning)
-			view := pages.RunProgress{Draft: r.Draft, Round: r.Round}.LiveDraft()
-			for _, call := range view.Calls {
-				for _, arg := range call.Args {
-					if !arg.Quoted {
-						continue
-					}
-					if text, ok := sayText(call.Name, arg.Key, arg.Value); ok {
-						live.Texts = append(live.Texts, text)
-					}
-				}
-			}
-		}
-		rounds = append(rounds, live)
-	}
-	for i := len(r.Messages) - 1; i >= 0; i-- {
-		message := r.Messages[i]
-		if message.Role != "assistant" {
-			continue
-		}
-		round := webmaster.ProgressRound{Phase: "done"}
-		if message.Stats != nil {
-			round.Elapsed = message.Stats.Elapsed
-		}
-		var names []string
-		for _, call := range message.ToolCalls {
-			names = append(names, call.Name)
-			if strings.HasPrefix(call.Result, "rejected") {
-				continue
-			}
-			var args map[string]json.RawMessage
-			if json.Unmarshal([]byte(call.Arguments), &args) != nil {
-				continue
-			}
-			for key, raw := range args {
-				var value string
-				if json.Unmarshal(raw, &value) != nil {
-					continue
-				}
-				if text, ok := sayText(call.Name, key, value); ok {
-					round.Texts = append(round.Texts, text)
-				}
-			}
-		}
-		label, edits := roundLabel(names, len(round.Texts) > 0)
-		// Adjacent rounds with the same label are one row; a round with a
-		// quote is never merged, so each quote stays readable.
-		if n := len(steps); n > 0 && len(round.Texts) == 0 && len(steps[n-1].Texts) == 0 &&
-			steps[n-1].Label == label {
-			steps[n-1].Elapsed += round.Elapsed
-			counts[n-1].rounds++
-			counts[n-1].edits += edits
-			continue
-		}
-		round.Label = label
-		steps = append(steps, round)
-		counts = append(counts, merged{rounds: 1, edits: edits})
-	}
-	for i := range steps {
-		switch c := counts[i]; {
-		case c.edits > 1:
-			steps[i].Label = fmt.Sprintf("%s (%d changes)", steps[i].Label, c.edits)
-		case c.rounds > 1:
-			steps[i].Label = fmt.Sprintf("%s (x%d)", steps[i].Label, c.rounds)
-		}
-	}
-	if len(steps) > maxFinishedRounds {
-		earlier = len(steps) - maxFinishedRounds
-		steps = steps[:maxFinishedRounds]
-	}
-	return append(rounds, steps...), earlier
 }
 
 // roundLabel names what a finished round did in plain words, from the tool

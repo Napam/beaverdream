@@ -425,10 +425,12 @@ func TestDoneStopsAndKeepsReason(t *testing.T) {
 func TestDoneKeepsTheFirstReply(t *testing.T) {
 	ed := newEditor(Site{})
 	ed.run("done", args(t, map[string]string{"reason": "a", "reply": " the answer "}))
+	ed.terminal = false
 	ed.run("done", args(t, map[string]string{"reason": "b"}))
 	if ed.reply != "the answer" {
 		t.Fatalf("reply = %q", ed.reply)
 	}
+	ed.terminal = false
 	ed.run(
 		"done",
 		args(t, map[string]string{"reason": "c", "reply": strings.Repeat("x", MaxReplyLen+50)}),
@@ -1186,6 +1188,9 @@ func TestEditMissShowsTheCurrentLines(t *testing.T) {
 	if !strings.Contains(got, "2: color: red;") {
 		t.Fatalf("got %q, want the line where the anchor matched", got)
 	}
+	if !strings.Contains(got, "The css now reads:") || strings.Contains(got, "%s") {
+		t.Errorf("got %q, want the target field filled into the hint", got)
+	}
 }
 
 // With no piece of old in the field, the reply says how big the field is so
@@ -1307,5 +1312,121 @@ func TestSetJournalSchemaDoesNotWarnForAnUnopenedKey(t *testing.T) {
 	got := ed.run("set_journal_schema", `{"keys":[{"name":"chat","max":100}]}`)
 	if got != "ok" {
 		t.Fatalf("got %q, want ok: the page does not open the dropped key", got)
+	}
+}
+
+// Missing required fields are rejected, including explicit null, while a
+// deliberate empty string is still accepted.
+func TestRequiredToolArgumentsAreEnforced(t *testing.T) {
+	ed := newEditor(Site{
+		CSS:  "body{margin:0}",
+		HTML: "<main>" + PostsPlaceholder + "</main>",
+	})
+	for _, arguments := range []string{
+		`{"target":"css","old":"body{margin:0}"}`,
+		`{"target":"css","old":"body{margin:0}","new":null}`,
+		`{"target":"html"}`,
+		`null`,
+	} {
+		got := ed.run("edit", arguments)
+		if !strings.HasPrefix(got, "rejected:") {
+			t.Errorf("edit %s = %q, want a rejection", arguments, got)
+		}
+		if ed.site.CSS != "body{margin:0}" || ed.dirty {
+			t.Fatalf("edit %s changed the page: %+v", arguments, ed.site)
+		}
+	}
+	if got := ed.run(
+		"edit",
+		`{"target":"css","old":"body{margin:0}","new":""}`,
+	); got != "ok" || ed.site.CSS != "" || !ed.dirty {
+		t.Fatalf("deliberate empty new = %q, css %q, dirty %v", got, ed.site.CSS, ed.dirty)
+	}
+}
+
+func TestSchemaToolsNeedKeysAndAcceptAnEmptyArray(t *testing.T) {
+	ed := newEditor(Site{
+		StateSchema:   `{"coins":{"op":"counter"}}`,
+		JournalSchema: `{"moves":{"max":10}}`,
+	})
+	for _, call := range []struct {
+		name, arguments string
+	}{
+		{"set_state_schema", `{}`},
+		{"set_state_schema", `{"keys":null}`},
+		{"set_state_schema", `null`},
+		{"set_journal_schema", `{}`},
+		{"set_journal_schema", `{"keys":null}`},
+	} {
+		got := ed.run(call.name, call.arguments)
+		if !strings.HasPrefix(got, "rejected:") {
+			t.Errorf("%s %s = %q, want a rejection", call.name, call.arguments, got)
+		}
+		if ed.site.StateSchema != `{"coins":{"op":"counter"}}` ||
+			ed.site.JournalSchema != `{"moves":{"max":10}}` || ed.dirty {
+			t.Fatalf("%s %s changed the schemas: %+v", call.name, call.arguments, ed.site)
+		}
+	}
+	if got := ed.run("set_state_schema", `{"keys":[]}`); got != "ok" {
+		t.Fatalf("clearing state schema = %q, want ok", got)
+	}
+	if len(ParseStateSchema(ed.site.StateSchema)) != 0 {
+		t.Errorf("state schema was not cleared: %q", ed.site.StateSchema)
+	}
+	if got := ed.run("set_journal_schema", `{"keys":[]}`); got != "ok" {
+		t.Fatalf("clearing journal schema = %q, want ok", got)
+	}
+	if len(ParseJournalSchema(ed.site.JournalSchema)) != 0 {
+		t.Errorf("journal schema was not cleared: %q", ed.site.JournalSchema)
+	}
+}
+
+func TestDoneSayAndSkillNeedTheirRequiredFields(t *testing.T) {
+	ed := newEditor(Site{})
+	for _, arguments := range []string{`{}`, `{"reason":null}`, `null`} {
+		got := ed.run("done", arguments)
+		if !strings.HasPrefix(got, "rejected:") {
+			t.Errorf("done %s = %q, want a rejection", arguments, got)
+		}
+		if ed.done || ed.reason != "" {
+			t.Fatalf("done %s ended the turn", arguments)
+		}
+	}
+	if got := ed.run("done", `{"reason":""}`); got != "ok" || !ed.done || ed.reason != "" {
+		t.Fatalf("deliberate empty reason = %q, done %v, reason %q", got, ed.done, ed.reason)
+	}
+
+	other := newEditor(Site{})
+	for _, call := range []struct{ name, arguments string }{
+		{"load_skill", `{}`},
+		{"load_skill", `{"name":null}`},
+		{"say", `{}`},
+		{"say", `{"text":null}`},
+	} {
+		if got := other.run(call.name, call.arguments); !strings.HasPrefix(got, "rejected:") {
+			t.Errorf("%s %s = %q, want a rejection", call.name, call.arguments, got)
+		}
+	}
+}
+
+// A second done in the same response is rejected instead of overwriting the
+// accepted terminal decision.
+func TestDuplicateDoneCallsInOneResponseAreRejected(t *testing.T) {
+	ed := newEditor(Site{})
+	first := ed.run(
+		"done",
+		`{"reason":"first","reply":"hello","notes":"keep this"}`,
+	)
+	second := ed.run(
+		"done",
+		`{"reason":"second","reply":"bye","notes":"replace it"}`,
+	)
+	if first != "ok" || !strings.HasPrefix(second, "rejected:") {
+		t.Fatalf("first = %q, second = %q", first, second)
+	}
+	if ed.reason != "first" || ed.reply != "hello" ||
+		ed.notes == nil || *ed.notes != "keep this" || ed.rejected != 1 {
+		t.Fatalf("terminal state = reason %q, reply %q, notes %v, rejected %d",
+			ed.reason, ed.reply, ed.notes, ed.rejected)
 	}
 }

@@ -63,9 +63,11 @@ stderr through the pipe too:
   time, and for posts the queue wait and the time from post to version.
 - A changeset that runs out of rounds without done logs
   `Changeset ended without done` with the round budget, the reason and the
-  last round's outcomes. The reason names what actually stopped the loop: the
-  output cap, a round with no tool call, an empty choice list, or the round
-  budget.
+  last round's outcomes. The reason names what actually stopped the loop: a
+  round with no tool call or the round budget. A provider failure, a stream
+  that never returns a choice, a truncated prose reply, or a cut-off tool call
+  with no repair round left ends as a failed turn with its error stored on the
+  turn instead.
 
 ## Tests
 
@@ -76,12 +78,13 @@ There is no `task test` target.
 
 ### Model prompts and examples
 
-`lib/webmaster/prompt.go` holds the static system prompt, `tool_schema.go` the
-tool descriptions, and `user_prompt.go` the per-turn prompt builders. Tool
-descriptions explain arguments; the system prompt explains when to use them.
-`summarize.go` holds the compaction prompt. Skill descriptions live in
-`lib/webmaster/skills/`, and the code they name is the served module in
-`web/assets/bd/`. How the prompt is ordered and why is in
+`lib/webmaster/prompt.go` holds the stable system prompt contract,
+`tool_schema.go` the tool descriptions, and `user_prompt.go` the per-turn
+prompt builders. Tool descriptions explain arguments; the system prompt
+explains when to use them. Detailed how-tos live in the fifteen skills under
+`lib/webmaster/skills/`, and the code they name is the served modules and
+runtime under `web/assets/bd/` and `lib/webmaster`. `summarize.go` holds the
+compaction prompt. How the prompt is ordered and why is in
 [model-loop.md](model-loop.md#the-prompt).
 
 Keep the opening acknowledgment and skill loads ahead of implementation

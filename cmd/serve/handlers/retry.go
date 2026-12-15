@@ -175,17 +175,18 @@ func (h *Handlers) RetryProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The posters pay for the retry, so their budgets are the ones checked.
+	// Read the effective budget once for the whole batch.
 	if h.reg != nil {
+		budget := h.effectiveBudget(r.Context())
 		for _, id := range postAuthorIDs(triggers) {
-			if err := h.reg.CheckBudget(
-				r.Context(),
-				id,
-				h.effectiveBudget(r.Context()),
-			); errors.Is(
-				err,
-				registry.ErrBudget,
-			) {
+			err := h.reg.CheckBudget(r.Context(), id, budget)
+			if errors.Is(err, registry.ErrBudget) {
 				h.budgetRefused(w, r, "")
+				return
+			}
+			if err != nil {
+				h.logger.Error("Failed to check the budget", slog.Any("error", err))
+				writeStateError(w, http.StatusInternalServerError, "could not retry")
 				return
 			}
 		}

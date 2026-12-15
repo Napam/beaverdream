@@ -95,7 +95,7 @@ across restarts, set `ADMIN_PASSWORD` in `.env`.
 - Reset in the admin panel clears one world file. It keeps the registry, so
   accounts, invites and other worlds survive. Reset deletes the world's posts,
   turns, notes, room summaries, shared state, holdings, state ops and journal
-  rows.
+  rows, and cancels a running turn or compaction summary in flight.
 - Back up with `VACUUM INTO` or the SQLite backup API. Copying a live `.db`
   file can miss recent writes that still sit in the WAL.
 
@@ -106,10 +106,11 @@ Two daily budgets are charged in model tokens, per UTC day:
 - `DAILY_TOKENS_IDENTITY`, one identity across every world.
 - `DAILY_TOKENS_GLOBAL`, every identity on the instance.
 
-The defaults are 1,000,000 and 5,000,000. `0` means unlimited. A post over
-budget is refused with a `429` and is not stored, so nobody sees a post that
-will never get an answer. A batch written by several identities splits its
-tokens evenly among them; the global budget takes the whole amount. A turn
+The defaults are 1,000,000 and 5,000,000. `0` means unlimited. All
+provider-reported usage counts, including stalled and failed rounds. A post
+over budget is refused with a `429` and is not stored, so nobody sees a post
+that will never get an answer. A batch written by several identities splits
+its tokens evenly among them; the global budget takes the whole amount. A turn
 already running finishes.
 
 ## Public deployments

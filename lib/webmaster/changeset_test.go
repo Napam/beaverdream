@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Napam/beaverdream/lib/mockllm"
+	"github.com/Napam/beaverdream/lib/webmaster/skills"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -713,14 +714,17 @@ func TestRunReadsDeepSeekCacheHits(t *testing.T) {
 // prose.
 func TestRunRequiresAToolCall(t *testing.T) {
 	var choices []any
+	var parallelCalls []any
 	mock := mockllm.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			ToolChoice any `json:"tool_choice"`
+			ToolChoice       any `json:"tool_choice"`
+			ParallelToolCall any `json:"parallel_tool_calls"`
 		}
 		_ = json.Unmarshal(body, &req)
 		choices = append(choices, req.ToolChoice)
+		parallelCalls = append(parallelCalls, req.ParallelToolCall)
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
 		mock.ServeHTTP(w, r)
 	}))
@@ -741,6 +745,9 @@ func TestRunRequiresAToolCall(t *testing.T) {
 	for i, choice := range choices {
 		if choice != "required" {
 			t.Errorf("round %d tool_choice = %v, want required", i+1, choice)
+		}
+		if parallelCalls[i] != true {
+			t.Errorf("round %d parallel_tool_calls = %v, want true", i+1, parallelCalls[i])
 		}
 	}
 }
@@ -842,14 +849,14 @@ func TestRunNamesTheOutputCap(t *testing.T) {
 		Room{},
 		Post{Author: "dave", Body: "hello"},
 	)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "output cap in round 1") {
+		t.Fatalf("err = %v, want the output cap named", err)
 	}
 	if len(res.Rounds) != 1 {
 		t.Fatalf("rounds = %d, want 1", len(res.Rounds))
 	}
-	if !strings.Contains(res.Reason, "output cap in round 1") {
-		t.Errorf("reason = %q, want the cap named", res.Reason)
+	if res.Done || res.Changed {
+		t.Errorf("done %v, changed %v, want a failed turn", res.Done, res.Changed)
 	}
 }
 
@@ -1413,17 +1420,20 @@ func TestRunStopsWhenBrokenArgumentsKeepComing(t *testing.T) {
 		Room{},
 		Post{Body: "hi"},
 	)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "not JSON") {
+		t.Fatalf("err = %v, want it to name the broken arguments", err)
 	}
 	if len(res.Rounds) != maxBrokenArgumentRounds {
 		t.Errorf("rounds = %d, want %d", len(res.Rounds), maxBrokenArgumentRounds)
 	}
-	if !strings.Contains(res.Reason, "not JSON") {
-		t.Errorf("reason = %q, want it to name the broken arguments", res.Reason)
+	if !strings.Contains(err.Error(), "not JSON") {
+		t.Errorf("err = %v, want it to name the broken arguments", err)
 	}
 	if res.Done || res.Changed {
 		t.Errorf("done %v, changed %v, want the page untouched", res.Done, res.Changed)
+	}
+	if res.Site.HTML != PostsPlaceholder {
+		t.Errorf("site changed: %q", res.Site.HTML)
 	}
 }
 
@@ -1735,5 +1745,1027 @@ func TestRunKeepsDoneForAJournalProbeInsideTry(t *testing.T) {
 	}
 	if len(res.Rounds) != 1 || !res.Done {
 		t.Fatalf("rounds %d, done %v, want the probe left alone", len(res.Rounds), res.Done)
+	}
+}
+
+// A valid edit followed by exhausted broken tool arguments fails the turn and
+// discards the staged page, while keeping the transcript.
+func TestRunFailsAfterBrokenArgumentsFollowingAValidEdit(t *testing.T) {
+	rounds := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		rounds++
+		if rounds == 1 {
+			writeToolCall(w, "edit", `{"target":"css","old":"","new":"h1{color:red}"}`)
+			return
+		}
+		writeToolCall(w, "edit", `{"target":`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 10, "")
+	original := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+
+	res, err := m.Run(context.Background(), original, Room{}, Post{Body: "hi"})
+	if err == nil || !strings.Contains(err.Error(), "not JSON") {
+		t.Fatalf("err = %v, want a failed broken-arguments turn", err)
+	}
+	if res.Changed || res.Site.CSS != original.CSS || res.Done {
+		t.Errorf(
+			"staged page was kept: changed %v, site %+v, done %v",
+			res.Changed, res.Site, res.Done,
+		)
+	}
+	if len(res.Rounds) != 1+maxBrokenArgumentRounds {
+		t.Errorf(
+			"rounds = %d, want the edit and %d broken rounds",
+			len(res.Rounds), maxBrokenArgumentRounds,
+		)
+	}
+	if len(res.Messages) < 4 || res.Messages[2].ToolCalls[0].Result != "ok" {
+		t.Errorf("transcript lost the valid edit: %+v", res.Messages)
+	}
+}
+
+// A cut-off tool call on the last working round has no repair round, so the
+// staged page must not ship.
+func TestRunFailsOnTruncatedToolCallWithNoRepairRound(t *testing.T) {
+	cut := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		sseChunk(w, map[string]any{"index": 0, "delta": map[string]any{
+			"tool_calls": []any{
+				map[string]any{
+					"index": 0, "id": "call_css", "type": "function",
+					"function": map[string]any{
+						"name":      "set_site",
+						"arguments": `{"css":"body{color:red}"}`,
+					},
+				},
+				map[string]any{
+					"index": 1, "id": "call_html", "type": "function",
+					"function": map[string]any{
+						"name":      "set_site",
+						"arguments": `{"html":"<main>{{posts}}`,
+					},
+				},
+			},
+		}}, nil)
+		sseChunk(w, map[string]any{
+			"index": 0, "delta": map[string]any{}, "finish_reason": "length",
+		}, nil)
+	}
+	model := &scriptedModel{handlers: []http.HandlerFunc{cut}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 1)
+	original := Site{HTML: PostsPlaceholder}
+
+	res, err := m.Run(context.Background(), original, Room{}, Post{Body: "hi"})
+	if err == nil || !strings.Contains(err.Error(), "output cap") {
+		t.Fatalf("err = %v, want the missing repair round as an error", err)
+	}
+	if res.Changed || res.Site.CSS != original.CSS {
+		t.Errorf("staged page shipped: changed %v, css %q", res.Changed, res.Site.CSS)
+	}
+	if len(res.Rounds) != 1 || model.count() != 1 {
+		t.Errorf("rounds %d, requests %d, want 1", len(res.Rounds), model.count())
+	}
+}
+
+// A usage-only stream with no choice after a staged edit and a pending reply
+// is a failed turn, not a finished page.
+func TestRunFailsOnUsageOnlyStreamAfterAnEditWithPendingReply(t *testing.T) {
+	usageOnly := func(w http.ResponseWriter, _ *http.Request) {
+		sseHeaders(w)
+		sseChunk(w, nil, map[string]any{
+			"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11,
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}
+	rounds := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rounds++
+		if rounds == 1 {
+			writeCompletion(w, "",
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":"{{posts}}","new":` +
+						`"<script>let a = ;</script>{{posts}}"}`,
+				},
+				testCall{
+					name:      "done",
+					arguments: `{"reason":"did it","reply":"all fixed"}`,
+				},
+			)
+			return
+		}
+		usageOnly(w, nil)
+	}))
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 3)
+	original := Site{HTML: PostsPlaceholder}
+
+	res, err := m.Run(context.Background(), original, Room{}, Post{Body: "hi"})
+	if err == nil {
+		t.Fatal("want a failed turn for a usage-only stream")
+	}
+	if res.Changed || res.Reply != "" || res.Site.HTML != original.HTML {
+		t.Errorf(
+			"failed turn kept reply %q, changed %v, html %q",
+			res.Reply, res.Changed, res.Site.HTML,
+		)
+	}
+	if len(res.Rounds) < 2 {
+		t.Errorf("rounds = %d, want the edit and the failed stream", len(res.Rounds))
+	}
+}
+
+// A truncated prose-only reply after an earlier edit is a failed turn, not an
+// unfinished page to publish.
+func TestRunFailsOnTruncatedProseAfterAnEdit(t *testing.T) {
+	rounds := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		rounds++
+		if rounds == 1 {
+			writeToolCall(w, "edit", `{"target":"css","old":"","new":"h1{color:red}"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"cap","object":"chat.completion","model":"m",` +
+			`"choices":[{"index":0,"message":{"role":"assistant","content":"half a thought"},` +
+			`"finish_reason":"length"}],` +
+			`"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}`))
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 5, "")
+	original := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+
+	res, err := m.Run(context.Background(), original, Room{}, Post{Body: "hi"})
+	if err == nil || !strings.Contains(err.Error(), "output cap") {
+		t.Fatalf("err = %v, want the truncation as an error", err)
+	}
+	if res.Changed || res.Site.CSS != original.CSS {
+		t.Errorf("staged page was kept: changed %v, css %q", res.Changed, res.Site.CSS)
+	}
+	if len(res.Rounds) != 2 {
+		t.Errorf("rounds = %d, want 2", len(res.Rounds))
+	}
+	if len(res.Messages) != 4 || res.Messages[3].Stats == nil ||
+		res.Messages[3].Stats.FinishReason != "length" {
+		t.Errorf("transcript does not keep the truncated reply: %+v", res.Messages)
+	}
+}
+
+// A deferred done's reply must not announce success when a later broken sample
+// exhausts the turn.
+func TestRunDropsDeferredReplyOnBrokenArgumentFailure(t *testing.T) {
+	rounds := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		rounds++
+		if rounds == 1 {
+			writeCompletion(w, "",
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":"{{posts}}","new":"` +
+						`<script>let a = ;</script>{{posts}}"}`,
+				},
+				testCall{name: "done", arguments: `{"reason":"did it","reply":"all fixed"}`},
+			)
+			return
+		}
+		writeToolCall(w, "edit", `{"target":`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 10, "")
+	original := Site{HTML: PostsPlaceholder}
+
+	res, err := m.Run(context.Background(), original, Room{}, Post{Body: "hi"})
+	if err == nil {
+		t.Fatal("want a failed turn")
+	}
+	if res.Reply != "" || res.Changed || res.Site.HTML != original.HTML {
+		t.Errorf("failed turn kept reply %q or page change %v", res.Reply, res.Changed)
+	}
+}
+
+// A deferred done next to a malformed done keeps the malformed call's specific
+// error and replaces only the accepted done's result.
+func TestRunDeferralKeepsRejectedDoneError(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{name: "done", arguments: `{"reason":"first"}`},
+				testCall{name: "done", arguments: `{}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"second"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if requests != 2 || !res.Done || res.Reason != "second" {
+		t.Fatalf("requests %d, done %v, reason %q", requests, res.Done, res.Reason)
+	}
+	calls := res.Messages[2].ToolCalls
+	if len(calls) != 2 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].Result != doneDeferred {
+		t.Errorf("accepted done result = %q, want deferred", calls[0].Result)
+	}
+	if !strings.HasPrefix(calls[1].Result, "rejected:") ||
+		!strings.Contains(calls[1].Result, "reason") {
+		t.Errorf("malformed done result = %q, want its own argument error", calls[1].Result)
+	}
+	if res.Rounds[0].Rejected != 1 {
+		t.Errorf("rejected = %d, want 1", res.Rounds[0].Rejected)
+	}
+}
+
+// Two valid done calls in one response: the second is rejected and the first
+// keeps its reason and notes.
+func TestRunRejectsAConflictingSecondDone(t *testing.T) {
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletion(w, "",
+			testCall{name: "done", arguments: `{"reason":"first","notes":"one"}`},
+			testCall{name: "done", arguments: `{"reason":"second","notes":"two"}`},
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 1, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Done || res.Reason != "first" || res.Notes == nil || *res.Notes != "one" {
+		t.Fatalf("done %v, reason %q, notes %v", res.Done, res.Reason, res.Notes)
+	}
+	if got := res.Messages[2].ToolCalls[1].Result; !strings.HasPrefix(got, "rejected:") {
+		t.Errorf("second done result = %q, want rejected", got)
+	}
+}
+
+// All newly actionable shipping problems arrive together in one deferred done.
+func TestRunDefersAllShippingProblemsInOneDone(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":` +
+						strconv.Quote(`<script>var f = bd.journal("moves");</script>{{posts}}`) +
+						`,"new":` +
+						strconv.Quote(`<script>let a = ;</script>`+
+							`<script>var g = bd.state.live("gems");</script><!-- {{posts}}`) + `}`,
+				},
+				testCall{name: "done", arguments: `{"reason":"did it"}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"kept it"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 4, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{
+			HTML:          `<script>var f = bd.journal("moves");</script>` + PostsPlaceholder,
+			JournalSchema: `{"moves":{"max":10}}`,
+		},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if requests != 2 || len(res.Rounds) != 2 || !res.Done {
+		t.Fatalf("requests %d, rounds %d, done %v", requests, len(res.Rounds), res.Done)
+	}
+	result := res.Messages[2].ToolCalls[1].Result
+	for _, want := range []string{
+		"not finished:", "unclosed <!-- comment", "moves", "html line", "gems",
+	} {
+		if !strings.Contains(result, want) {
+			t.Errorf("done result = %q, want %q in the combined deferral", result, want)
+		}
+	}
+	if !res.Changed || !strings.Contains(res.Site.HTML, "let a = ;") {
+		t.Errorf("repeated done did not keep the page: changed %v", res.Changed)
+	}
+}
+
+// A long undeclared-key message cannot crowd a later scope finding out of the
+// deferred done feedback.
+func TestRunDeferredDoneBoundsEachProblemCategory(t *testing.T) {
+	var page strings.Builder
+	page.WriteString("<script>")
+	for i := range 120 {
+		fmt.Fprintf(&page, `let k%03d = bd.state.live("undeclared_key_%03d");`, i, i)
+	}
+	page.WriteString("let broken = neverDeclared;</script>{{posts}}")
+	newHTML := page.String()
+	arguments := fmt.Sprintf(
+		`{"target":"html","old":%s,"new":%s}`,
+		strconv.Quote(PostsPlaceholder),
+		strconv.Quote(newHTML),
+	)
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			writeCompletion(w, "",
+				testCall{name: "edit", arguments: arguments},
+				testCall{name: "done", arguments: `{"reason":"did it"}`},
+			)
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"kept it"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 2, "")
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "hi"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if requests != 2 || !res.Done {
+		t.Fatalf("requests %d, done %v", requests, res.Done)
+	}
+	result := res.Messages[2].ToolCalls[1].Result
+	if !strings.Contains(result, "not finished:") ||
+		!strings.Contains(result, "neverDeclared") ||
+		!strings.Contains(result, "scope") {
+		t.Errorf("deferred done lost the scope finding: %q", result)
+	}
+	if len([]rune(result)) > maxDeferredDoneRunes {
+		t.Errorf(
+			"deferred done runes = %d, want at most %d",
+			len([]rune(result)),
+			maxDeferredDoneRunes,
+		)
+	}
+}
+
+// A complete request that cannot fit the context window fails before any
+// network call and says what can be changed.
+func TestRunFailsClearlyWhenTheRequestCannotFitTheContext(t *testing.T) {
+	model := &scriptedModel{handlers: []http.HandlerFunc{realDone}}
+	srv := httptest.NewServer(model)
+	defer srv.Close()
+	m := stallChangesetRunner(srv, 3)
+	m.contextTokens = 20_000
+	html := strings.Repeat("x", 80_000) + PostsPlaceholder
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: html},
+		Room{Model: TurnModel{MaxOutputTokens: 1000}},
+		Post{Body: "hi"},
+	)
+	if err == nil || !strings.Contains(err.Error(), "context window") ||
+		!strings.Contains(err.Error(), "LLM_CONTEXT_TOKENS") {
+		t.Fatalf("err = %v, want an actionable context window error", err)
+	}
+	if model.count() != 0 {
+		t.Errorf("requests = %d, want no request sent", model.count())
+	}
+	if res.Changed || res.Site.HTML != html || len(res.Messages) != 2 {
+		t.Errorf("changed %v, messages %d, want the prompt kept and page untouched",
+			res.Changed, len(res.Messages))
+	}
+}
+
+// When the room log is too big for the context window, the oldest lines are
+// trimmed before the first request.
+func TestRunTrimsTheRoomLogToFitTheContextWindow(t *testing.T) {
+	var bodies []string
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+
+	limits := DefaultLimits()
+	current := Site{HTML: PostsPlaceholder}
+	trigger := Post{ID: 9999, Author: "dave", Body: "mocknoop"}
+	sys := systemPrompt(limits)
+	noLog, _ := userPromptSections(current, Room{Limits: limits}, []Post{trigger})
+	baseRunes := serializedRunes([]openai.ChatCompletionMessageParamUnion{
+		openai.SystemMessage(sys),
+		openai.UserMessage(noLog),
+	}) + serializedRunes(toolParams())
+	budgetRunes := baseRunes + 3000
+	promptBudgetTokens := (budgetRunes + 3) / 4
+	m.contextTokens = int(promptBudgetTokens) + 1000 + contextRepairHeadroomTokens
+
+	var log []Turn
+	for i := range 150 {
+		body := fmt.Sprintf("old-%03d-%s", i, strings.Repeat("a", 1000))
+		if i == 0 {
+			body = "oldest-marker-" + strings.Repeat("a", 1000)
+		}
+		if i == 149 {
+			body = "newest-marker-" + strings.Repeat("a", 1000)
+		}
+		log = append(log, Turn{ID: int64(i + 1), Kind: TurnPost, Author: "dave", Body: body})
+	}
+	room := Room{
+		Limits: limits,
+		Log:    log,
+		Model:  TurnModel{MaxOutputTokens: 1000},
+	}
+	res, err := m.RunPosts(context.Background(), current, room, []Post{trigger})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Done || len(bodies) != 1 {
+		t.Fatalf("done %v, requests %d, want one successful request", res.Done, len(bodies))
+	}
+	if strings.Contains(bodies[0], "oldest-marker") {
+		t.Error("the oldest room log line was not trimmed")
+	}
+	if !strings.Contains(bodies[0], "newest-marker") {
+		t.Error("trimming dropped the newest room log line")
+	}
+	if got := res.Rounds[0].Trace.PromptRunes; got > int(promptBudgetTokens)*4 {
+		t.Errorf("prompt runes = %d, want within the %d-token budget", got, promptBudgetTokens)
+	}
+}
+
+// A later round whose accumulated reasoning no longer fits the window is not
+// sent; the turn fails and discards its staged edits.
+func TestRunStopsBeforeSendingARequestThatNoLongerFits(t *testing.T) {
+	limits := DefaultLimits()
+	current := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+	trigger := Post{Author: "dave", Body: "hi"}
+	room := Room{Limits: limits, Model: TurnModel{MaxOutputTokens: 500}}
+	sys := systemPrompt(limits)
+	usr, _ := userPromptSections(current, room, []Post{trigger})
+	initRunes := serializedRunes([]openai.ChatCompletionMessageParamUnion{
+		openai.SystemMessage(sys),
+		openai.UserMessage(usr),
+	}) + serializedRunes(toolParams())
+	initTokens := estimatePromptTokens(initRunes, 0, 0)
+
+	requests := 0
+	srv := httptest.NewServer(mockllm.Streamed(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			reasoning := strings.Repeat("think ", 10_000)
+			message := map[string]any{
+				"role":              "assistant",
+				"content":           "",
+				"reasoning_content": reasoning,
+				"tool_calls": []any{map[string]any{
+					"id": "c1", "type": "function",
+					"function": map[string]any{
+						"name":      "edit",
+						"arguments": `{"target":"css","old":"","new":"h1{color:red}"}`,
+					},
+				}},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "x", "object": "chat.completion", "model": "m",
+				"choices": []any{map[string]any{
+					"index": 0, "finish_reason": "tool_calls", "message": message,
+				}},
+				"usage": map[string]any{
+					"prompt_tokens": initTokens, "completion_tokens": 1,
+					"total_tokens": initTokens + 1,
+				},
+			})
+			return
+		}
+		writeToolCall(w, "done", `{"reason":"done"}`)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 5, "")
+	// Five tokens of headroom fits the original request but not the rebased
+	// staged page plus its evicted-work record.
+	m.contextTokens = int(initTokens) + 500 + contextRepairHeadroomTokens + 5
+
+	res, err := m.RunPosts(context.Background(), current, room, []Post{trigger})
+	if err == nil || !strings.Contains(err.Error(), "context window") {
+		t.Fatalf("err = %v, want a context window failure", err)
+	}
+	if requests != 1 {
+		t.Errorf("requests = %d, want the oversized second request stopped", requests)
+	}
+	if res.Changed || res.Site.CSS != current.CSS {
+		t.Errorf("staged edit survived: changed %v, css %q", res.Changed, res.Site.CSS)
+	}
+	if len(res.Rounds) != 1 || len(res.Messages) != 3 {
+		t.Errorf(
+			"rounds %d, messages %d, want the first round kept",
+			len(res.Rounds), len(res.Messages),
+		)
+	}
+}
+
+// When history must be evicted, the prompt is rebased on the staged page,
+// keeps side-effect and repair notes, and allows evicted skills to reload.
+// A dependent edit then sees the staged page instead of the original.
+func TestRunRebasesThePromptAfterHistoryEviction(t *testing.T) {
+	limits := DefaultLimits()
+	original := Site{HTML: PostsPlaceholder}
+	trigger := Post{ID: 1, Author: "dave", Body: "evict"}
+	room := Room{Limits: limits, Model: TurnModel{MaxOutputTokens: 1000}}
+	sys := systemPrompt(limits)
+	usr, _ := userPromptSections(original, room, []Post{trigger})
+	initRunes := serializedRunes([]openai.ChatCompletionMessageParamUnion{
+		openai.SystemMessage(sys),
+		openai.UserMessage(usr),
+	}) + serializedRunes(toolParams())
+	initTokens := estimatePromptTokens(initRunes, 0, 0)
+	skillBody, ok := skills.Body("saving")
+	if !ok {
+		t.Fatal("saving skill is missing")
+	}
+
+	var bodies []string
+	rounds := 0
+	write := func(w http.ResponseWriter, reasoning string, calls ...testCall) {
+		toolCalls := make([]any, len(calls))
+		for i, call := range calls {
+			toolCalls[i] = map[string]any{
+				"id":   fmt.Sprintf("call_%d_%d", rounds, i+1),
+				"type": "function",
+				"function": map[string]any{
+					"name":      call.name,
+					"arguments": call.arguments,
+				},
+			}
+		}
+		message := map[string]any{
+			"role":       "assistant",
+			"content":    "",
+			"tool_calls": toolCalls,
+		}
+		if reasoning != "" {
+			message["reasoning_content"] = reasoning
+		}
+		reply, _ := json.Marshal(map[string]any{
+			"id":      fmt.Sprintf("chatcmpl-test-%d", rounds),
+			"object":  "chat.completion",
+			"created": 0,
+			"model":   "m",
+			"choices": []any{map[string]any{
+				"index":         0,
+				"message":       message,
+				"finish_reason": "tool_calls",
+			}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(reply)
+	}
+	respond := func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		rounds++
+		switch rounds {
+		case 1:
+			write(w, "",
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":"{{posts}}","new":` +
+						`"<div data-stage=\"one\">{{posts}}</div>"}`,
+				},
+				testCall{name: "say", arguments: `{"text":"working"}`},
+				testCall{name: "load_skill", arguments: `{"name":"saving"}`},
+			)
+		case 2:
+			write(w, strings.Repeat("think ", 650),
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":"<div data-stage=\"one\">{{posts}}</div>",` +
+						`"new":"<div data-stage=\"two\">{{posts}}</div>"}`,
+				},
+			)
+		case 3:
+			write(w, "",
+				testCall{name: "load_skill", arguments: `{"name":"saving"}`},
+				testCall{
+					name: "edit",
+					arguments: `{"target":"html","old":"<div data-stage=\"two\">{{posts}}</div>",` +
+						`"new":"<div data-stage=\"three\">{{posts}}</div>"}`,
+				},
+			)
+		default:
+			write(w, "", testCall{name: "done", arguments: `{"reason":"done"}`})
+		}
+	}
+	srv := httptest.NewServer(mockllm.Streamed(respond))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 6, "")
+	m.contextTokens = int(initTokens) + 1000 + contextRepairHeadroomTokens + 1200
+
+	res, err := m.RunPosts(context.Background(), original, room, []Post{trigger})
+	if err != nil || !res.Done {
+		t.Fatalf("err %v, done %v, want the evicted turn to finish", err, res.Done)
+	}
+	if len(bodies) != 4 {
+		t.Fatalf("requests = %d, want 4", len(bodies))
+	}
+	requestText := func(body string) string {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		var b strings.Builder
+		for _, message := range req.Messages {
+			b.WriteString(message.Content)
+			b.WriteString("\n")
+		}
+		return b.String()
+	}
+	rebased := requestText(bodies[2])
+	for _, want := range []string{
+		"EARLIER WORK THIS TURN", `data-stage="two"`,
+		"already posted in the room: working", "saving was dropped",
+	} {
+		if !strings.Contains(rebased, want) {
+			t.Errorf("rebased prompt is missing %q: %s", want, rebased)
+		}
+	}
+	if strings.Contains(rebased, skillBody) {
+		t.Error("evicted skill body was still in the rebased prompt")
+	}
+	if !strings.Contains(requestText(bodies[3]), skillBody) {
+		t.Error("the evicted skill could not be reloaded")
+	}
+	if !strings.Contains(res.Site.HTML, `data-stage="three"`) {
+		t.Errorf("dependent edit did not land: %q", res.Site.HTML)
+	}
+}
+
+// PromptRunes counts the complete serialized request including the tool
+// definitions, and grows as the round's reply joins the conversation.
+func TestRunPromptRunesCoverToolsAndGrowWithRounds(t *testing.T) {
+	m, closeServer := testChangesetRunner(t)
+	defer closeServer()
+
+	res, err := m.Run(
+		context.Background(),
+		Site{HTML: PostsPlaceholder},
+		Room{},
+		Post{Author: "dave", Body: "make it look like the matrix"},
+	)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Rounds) != 2 {
+		t.Fatalf("rounds = %d, want 2", len(res.Rounds))
+	}
+	first, second := res.Rounds[0].Trace, res.Rounds[1].Trace
+	if first == nil || second == nil {
+		t.Fatal("missing trace")
+	}
+	rawPrompt := len([]rune(res.Messages[0].Content)) + len([]rune(res.Messages[1].Content))
+	toolRunes := serializedRunes(toolParams())
+	if first.PromptRunes <= rawPrompt+toolRunes {
+		t.Errorf("first PromptRunes = %d, want message framing plus tools above %d",
+			first.PromptRunes, rawPrompt+toolRunes)
+	}
+	if second.PromptRunes <= first.PromptRunes {
+		t.Errorf("second PromptRunes = %d, want it larger than the first %d",
+			second.PromptRunes, first.PromptRunes)
+	}
+}
+
+// A provider that rejects parallel_tool_calls gets the round resent without
+// the field, and the runner remembers that for later turns.
+func TestRunFallsBackWithoutParallelToolCalls(t *testing.T) {
+	var bodies []map[string]any
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		if _, hasTools := req["tools"]; hasTools {
+			bodies = append(bodies, req)
+		}
+		if _, ok := req["parallel_tool_calls"]; ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(
+				w,
+				`{"error":{"message":"Unknown parameter: parallel_tool_calls",`+
+					`"type":"invalid_request_error","param":"parallel_tool_calls"}}`,
+			)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+	site := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+	for i := range 2 {
+		if _, err := m.Run(
+			context.Background(), site, Room{}, Post{Body: "mocknoop"},
+		); err != nil {
+			t.Fatalf("Run %d: %v", i+1, err)
+		}
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("requests = %d, want rejected + retry + next turn", len(bodies))
+	}
+	if bodies[0]["parallel_tool_calls"] != true {
+		t.Errorf(
+			"first request parallel_tool_calls = %v, want true",
+			bodies[0]["parallel_tool_calls"],
+		)
+	}
+	for i, body := range bodies[1:] {
+		if _, ok := body["parallel_tool_calls"]; ok {
+			t.Errorf("request %d still carries parallel_tool_calls", i+2)
+		}
+	}
+}
+
+// The provider output token parameter and sampling controls come from config.
+func TestRunSendsConfiguredOutputAndSamplingOptions(t *testing.T) {
+	oldParam, oldTemp := configuredOutputTokenParam, configuredTemperature
+	oldTopP, oldSeed := configuredTopP, configuredSeed
+	t.Cleanup(func() {
+		configuredOutputTokenParam = oldParam
+		configuredTemperature = oldTemp
+		configuredTopP = oldTopP
+		configuredSeed = oldSeed
+	})
+
+	capture := func() map[string]any {
+		t.Helper()
+		var body map[string]any
+		mock := mockllm.Handler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(data, &req)
+			if _, hasTools := req["tools"]; hasTools {
+				body = req
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(data)))
+			mock.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		m := New(
+			openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")),
+			"m", 3, "",
+		)
+		if _, err := m.Run(
+			context.Background(),
+			Site{CSS: "body{margin:0}", HTML: PostsPlaceholder},
+			Room{Model: TurnModel{MaxOutputTokens: 12345}},
+			Post{Body: "mocknoop"},
+		); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return body
+	}
+
+	configuredOutputTokenParam = outputTokenParamMaxCompletionTokens
+	temperature := 0.2
+	configuredTemperature = &temperature
+	topP := 0.9
+	configuredTopP = &topP
+	seed := int64(7)
+	configuredSeed = &seed
+	body := capture()
+	if body["max_completion_tokens"] != float64(12345) ||
+		body["max_tokens"] != nil {
+		t.Errorf("output limit fields = max_completion_tokens %v, max_tokens %v",
+			body["max_completion_tokens"], body["max_tokens"])
+	}
+	if body["temperature"] != 0.2 || body["top_p"] != 0.9 || body["seed"] != float64(7) {
+		t.Errorf("sampling fields = temperature %v, top_p %v, seed %v",
+			body["temperature"], body["top_p"], body["seed"])
+	}
+
+	configuredOutputTokenParam = outputTokenParamMaxTokens
+	configuredTemperature = nil
+	configuredTopP = nil
+	configuredSeed = nil
+	body = capture()
+	if body["max_tokens"] != float64(12345) || body["max_completion_tokens"] != nil {
+		t.Errorf("legacy output limit fields = max_tokens %v, max_completion_tokens %v",
+			body["max_tokens"], body["max_completion_tokens"])
+	}
+	for _, field := range []string{"temperature", "top_p", "seed"} {
+		if _, ok := body[field]; ok {
+			t.Errorf("omitted %s was still sent as %v", field, body[field])
+		}
+	}
+}
+
+// Once the provider rejects tool_choice required, later turns on the same
+// runner start with auto directly.
+func TestRunRemembersToolChoiceRejectionForTheRunnerLifetime(t *testing.T) {
+	var choices []any
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ToolChoice any `json:"tool_choice"`
+		}
+		_ = json.Unmarshal(body, &req)
+		choices = append(choices, req.ToolChoice)
+		if req.ToolChoice == "required" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(
+				w,
+				`{"error":{"message":"invalid value",`+
+					`"type":"invalid_request_error","param":"tool_choice",`+
+					`"code":"unsupported_parameter"}}`,
+			)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+	site := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+	for i := range 2 {
+		if _, err := m.Run(
+			context.Background(), site, Room{}, Post{Body: "mocknoop"},
+		); err != nil {
+			t.Fatalf("Run %d: %v", i+1, err)
+		}
+	}
+	want := []any{"required", "auto", "auto"}
+	if len(choices) != len(want) {
+		t.Fatalf("tool_choice = %v, want %v", choices, want)
+	}
+	for i := range want {
+		if choices[i] != want[i] {
+			t.Errorf("request %d tool_choice = %v, want %v", i+1, choices[i], want[i])
+		}
+	}
+}
+
+// A provider that rejects max_tokens gets max_completion_tokens instead even
+// when its unsupported-field message says "must be" without naming a limit.
+func TestRunFallsBackToMaxCompletionTokensOnMustBeMessage(t *testing.T) {
+	var bodies []map[string]any
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(data, &req)
+		if _, hasTools := req["tools"]; hasTools {
+			bodies = append(bodies, req)
+		}
+		if _, legacy := req["max_tokens"]; legacy {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(
+				w,
+				`{"error":{"message":"max_tokens must be replaced with `+
+					`max_completion_tokens for this model",`+
+					`"type":"invalid_request_error","param":"max_tokens",`+
+					`"code":"invalid_request_error"}}`,
+			)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(data)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+	site := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+	if _, err := m.Run(
+		context.Background(), site, Room{}, Post{Body: "mocknoop"},
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d, want rejected + retry", len(bodies))
+	}
+	if _, ok := bodies[1]["max_completion_tokens"]; !ok {
+		t.Errorf("retry lacks max_completion_tokens: %v", bodies[1])
+	}
+	if _, ok := bodies[1]["max_tokens"]; ok {
+		t.Errorf("retry still carries max_tokens: %v", bodies[1])
+	}
+}
+
+// A provider that rejects max_tokens because the cap is too large is not a
+// reason to switch to max_completion_tokens.
+func TestRunDoesNotFallBackOnMaxTokensCapError(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(data, &req)
+		bodies = append(bodies, req)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(
+			w,
+			`{"error":{"message":"max_tokens is too large: maximum is 8192",`+
+				`"type":"invalid_request_error","param":"max_tokens",`+
+				`"code":"invalid_request_error"}}`,
+		)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+	_, err := m.Run(
+		context.Background(),
+		Site{CSS: "body{margin:0}", HTML: PostsPlaceholder},
+		Room{},
+		Post{Body: "mocknoop"},
+	)
+	if err == nil {
+		t.Fatal("Run succeeded, want the cap error returned")
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("requests = %d, want one request without fallback", len(bodies))
+	}
+}
+
+// A provider that rejects max_tokens gets max_completion_tokens instead, and
+// the runner remembers it.
+func TestRunFallsBackToMaxCompletionTokens(t *testing.T) {
+	var bodies []map[string]any
+	mock := mockllm.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(data, &req)
+		if _, hasTools := req["tools"]; hasTools {
+			bodies = append(bodies, req)
+		}
+		if _, legacy := req["max_tokens"]; legacy {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(
+				w,
+				`{"error":{"message":"Unsupported parameter: 'max_tokens' `+
+					`is not supported with this model. Use 'max_completion_tokens' instead.",`+
+					`"type":"invalid_request_error","param":"max_tokens",`+
+					`"code":"unsupported_parameter"}}`,
+			)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(data)))
+		mock.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	m := New(openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test")), "m", 3, "")
+	site := Site{CSS: "body{margin:0}", HTML: PostsPlaceholder}
+	for i := range 2 {
+		if _, err := m.Run(
+			context.Background(), site, Room{}, Post{Body: "mocknoop"},
+		); err != nil {
+			t.Fatalf("Run %d: %v", i+1, err)
+		}
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("requests = %d, want rejected + retry + next turn", len(bodies))
+	}
+	if _, ok := bodies[0]["max_tokens"]; !ok {
+		t.Error("first request did not start with max_tokens")
+	}
+	for i, body := range bodies[1:] {
+		if _, ok := body["max_completion_tokens"]; !ok {
+			t.Errorf("request %d lacks max_completion_tokens", i+2)
+		}
+		if _, ok := body["max_tokens"]; ok {
+			t.Errorf("request %d still carries max_tokens", i+2)
+		}
 	}
 }

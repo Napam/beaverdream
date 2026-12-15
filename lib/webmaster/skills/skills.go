@@ -1,8 +1,9 @@
 // Package skills holds the how-tos the model reads on demand with
 // load_skill. A body comes back as a tool result, so it stays out of the room
-// log, the page and the system prompt. A body names the built-in module it
-// uses and one short call site, except economy, which teaches the bd.state
-// calls.
+// log, the page and the system prompt. Most bodies name the built-in module
+// they use and one short call site; the state, journal and saving skills teach
+// page calls the runtime already provides, and three teaches the served
+// three.js build.
 package skills
 
 import "strings"
@@ -80,9 +81,29 @@ var All = []Skill{
 		Body:    charactersReference,
 	},
 	{
+		Name:    "three",
+		Summary: "load when the post asks for 3D: a scene, world, camera, lights, models or three.js addons",
+		Body:    threeReference,
+	},
+	{
+		Name:    "ui",
+		Summary: "load when the post asks for buttons, toggles, menus, tabs, sliders or other interactive UI, or a script listens to room events",
+		Body:    uiReference,
+	},
+	{
 		Name:    "economy",
 		Summary: "load when the post asks for coins, prices, upgrades, earning or big numbers; uses bd.state, no import",
 		Body:    economyReference,
+	},
+	{
+		Name:    "journal",
+		Summary: "load when the post asks for chat, votes, logs, feeds or custom shared events, or you change a page with a journal",
+		Body:    journalReference,
+	},
+	{
+		Name:    "saving",
+		Summary: "load when anything must survive a reload or rewrite: position, camera, settings, progress or saved values",
+		Body:    savingReference,
 	},
 }
 

@@ -258,7 +258,7 @@ const (
 	// an ordinary version, so undo and restore treat it like any other.
 	TurnPublish = "publish"
 	// TurnJournal is the admin clearing one journal key, or the server saying
-	// it stored another journal schema than a turn asked for. The page's data
+	// it stored another journal schema than a new version asked for. The page's data
 	// changed under the webmaster, so the room log says so.
 	TurnJournal = "journal"
 	// TurnState is the admin clearing what visitors hold of one key.

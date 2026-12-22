@@ -227,6 +227,9 @@ var JournalRuntime = `<script>
     this.retried = false
     // held collects pushed rows while a read is out. null means no read is.
     this.held = null
+    // again is true when a resync arrived while a read was out: that read may
+    // be older than the change, so another follows it.
+    this.again = false
     // pending is true while a draw waits for the next frame.
     this.pending = false
     this.stale = false
@@ -364,6 +367,7 @@ var JournalRuntime = `<script>
     var self = this
     if (self.stale || self.held) return Promise.resolve()
     self.held = []
+    self.again = false
     return (preloaded || read(self.key)).then(function (d) {
       var held = self.held
       self.held = null
@@ -378,6 +382,7 @@ var JournalRuntime = `<script>
       self.add(d.rows || [])
       self.queueDraw()
       if (held.length) self.receive(held)
+      if (self.again) return self.load()
     }, function () {
       var held = self.held
       self.held = null
@@ -391,6 +396,7 @@ var JournalRuntime = `<script>
         self.retried = true
         setTimeout(function () { if (!self.loaded) self.load() }, 1000)
       }
+      if (self.again) return self.load()
     })
   }
 
@@ -802,7 +808,12 @@ var JournalRuntime = `<script>
     _resync: function () {
       // A read taken at load may predate the change, so start() must not use it.
       for (var p in preloads) preloads[p].missed = true
-      for (var k in cache) if (cache[k].started) cache[k].load()
+      for (var k in cache) {
+        var feed = cache[k]
+        if (!feed.started) continue
+        if (feed.held) feed.again = true
+        else feed.load()
+      }
     },
     // _here and _host are for the live stream: the presence list changed, or
     // this page's host grant did.

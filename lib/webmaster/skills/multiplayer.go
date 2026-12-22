@@ -74,9 +74,7 @@ elect a host or write a presence key; bd.host() is the server lease. A pose
 before the first read is ignored.
 In spawn, use ownRow?.payload to migrate the newest own row, even if it lacks x or y.
 
-The board is one small ordinary log. Drawings, buildings and other things
-players make go in their own items: true journal key (load the journal skill),
-not in the board.
+Things players make do not go in the board: load the journal skill.
 
 Board: net.set(key, value) appends a lasting change. Accepted rows fold in id
 order into the board draw sees; accept gets that same state. Only the host

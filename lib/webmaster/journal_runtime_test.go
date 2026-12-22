@@ -332,6 +332,22 @@ const steps = {
     window.bd._resync()
     await settle()
   },
+  // A resync while a read is out reads once more, because that read may be
+  // older than the change.
+  resyncDuringLoad: async () => {
+    start()
+    await settle()
+    const read = {}
+    state.hold = read
+    const reload = feed.load()
+    state.read = 'match'
+    window.bd._resync()
+    window.bd._resync()
+    read.release()
+    await reload
+    await settle()
+    results.push(movesReads())
+  },
   // The read taken at load is the only read before start, and start takes it
   // instead of reading again. Every declared key is read at load.
   earlyRead: async () => {
@@ -1051,6 +1067,17 @@ func TestJournalRuntimeLatestWindowMatchesAFreshRead(t *testing.T) {
 	}
 	if fresh := decodeList[int64](t, got.Results[1]); !sameIDs(open, fresh) {
 		t.Fatalf("open tab rows = %v, fresh read rows = %v, want the same set", open, fresh)
+	}
+}
+
+func TestJournalRuntimeReadsAgainAfterAResyncDuringALoad(t *testing.T) {
+	got := runRuntime(t, "resyncDuringLoad")
+
+	if want := []int64{6}; !sameIDs(got.IDs, want) {
+		t.Errorf("rows = %v, want %v from the read after the resync", got.IDs, want)
+	}
+	if len(got.Results) != 1 || string(got.Results[0]) != "3" {
+		t.Errorf("reads = %s, want 3: one queued however many resyncs", got.Results)
 	}
 }
 

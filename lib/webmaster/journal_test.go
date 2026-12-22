@@ -15,6 +15,12 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
+// cleanJournalSchema writes a schema into a world with no schema and no rows.
+func cleanJournalSchema(keys []JournalKeyInput) (string, error) {
+	schema, _, err := CleanJournalSchema(keys, nil, nil)
+	return schema, err
+}
+
 func TestCleanJournalSchema(t *testing.T) {
 	raw, err := cleanJournalSchema([]JournalKeyInput{
 		{Name: "moves", Max: 10},
@@ -666,8 +672,8 @@ func TestRefitJournalNoteNamesChangedKeys(t *testing.T) {
 		"art":  {Rules: 1, Rows: 1},
 		"chat": {Rules: 1, Rows: 1},
 	})
-	if note := RefitJournalNote(asked, fitted); !strings.Contains(note, `"art"`) ||
-		strings.Contains(note, `"chat"`) {
+	if note := RefitJournalNote(asked, fitted); !strings.Contains(note, "art") ||
+		strings.Contains(note, "chat") {
 		t.Errorf("note = %q, want art only", note)
 	}
 	if note := RefitJournalNote(asked, asked); note != "" {

@@ -370,18 +370,6 @@ func (h *Handlers) runChangesetHeld(
 				return err
 			}
 			versionID = sql.NullInt64{Int64: version.ID, Valid: true}
-			// The room log is how the webmaster hears that its page and the
-			// stored schema disagree.
-			note := webmaster.RefitJournalNote(res.Site.JournalSchema, version.JournalSchema)
-			if note != "" {
-				if _, err := q.CreateTurn(finishCtx, sqlc.CreateTurnParams{
-					Kind:   webmaster.TurnJournal,
-					Author: "server",
-					Body:   note,
-				}); err != nil {
-					return fmt.Errorf("record the schema note: %w", err)
-				}
-			}
 		}
 		if err := q.FinishTurn(finishCtx, sqlc.FinishTurnParams{
 			Said:       res.Reason,

@@ -21,13 +21,13 @@ DECLARING AND OPENING
   that script.
 - Send every key you keep in each schema write; omitted keys become
   unavailable to the page while their rows remain stored.
-- Raise rules only when old rows would mean something different to the new
+- On an ordinary key (not items), raise rules only when old rows would mean something different to the new
   reduce(); a style or render change keeps the current number. Omit rules to
   keep it. Rows under an older rules number are ignored, so a bump starts a
   fresh game state. Open tabs still running the old code reload themselves,
   and the server refuses their writes until they do. A bump skips past any
   rules number stored rows already carry; the tool result says so.
-- Each key keeps only its newest max rows, and older rows are deleted for
+- Each ordinary key keeps only its newest max rows, and older rows are deleted for
   everyone. At 16 updates a second from 5 players, a few hundred rows covers
   the last few seconds. Split a fast key from a slow one: motion in a key with
   a small max, and anything that must last (seats, scores, chat) in its own
@@ -46,6 +46,9 @@ THINGS PLAYERS MAKE
   digits or _ . / : - and the append replaces that item's row, whoever wrote
   it. rows holds one row per item, oldest write first. To remove a thing,
   write its item with an empty marker in the payload.
+- Replacing several pieces is not atomic: others can see some before the rest.
+- A reducer cannot bring back an overwritten item by ignoring its
+  replacement, because the old row is gone.
 - A removed item's marker still takes a slot, so reuse item names (fixed slots
   or grid cells) instead of a new name for every object.
 - Append only pieces that changed, and stay inside the write allowance.
@@ -59,15 +62,16 @@ THINGS PLAYERS MAKE
 FEED RUNTIME
 - feed.start(reduce, render) loads the rows once; after that the server pushes
   every new row as it is written, so each open page redraws within a moment.
-- reduce(rows) gets the rows of the current match under the current rules,
+- reduce(rows) gets the rows of the current match under the current rules (an
+  items key has no matches),
   oldest first, including your own once they land. It returns any state you
   like; render(state, feed) draws it. Keep render cheap: it runs when rows
   arrive, on the next frame, and a hidden tab renders on a timer, so a title
   or sound set there still fires. For animation, let render store the state
   and draw from a requestAnimationFrame loop, easing other players toward
   their newest position.
-- feed.append(payload) writes one row; feed.newMatch(payload) opens the next
-  match. Both resolve with the stored row, or with null when the server refused
+- feed.append(payload) writes one row; on an ordinary key,
+  feed.newMatch(payload) opens the next match. Both resolve with the stored row, or with null when the server refused
   it (too many writes, a closed match, or a page that is out of date). They
   never throw for that, so no catch is needed. A refusal dispatches
   beaverdream:journal-refused with {key, status, reason} on document, so the
@@ -80,7 +84,7 @@ FEED RUNTIME
   compare Date.now() with a row.
 - reduce re-folds every row in the window, so one row that makes it throw
   stops the draw for everyone until that row is trimmed away or a new match
-  starts. Check a field's type before you use it, and never assume a payload
+  starts, or on an items key until its item is replaced. Check a field's type before you use it, and never assume a payload
   has the keys you expected.
 - bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
   row.visitor is set by the server and cannot be faked; on your own rows it
@@ -93,7 +97,7 @@ FEED RUNTIME
 - Anyone can append anything, so the log is public and untrusted. Never put a
   secret in it. The reducer is the referee: ignore rows that are out of turn,
   illegal or nonsense. It cannot veto one thing: any visitor can open the next
-  match on that key, which starts fresh state for that feed. Offer a rematch
+  match on an ordinary key, which starts fresh state for that feed. Offer a rematch
   control only once the game is over.
 - Generate the layout from a shared seed: a constant, the match number or the
   day. Never pick a different seed in each tab.

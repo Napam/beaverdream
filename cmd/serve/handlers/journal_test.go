@@ -63,13 +63,18 @@ func appendJournalRules(
 	match int64,
 	rules int64,
 	visitor string,
+	item ...string,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{
+	event := map[string]any{
 		"payload": json.RawMessage(payload),
 		"match":   match,
 		"rules":   rules,
-	})
+	}
+	if len(item) > 0 {
+		event["item"] = item[0]
+	}
+	body, err := json.Marshal(event)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

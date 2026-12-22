@@ -3,42 +3,16 @@ package handlers_test
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/Napam/beaverdream/cmd/serve/handlers"
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 	"github.com/Napam/beaverdream/lib/webmaster"
 )
-
-func appendItem(
-	t *testing.T,
-	h http.HandlerFunc,
-	key, item, payload string,
-	match int64,
-	visitor string,
-) *httptest.ResponseRecorder {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"payload": json.RawMessage(payload),
-		"match":   match,
-		"rules":   1,
-		"item":    item,
-	})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/journal/"+key, strings.NewReader(string(body)))
-	req = handlers.WithTestPrincipal(req, visitor, "dave", false, true)
-	req = withURLParam(req, "key", key)
-	rec := httptest.NewRecorder()
-	h(rec, req)
-	return rec
-}
 
 func TestJournalItemsReplaceAndRefuseWithoutDeleting(t *testing.T) {
 	h, queries := setup(t)
@@ -60,7 +34,7 @@ func TestJournalItemsReplaceAndRefuseWithoutDeleting(t *testing.T) {
 		}
 	}
 	post := func(item, payload string, match int64, visitor string) *httptest.ResponseRecorder {
-		return appendItem(t, h.JournalAppend, "art", item, payload, match, visitor)
+		return appendJournalRules(t, h.JournalAppend, "art", payload, match, 1, visitor, item)
 	}
 
 	expect(post("a/1", `{"n":1}`, 0, visitorA), 200, `a/1={"n":1}`)
@@ -94,7 +68,7 @@ func TestRestoreKeepsItemsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	declareJournal(t, queries, `{"art":{"max":5,"rules":1,"items":true}}`)
-	appendItem(t, h.JournalAppend, "art", "a", `{}`, 0, visitorA)
+	appendJournalRules(t, h.JournalAppend, "art", `{}`, 0, 1, visitorA, "a")
 
 	req := withURLParam(
 		withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)),
@@ -109,6 +83,12 @@ func TestRestoreKeepsItemsKeys(t *testing.T) {
 	key := webmaster.ParseJournalSchema(site.JournalSchema)["art"]
 	if site.ID == old.ID || !key.Items || key.Latest || key.Rules != 1 {
 		t.Fatalf("restored key = %+v, want items at rules 1", key)
+	}
+	turns := roomLog(t, queries)
+	if !slices.ContainsFunc(turns, func(turn sqlc.ListRoomLogRow) bool {
+		return turn.Kind == webmaster.TurnJournal && strings.Contains(turn.Body, "art")
+	}) {
+		t.Errorf("room log = %+v, want the refit key named", turns)
 	}
 }
 
@@ -132,12 +112,9 @@ func TestJournalNameIsNeverTheID(t *testing.T) {
 			t.Errorf("appended name = %q, want %q", row.Name, want)
 		}
 	}
-	_, rec := readJournal(t, h.JournalRead, "chat", 0)
-	var out struct {
-		Rows []struct{ Visitor, Name string }
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode: %v", err)
+	out, _ := readJournal(t, h.JournalRead, "chat", 0)
+	if len(out.Rows) != 2 {
+		t.Fatalf("read %d rows, want 2", len(out.Rows))
 	}
 	for _, row := range out.Rows {
 		if row.Name == "" || row.Name == row.Visitor {
@@ -149,7 +126,7 @@ func TestJournalNameIsNeverTheID(t *testing.T) {
 func TestHealKeepsItems(t *testing.T) {
 	h, queries := setup(t)
 	declareJournal(t, queries, `{"artwork":{"max":5,"items":true},"chat":{"max":5}}`)
-	appendItem(t, h.JournalAppend, "artwork", "a", `{}`, 0, visitorA)
+	appendJournalRules(t, h.JournalAppend, "artwork", `{}`, 0, 1, visitorA, "a")
 	appendJournal(t, h.JournalAppend, "chat", `{}`, 0, visitorA)
 
 	h.HealSite(httptest.NewRecorder(), withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)))
@@ -162,12 +139,7 @@ func TestHealKeepsItems(t *testing.T) {
 		chat != 0 {
 		t.Fatalf("after heal: %d items rows and %d ordinary rows, want 1 and 0", art, chat)
 	}
-	turns, err := queries.ListRoomLog(context.Background(), sqlc.ListRoomLogParams{
-		ID_2: math.MaxInt64, Limit: 50,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	turns := roomLog(t, queries)
 	if last := turns[len(turns)-1]; last.Kind != webmaster.TurnHeal ||
 		!strings.Contains(last.Body, "artwork") {
 		t.Errorf("heal turn = %q %q, want the kept key named", last.Kind, last.Body)
@@ -179,7 +151,7 @@ func TestLiveStreamResyncsAfterAHeal(t *testing.T) {
 	h, queries := setup(t)
 	declareJournal(t, queries, `{"artwork":{"max":5,"items":true},"chat":{"max":5}}`)
 	appendJournal(t, h.JournalAppend, "chat", `{}`, 0, visitorA)
-	appendItem(t, h.JournalAppend, "artwork", "a", `{}`, 0, visitorA)
+	appendJournalRules(t, h.JournalAppend, "artwork", `{}`, 0, 1, visitorA, "a")
 
 	live := openLive(t, h, cursor{Version: currentVersion(t, queries), Journal: 2})
 	live.next(t, []string{`"shared":`})

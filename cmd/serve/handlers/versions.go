@@ -54,10 +54,22 @@ func insertVersion(
 	if err != nil {
 		return sqlc.SiteVersion{}, fmt.Errorf("read stored journal rows: %w", err)
 	}
-	params.JournalSchema = webmaster.FitJournalSchema(params.JournalSchema, stored)
+	asked := params.JournalSchema
+	params.JournalSchema = webmaster.FitJournalSchema(asked, stored)
 	version, err := q.CreateSiteVersion(ctx, params)
 	if err != nil {
 		return sqlc.SiteVersion{}, fmt.Errorf("store site version: %w", err)
+	}
+	// The room log is how the webmaster hears that a page and its stored
+	// schema disagree.
+	if note := webmaster.RefitJournalNote(asked, params.JournalSchema); note != "" {
+		if _, err := q.CreateTurn(ctx, sqlc.CreateTurnParams{
+			Kind:   webmaster.TurnJournal,
+			Author: "server",
+			Body:   note,
+		}); err != nil {
+			return sqlc.SiteVersion{}, fmt.Errorf("record the schema note: %w", err)
+		}
 	}
 	// The report is only read for the newest versions, so the counters fall
 	// off with the write. A failed prune leaves extra rows and nothing else,

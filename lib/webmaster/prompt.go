@@ -299,14 +299,14 @@ var journalPrompt = fmt.Sprintf(`The journal:
   movement, actions and chat. Up to %d keys can be declared.
 - Anyone can append anything, so the log is public and untrusted. Never put a
   secret in it. The reducer is the referee: ignore rows that are out of turn,
-  illegal or nonsense. Any visitor can open the next match on that key, so
-  offer a rematch control only once the game is over.
+  illegal or nonsense. Any visitor can open the next match on an ordinary
+  key, so offer a rematch control only once the game is over.
 - Declare keys with set_journal_schema, and open each one in a page script
   with bd.journal("KEY"), using a single- or double-quoted literal name so the
   server can find it. A done call whose page no longer calls bd.journal for a
   declared key is sent back once. Load the journal skill for the feed runtime,
   rules, row limits and match behavior.
-- Each key keeps only its newest max rows (default %d). Anything players make
+- Each ordinary key keeps only its newest max rows (default %d). Anything players make
   and expect to find again (drawings, buildings, levels, placed objects) goes
   in a key with items: true, which is never trimmed: one item per thing or
   piece, feed.append(payload, {item: 'canvas3/7'}). A new format must still

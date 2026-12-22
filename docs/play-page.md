@@ -330,7 +330,7 @@ the shared values; restores keep them and take the old schema.
 - An items key's `max` never goes below its stored item count. When a turn's
   schema is changed to fit rows written while it ran, the same transaction
   records a `journal` turn naming the key, which the webmaster reads in the
-  room log.
+  room log. A restore or undo records the same.
 - An append reads the schema inside its write transaction, so it follows the
   version that is current when the row lands.
 - Heal keeps items rows and clears the other rows. Its room log line names
@@ -340,7 +340,9 @@ the shared values; restores keep them and take the old schema.
 - Every row a page gets (read, push, append answer) carries `name`, the
   writer's current display name, or `someone` for a missing, disabled or
   unnamed identity. It is not stored. Names are cached per world for
-  `journalNameTTL`, so a rename shows within about a minute. `createNet` passes
+  `journalNameTTL`, so a rename reaches rows delivered after about a minute.
+  Rows an open tab already holds keep the old name until it reads the feed
+  again, as on a reload. `createNet` passes
   it to `drawPeer(id, pose, self, name)`.
 - Only keys in the current version's `journal_schema` are writable; visitors
   cannot create keys. Every declared key must be opened by a

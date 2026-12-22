@@ -13,7 +13,7 @@ const (
 	// A feed is read once per page load and pushed on its own, so a key with
 	// a fixed cadence (motion, cops) belongs apart from a rare one (seats,
 	// chat). The cap is high enough that a big game can keep them separate.
-	maxJournalKeys    = 32
+	maxJournalKeys    = 64
 	maxJournalName    = 32
 	maxJournalRows    = 1000
 	defaultJournalMax = 300

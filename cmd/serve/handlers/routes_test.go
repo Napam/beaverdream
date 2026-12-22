@@ -96,16 +96,17 @@ func TestWorldAdminRoutesArePrefixedAndWorking(t *testing.T) {
 	_ = resp.Body.Close()
 
 	handle := in.worldDB(t, in.heroesID)
+	// The instruction is queued and runs after the response.
 	var turnID int64
-	if err := handle.DB.QueryRowContext(
-		context.Background(),
-		`SELECT COALESCE(MAX(id), 0) FROM turns WHERE kind = 'changeset'`,
-	).Scan(&turnID); err != nil {
-		t.Fatalf("newest changeset: %v", err)
-	}
-	if turnID == 0 {
-		t.Fatal("the instruction turn was not stored")
-	}
+	waitFor(t, "the instruction turn", func() bool {
+		if err := handle.DB.QueryRowContext(
+			context.Background(),
+			`SELECT COALESCE(MAX(id), 0) FROM turns WHERE kind = 'changeset'`,
+		).Scan(&turnID); err != nil {
+			t.Fatalf("newest changeset: %v", err)
+		}
+		return turnID != 0
+	})
 
 	resp = admin.get(in.appURLFor("/admin/worlds/heroes/changesets"))
 	if resp.StatusCode != http.StatusOK {

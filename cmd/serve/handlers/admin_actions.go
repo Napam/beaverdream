@@ -121,7 +121,14 @@ func (h *Handlers) SendInstruction(w http.ResponseWriter, r *http.Request) {
 		Author:  adminAuthor(r.Context()),
 		Trigger: trigger,
 	})
-	h.adminDone(w, r, panel, "queued")
+	sse := h.adminDone(w, r, panel, "queued")
+	// The alert card posts here too, and must not clear a draft in the box.
+	if sse == nil || r.FormValue("box") == "" {
+		return
+	}
+	if err := sse.PatchSignals([]byte(`{"_instruction":"","_unsent":false}`)); err != nil {
+		h.logger.Warn("Failed to clear the instruction box", slog.Any("error", err))
+	}
 }
 
 // StopTurn cancels the turn that is running, when it is the one named. The

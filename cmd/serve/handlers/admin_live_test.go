@@ -578,7 +578,7 @@ func TestAdminLiveHoldsARunningTurn(t *testing.T) {
 }
 
 // An admin instruction waiting behind a running turn shows as its own queued
-// row naming the admin, and the form sends on Enter and clears the field.
+// row naming the admin, and only the changesets page has the form to send one.
 func TestAdminChangesetsShowsAWaitingInstruction(t *testing.T) {
 	h, _ := setup(t)
 	h.HoldInstruction("make it pink", "admin (ada)")
@@ -589,8 +589,7 @@ func TestAdminChangesetsShowsAWaitingInstruction(t *testing.T) {
 		"admin (ada)",
 		"make it pink",
 		"1 queued",
-		"requestSubmit()",
-		"elements.instruction.value",
+		`name="also_post"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the changesets page is missing %q", want)
@@ -598,7 +597,7 @@ func TestAdminChangesetsShowsAWaitingInstruction(t *testing.T) {
 	}
 
 	overview := getAdmin(t, h.Admin, "/admin").Body.String()
-	if strings.Contains(overview, "elements.instruction.value") {
+	if strings.Contains(overview, `name="also_post"`) {
 		t.Error("the overview still carries the instruction form")
 	}
 }

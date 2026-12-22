@@ -487,7 +487,7 @@ templ AdminAlerts(groups []AlertGroup, version int64, csrf string, panel Panel) 
 				<form
 					method="post"
 					action={ templ.SafeURL(panel.Action("/changeset")) }
-					data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form'})" }
+					data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form', retry: 'never'})" }
 					data-indicator:_fixing
 				>
 					@csrfInput(csrf)
@@ -583,10 +583,13 @@ templ sitePage(view AdminView) {
 templ adminInstruct(panel Panel, csrf string) {
 	<section class={ adminCard }>
 		<p class={ adminLabel }>talk to Naps</p>
-		<form method="post" action={ templ.SafeURL(panel.Action("/changeset")) } class="mt-2 flex flex-col gap-2" data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form', requestCancellation: 'disabled'}); setTimeout(() => evt.target.elements.instruction.value = '', 0)" } data-indicator:_sending>
+		<form method="post" action={ templ.SafeURL(panel.Action("/changeset")) } class="mt-2 flex flex-col gap-2" data-on:submit={ "if (!$_sending) { $_unsent = true; @post('" + panel.Action("/changeset") + "', {contentType: 'form', retry: 'never'}) }" } data-indicator:_sending>
 			@csrfInput(csrf)
+			<input type="hidden" name="box" value="1"/>
 			<textarea
 				name="instruction"
+				data-bind:_instruction
+				data-attr:readonly="$_sending"
 				rows="3"
 				required
 				maxlength={ strconv.Itoa(webmaster.MaxBodyLen) }
@@ -595,6 +598,9 @@ templ adminInstruct(panel Panel, csrf string) {
 				data-on:keydown="if (evt.key === 'Enter' && !evt.shiftKey && !evt.isComposing) { evt.preventDefault(); evt.target.form.requestSubmit() }"
 				class={ adminInput }
 			></textarea>
+			<p role="alert" data-show="$_unsent && !$_sending" style="display: none" class="text-sm text-red-700 dark:text-red-400">
+				Not sent: the server did not confirm it. Your text is still here.
+			</p>
 			<div class="flex items-center justify-between gap-4">
 				<label class="flex items-center gap-2 text-xs text-gray-500 dark:text-neutral-400">
 					<input type="checkbox" name="also_post" value="1"/>

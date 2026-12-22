@@ -66,6 +66,8 @@ func (h *Handlers) removeWaiting(label, author string) {
 	}
 	h.liveMu.Unlock()
 	h.hub.publish(topicBusy)
+	// An alert repair waits for this row, and no turn may follow to wake it.
+	h.wakeWorker()
 }
 
 // queuePost queues a post for the worker. Posts that arrive while a
@@ -264,6 +266,10 @@ func (h *Handlers) runInstruction(item waitingInstruction) {
 	var triggers []sqlc.Post
 	if item.Trigger != nil {
 		triggers = h.liveOnly(ctx, []sqlc.Post{*item.Trigger})
+		// A reset deleted the post, so the instruction belongs to the old world.
+		if len(triggers) == 0 {
+			return
+		}
 	}
 	_, err := h.runChangesetLocked(ctx, "admin", item.Author, item.Text, triggers)
 	if err != nil && !errors.Is(err, context.Canceled) {

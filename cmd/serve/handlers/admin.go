@@ -158,7 +158,7 @@ func (h *Handlers) adminDone(
 	r *http.Request,
 	panel pages.Panel,
 	message string,
-) {
+) *datastar.ServerSentEventGenerator {
 	h.adminHeaders(w)
 	view, err := h.loadAdmin(r.Context(), panel, message)
 	view.WorldURL = playOrigin(r, h.cfg) + h.worldPath()
@@ -168,12 +168,12 @@ func (h *Handlers) adminDone(
 	}
 	if errors.Is(err, errNoTurn) {
 		http.NotFound(w, r)
-		return
+		return nil
 	}
 	if err != nil {
 		h.logger.Error("Failed to load the admin page", slog.Any("error", err))
 		http.Error(w, "Could not load the admin page", http.StatusInternalServerError)
-		return
+		return nil
 	}
 	if !isDatastar(r) {
 		datastar := h.cfg.DatastarSrc
@@ -183,13 +183,13 @@ func (h *Handlers) adminDone(
 		if err := pages.AdminPage(view, datastar).Render(r.Context(), w); err != nil {
 			h.logger.Error("Failed to render admin page", slog.Any("error", err))
 		}
-		return
+		return nil
 	}
 	var b strings.Builder
 	if err := pages.AdminBody(view).Render(r.Context(), &b); err != nil {
 		h.logger.Error("Failed to render the admin panel", slog.Any("error", err))
 		http.Error(w, "Could not render the admin panel", http.StatusInternalServerError)
-		return
+		return nil
 	}
 	sse := datastar.NewSSE(w, r)
 	if err := sse.PatchElements(
@@ -199,6 +199,7 @@ func (h *Handlers) adminDone(
 	); err != nil {
 		h.logger.Warn("Failed to patch the admin panel", slog.Any("error", err))
 	}
+	return sse
 }
 
 // loadAdmin reads what one page shows, so the first render, a navigation and

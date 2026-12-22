@@ -131,6 +131,132 @@ func (q *Queries) DeleteJournalVisitorMatch(ctx context.Context, arg DeleteJourn
 	return err
 }
 
+const journalBrowse = `-- name: JournalBrowse :many
+SELECT
+  id,
+  visitor,
+  match,
+  rules,
+  item,
+  created_at,
+  SUBSTR(payload, 1, ?1) AS payload,
+  CAST(LENGTH(CAST(payload AS BLOB)) AS INTEGER) AS size
+FROM
+  journal
+WHERE
+  key = ?2
+  AND (CAST(?3 AS INTEGER) = 0 OR match = ?3)
+  AND (CAST(?4 AS TEXT) = '' OR visitor = ?4)
+  AND (CAST(?5 AS INTEGER) = 0 OR id < ?5)
+ORDER BY
+  id DESC
+LIMIT
+  ?6
+`
+
+type JournalBrowseParams struct {
+	Head     int64
+	Key      string
+	Match    int64
+	Visitor  string
+	Before   int64
+	PageSize int64
+}
+
+type JournalBrowseRow struct {
+	ID        int64
+	Visitor   string
+	Match     int64
+	Rules     int64
+	Item      string
+	CreatedAt string
+	Payload   string
+	Size      int64
+}
+
+// A page of one key for the admin browser, newest first, with each payload cut
+// to its first sqlc.arg(head) characters and its full size in bytes. An items
+// row can hold 128 KB, and the browser reads a page every second.
+func (q *Queries) JournalBrowse(ctx context.Context, arg JournalBrowseParams) ([]JournalBrowseRow, error) {
+	rows, err := q.db.QueryContext(ctx, journalBrowse,
+		arg.Head,
+		arg.Key,
+		arg.Match,
+		arg.Visitor,
+		arg.Before,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []JournalBrowseRow
+	for rows.Next() {
+		var i JournalBrowseRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Visitor,
+			&i.Match,
+			&i.Rules,
+			&i.Item,
+			&i.CreatedAt,
+			&i.Payload,
+			&i.Size,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const journalItemBytes = `-- name: JournalItemBytes :one
+SELECT
+  CAST(
+    COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS INTEGER
+  ) AS total,
+  CAST(
+    COALESCE(
+      SUM(
+        CASE
+          WHEN item = ?1 THEN LENGTH(CAST(payload AS BLOB))
+          ELSE 0
+        END
+      ),
+      0
+    ) AS INTEGER
+  ) AS item_bytes
+FROM
+  journal
+WHERE
+  key = ?2
+`
+
+type JournalItemBytesParams struct {
+	Item string
+	Key  string
+}
+
+type JournalItemBytesRow struct {
+	Total     int64
+	ItemBytes int64
+}
+
+// The payload bytes an items key holds, and how many of them belong to one
+// item, so an append can tell what the key would hold after it.
+func (q *Queries) JournalItemBytes(ctx context.Context, arg JournalItemBytesParams) (JournalItemBytesRow, error) {
+	row := q.db.QueryRowContext(ctx, journalItemBytes, arg.Item, arg.Key)
+	var i JournalItemBytesRow
+	err := row.Scan(&i.Total, &i.ItemBytes)
+	return i, err
+}
+
 const journalKeyStats = `-- name: JournalKeyStats :many
 SELECT
   j.key,
@@ -140,8 +266,8 @@ SELECT
   CAST(MIN(j.created_at) AS TEXT) AS first_at,
   CAST(MAX(j.created_at) AS TEXT) AS last_at,
   CAST(COUNT(DISTINCT j.visitor) AS INTEGER) AS visitors,
-  CAST(SUM(LENGTH(j.payload)) AS INTEGER) AS payload_bytes,
-  CAST(MAX(LENGTH(j.payload)) AS INTEGER) AS largest_payload,
+  CAST(SUM(LENGTH(CAST(j.payload AS BLOB))) AS INTEGER) AS payload_bytes,
+  CAST(MAX(LENGTH(CAST(j.payload AS BLOB))) AS INTEGER) AS largest_payload,
   CAST(MIN(j.rules) AS INTEGER) AS min_rules,
   CAST(MAX(j.rules) AS INTEGER) AS max_rules,
   CAST(MAX(j.match) AS INTEGER) AS current_match,

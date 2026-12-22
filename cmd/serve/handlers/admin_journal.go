@@ -19,6 +19,9 @@ import (
 const (
 	// adminJournalPage is how many rows the browser shows at a time.
 	adminJournalPage = 50
+	// adminJournalHead is how much of a payload the browser shows: a whole
+	// ordinary row, the start of a larger one.
+	adminJournalHead = 2048
 	// adminJournalEvery spaces the journal page's live patches. Every append
 	// publishes, and the stats scan every key, so a busy key is shown about
 	// once a second.
@@ -220,7 +223,8 @@ func (h *Handlers) adminJournalBrowse(
 		})
 	}
 	// One extra row says whether an older page exists.
-	rows, err := h.queries.JournalPage(ctx, sqlc.JournalPageParams{
+	rows, err := h.queries.JournalBrowse(ctx, sqlc.JournalBrowseParams{
+		Head:     adminJournalHead,
 		Key:      panel.Key,
 		Match:    panel.Match,
 		Visitor:  panel.Visitor,
@@ -244,6 +248,7 @@ func (h *Handlers) adminJournalBrowse(
 			Item:    row.Item,
 			At:      row.CreatedAt,
 			Payload: row.Payload,
+			Size:    row.Size,
 		})
 	}
 	return browse

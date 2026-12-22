@@ -39,7 +39,8 @@ type JournalMatchView struct {
 }
 
 // JournalRowView is one stored row. The payload is opaque text written by the
-// page, so it is only ever shown as text.
+// page, so it is only ever shown as text. A long one arrives cut, and Size is
+// its whole length in bytes.
 type JournalRowView struct {
 	ID      int64
 	Visitor string
@@ -48,6 +49,7 @@ type JournalRowView struct {
 	Item    string
 	At      string
 	Payload string
+	Size    int64
 }
 
 // JournalBrowse is one page of rows of the picked key, newest first, under
@@ -162,9 +164,14 @@ func clearAction(key string, p Panel) string {
 }
 
 // payloadText shows a payload on one block. Hostile text is safe: templ
-// escapes it, and nothing here reaches innerHTML.
-func payloadText(raw string) string {
-	return strings.TrimSpace(raw)
+// escapes it, and nothing here reaches innerHTML. A payload cut short ends
+// with its full size.
+func payloadText(row JournalRowView) string {
+	text := strings.TrimSpace(row.Payload)
+	if row.Size > int64(len(row.Payload)) {
+		text += "\n... cut, " + payloadSize(row.Size) + " in all"
+	}
+	return text
 }
 
 // holderPath keeps the page's key selection and picks a visitor, or drops

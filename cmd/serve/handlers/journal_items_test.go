@@ -159,3 +159,112 @@ func TestLiveStreamResyncsAfterAHeal(t *testing.T) {
 	h.HealSite(httptest.NewRecorder(), withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)))
 	live.next(t, []string{"bd._resync()"})
 }
+
+// bytesOf is a compact JSON object exactly n bytes long.
+func bytesOf(n int) string {
+	return `{"a":"` + strings.Repeat("a", n-8) + `"}`
+}
+
+// A row of an items key can hold a whole picture; the same row on an
+// ordinary key is refused.
+func TestJournalItemRowsHoldMoreThanOrdinaryRows(t *testing.T) {
+	h, queries := setup(t)
+	declareJournal(t, queries, `{"art":{"max":5,"items":true},"chat":{"max":5}}`)
+	big := bytesOf(100 * 1024)
+
+	rec := appendJournalRules(t, h.JournalAppend, "art", big, 0, 1, visitorA, "pic")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("items append status = %d: %.200s", rec.Code, rec.Body)
+	}
+	out, _ := readJournal(t, h.JournalRead, "art", 0)
+	if len(out.Rows) != 1 || string(out.Rows[0].Payload) != big {
+		t.Fatalf("read back %d rows, want the 100 KB row whole", len(out.Rows))
+	}
+
+	if rec := appendJournal(
+		t,
+		h.JournalAppend,
+		"chat",
+		big,
+		0,
+		visitorA,
+	); rec.Code != http.StatusBadRequest {
+		t.Errorf("ordinary append of 100 KB status = %d, want 400", rec.Code)
+	}
+	tooBig := bytesOf(128*1024 + 1)
+	if rec := appendJournalRules(
+		t,
+		h.JournalAppend,
+		"art",
+		tooBig,
+		0,
+		1,
+		visitorA,
+		"pic2",
+	); rec.Code != http.StatusBadRequest {
+		t.Errorf("items append past the row limit status = %d, want 400", rec.Code)
+	}
+}
+
+// An items key stops growing at its total: a new item or a bigger replacement
+// is refused as full, and a replacement that shrinks always works.
+func TestJournalItemsKeyHasATotalCap(t *testing.T) {
+	h, queries := setup(t)
+	ctx := context.Background()
+	declareJournal(t, queries, `{"art":{"max":200,"items":true}}`)
+	put := func(item string, n int) {
+		t.Helper()
+		_, err := queries.AppendJournal(ctx, sqlc.AppendJournalParams{
+			Key: "art", Visitor: visitorA, Payload: bytesOf(n), Match: 1, Rules: 1, Item: item,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := 128 * 1024
+	for i := range webmaster.MaxItemsBytes/row - 1 {
+		put("big"+strconv.Itoa(i), row)
+	}
+	put("small", 1000)
+	put("extra", 500)
+	post := func(item string, n int) *httptest.ResponseRecorder {
+		return appendJournalRules(t, h.JournalAppend, "art", bytesOf(n), 0, 1, visitorB, item)
+	}
+	refused := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status = %d, want 422 full: %.200s", what, rec.Code, rec.Body)
+		}
+	}
+
+	refused(post("new", row), "a new item past the total")
+	refused(post("small", row), "a replacement that grows past the total")
+	if rec := post("small", 1000); rec.Code != http.StatusOK {
+		t.Errorf("a same-size replacement status = %d, want 200", rec.Code)
+	}
+	if rec := post("big0", 100); rec.Code != http.StatusOK {
+		t.Errorf("a shrinking replacement status = %d, want 200", rec.Code)
+	}
+	if rec := post("new", row); rec.Code != http.StatusOK {
+		t.Errorf("a new item into the room that shrinking freed status = %d, want 200", rec.Code)
+	}
+}
+
+// A push of items rows that adds up to more than liveJournalBytes is a resync,
+// not a script carrying megabytes.
+func TestLiveStreamResyncsWhenTheJournalPushIsLarge(t *testing.T) {
+	h, queries := setup(t)
+	ctx := context.Background()
+	version := currentVersion(t, queries)
+	for i := range 20 {
+		if _, err := queries.AppendJournal(ctx, sqlc.AppendJournalParams{
+			Key: "art", Visitor: visitorA, Payload: bytesOf(128 * 1024), Match: 1, Rules: 1,
+			Item: "pic" + strconv.Itoa(i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	live := openLive(t, h, cursor{Version: version})
+	live.next(t, []string{"bd._resync()"})
+}

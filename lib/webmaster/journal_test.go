@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -216,7 +217,7 @@ func TestMissingJournalKeys(t *testing.T) {
 }
 
 func TestCleanJournalPayload(t *testing.T) {
-	raw, err := CleanJournalPayload(json.RawMessage(`{"cell": 4}`))
+	raw, err := CleanJournalPayload(json.RawMessage(`{"cell": 4}`), false)
 	if err != nil {
 		t.Fatalf("clean: %v", err)
 	}
@@ -224,23 +225,23 @@ func TestCleanJournalPayload(t *testing.T) {
 		t.Errorf("payload = %s, want compact JSON", raw)
 	}
 
-	if _, err := CleanJournalPayload(json.RawMessage(`not json`)); err == nil {
+	if _, err := CleanJournalPayload(json.RawMessage(`not json`), false); err == nil {
 		t.Error("invalid JSON should be rejected")
 	}
 
 	big := `"` + strings.Repeat("a", maxJournalPayload) + `"`
-	if _, err := CleanJournalPayload(json.RawMessage(big)); err == nil {
+	if _, err := CleanJournalPayload(json.RawMessage(big), false); err == nil {
 		t.Error("oversized payload should be rejected")
 	}
 
 	// Exactly the cap fits; one byte more does not.
 	exact := `{"a":"` + strings.Repeat("a", maxJournalPayload-8) + `"}`
-	got, err := CleanJournalPayload(json.RawMessage(exact))
+	got, err := CleanJournalPayload(json.RawMessage(exact), false)
 	if err != nil || len(got) != maxJournalPayload {
 		t.Errorf("payload of %d bytes = %q, %v; want it kept", len(exact), got, err)
 	}
 	over := `{"a":"` + strings.Repeat("a", maxJournalPayload-7) + `"}`
-	if _, err := CleanJournalPayload(json.RawMessage(over)); err == nil {
+	if _, err := CleanJournalPayload(json.RawMessage(over), false); err == nil {
 		t.Errorf("payload of %d bytes should be rejected", len(over))
 	}
 }
@@ -678,5 +679,43 @@ func TestRefitJournalNoteNamesChangedKeys(t *testing.T) {
 	}
 	if note := RefitJournalNote(asked, asked); note != "" {
 		t.Errorf("unchanged note = %q", note)
+	}
+}
+
+// A row of an items key may be longer than one of an ordinary key, up to its
+// own limit.
+func TestCleanJournalPayloadItemsRowLimit(t *testing.T) {
+	row := func(n int) json.RawMessage {
+		return json.RawMessage(`{"a":"` + strings.Repeat("a", n-8) + `"}`)
+	}
+	if _, err := CleanJournalPayload(row(maxItemPayload), true); err != nil {
+		t.Errorf("an items row of %d bytes: %v", maxItemPayload, err)
+	}
+	if _, err := CleanJournalPayload(row(maxItemPayload+1), true); err == nil {
+		t.Error("an items row past its limit should be rejected")
+	}
+	if _, err := CleanJournalPayload(row(maxJournalPayload+1), false); err == nil {
+		t.Error("an ordinary row past its limit should be rejected")
+	}
+}
+
+// The prompt shows a long payload as its size and start, and an ordinary row
+// whole.
+func TestPromptPayloadCutsOnlyLongRows(t *testing.T) {
+	short := json.RawMessage(`{"n":1}`)
+	if got := promptPayload(short); string(got) != string(short) {
+		t.Errorf("short payload = %s, want it unchanged", got)
+	}
+	long := json.RawMessage(`{"data":"` + strings.Repeat("é", 50_000) + `"}`)
+	got := promptPayload(long)
+	if len(got) > 400 || !json.Valid(got) {
+		t.Errorf(
+			"long payload is %d bytes, valid %v; want a short JSON value",
+			len(got),
+			json.Valid(got),
+		)
+	}
+	if !strings.Contains(string(got), strconv.Itoa(len(long))+" bytes") {
+		t.Errorf("long payload %s does not give its size", got)
 	}
 }

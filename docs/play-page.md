@@ -319,6 +319,23 @@ the shared values; restores keep them and take the old schema.
   is never trimmed, on the server or in an open feed. At `max` items a new one
   is refused with 422, `full` to the page, and replacing still works. It has
   no matches, so no visitor can hide the others' work.
+- Row size depends on the key. An ordinary row holds at most
+  `maxJournalPayload` (2048) bytes of payload text. A row of an items key holds
+  `maxItemPayload` (128 KB), so a whole thing is one row and a save is one
+  write. The webmaster compresses big data in the browser (the journal skill
+  has the recipe) and splits one thing over several items only past that
+  limit, which is not atomic. An items key also holds at most `MaxItemsBytes`
+  (8 MB) of payload in all. The append sums the key's payload bytes in its
+  transaction, counting the new row in place of the one it replaces. A new
+  item, or a replacement that grows, past the total is refused 422 `full`,
+  like a key at `max`. A replacement that is the same size or smaller always
+  works. A read returns the whole key, so a full key is a read of about 8 MB.
+- Large rows reach three more places. The request body limit
+  (`maxJournalBody`) is the largest row plus its envelope. A live push stops at
+  `liveJournalBytes` of payload as well as at `liveJournalBatch` rows, and a
+  page that is further behind reads its feeds again. The data page reads each
+  payload cut to 2048 characters with its size in bytes. The prompt shows a
+  payload longer than an ordinary row as its size and first characters.
 - Stored rows limit what a schema write can do. `items` cannot change once a
   key has rows, an items key with rows cannot raise its rules, and it cannot
   be `latest`. Raising an ordinary key's rules reports how many rows the page

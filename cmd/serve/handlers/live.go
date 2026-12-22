@@ -30,6 +30,10 @@ const (
 	// liveJournalBatch is how many rows one push may carry. A page further
 	// behind reads its feeds again instead.
 	liveJournalBatch = 500
+	// liveJournalBytes is how much payload one push may carry. Rows of an
+	// items key are large, so a few of them fill a push the way a crowd of
+	// small rows does.
+	liveJournalBytes = 2 * 1024 * 1024
 )
 
 // liveView is one stream's projection: the cursor the page holds, plus the
@@ -484,7 +488,11 @@ func (h *Handlers) syncJournal(
 		h.logRead("Live stream could not read journal rows", err)
 		return nil
 	}
-	if len(rows) == liveJournalBatch {
+	size := 0
+	for _, row := range rows {
+		size += len(row.Payload)
+	}
+	if len(rows) == liveJournalBatch || size > liveJournalBytes {
 		view.cursor.Journal = newest
 		return sse.ExecuteScript("window.bd && bd._resync()")
 	}

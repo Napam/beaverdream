@@ -308,12 +308,17 @@ var journalPrompt = fmt.Sprintf(`The journal:
   rules, row limits and match behavior.
 - Each ordinary key keeps only its newest max rows (default %d). Anything players make
   and expect to find again (drawings, buildings, levels, placed objects) goes
-  in a key with items: true, which is never trimmed: one item per thing or
-  piece, feed.append(payload, {item: 'canvas3/7'}). A new format must still
-  read the old work. Show people row.name; row.visitor is only for comparing
-  identity and is never drawn. A payload is a JSON
-  object of at most %d bytes. Writes are metered per visitor and key: about %d
-  a second, after a burst of %d.
+  in a key with items: true, which is never trimmed. One thing is one item and
+  one row, so a save is one write that lands whole:
+  feed.append(payload, {item: 'canvas3'}). Compress big data in the browser
+  and mark its format; the journal skill has the recipe. A new format must
+  still read the old work. Show people row.name; row.visitor is only for
+  comparing identity and is never drawn.
+- A payload is a JSON object. A row of an ordinary key holds at most %d
+  bytes, a row of an items key %d KB, and an items key holds %d MB in all.
+  Past the total a new item, or a replacement that grows, is refused with
+  reason full, and the page must tell the player. Writes are metered per
+  visitor and key: about %d a second, after a burst of %d.
 - Here is a plain feed for messages; declare chat with set_journal_schema
   before opening it.
 
@@ -331,7 +336,8 @@ async function sayInChat(text) {
 
   Provide drawChat (draw messages with textContent) and showChatError
   (tell the visitor the message did not land).
-`, maxJournalKeys, defaultJournalMax, maxJournalPayload, JournalRate, JournalBurst)
+`, maxJournalKeys, defaultJournalMax, maxJournalPayload, maxItemPayload/1024,
+	MaxItemsBytes/(1024*1024), JournalRate, JournalBurst)
 
 const systemPromptTail = `- For a joke about one viewer, or anything only the browser can do, write
   JavaScript. The viewer's name is in document.documentElement.dataset.name,

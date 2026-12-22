@@ -21,6 +21,12 @@ const (
 	// this stays a size bound, not a budget: room for a chat line or a game
 	// row with many fields, not for a document.
 	maxJournalPayload = 2048
+	// A row of an items key is one thing a player made, such as a compressed
+	// drawing, so it holds far more. An incompressible 100 KB picture fits.
+	maxItemPayload = 128 * 1024
+	// MaxItemsBytes is all the payload one items key holds, summed over its
+	// rows. A key past it takes no new item and no row that grows.
+	MaxItemsBytes = 8 * 1024 * 1024
 
 	// maxSaveLen is the longest JSON text bd.save keeps for one name. The
 	// browser gives an origin a few megabytes, shared by every name.
@@ -369,8 +375,9 @@ func DroppedJournalWarning(current, next Site) string {
 
 // CleanJournalPayload keeps a journal write small and valid. The server never
 // reads the payload, so this only bounds size and requires a JSON object:
-// a scalar or null would make a page's reducer throw for everyone.
-func CleanJournalPayload(raw json.RawMessage) (string, error) {
+// a scalar or null would make a page's reducer throw for everyone. A row of an
+// items key may be longer than a row of an ordinary key.
+func CleanJournalPayload(raw json.RawMessage, items bool) (string, error) {
 	if len(raw) == 0 {
 		return "{}", nil
 	}
@@ -382,8 +389,12 @@ func CleanJournalPayload(raw json.RawMessage) (string, error) {
 	if len(data) == 0 || data[0] != '{' {
 		return "", fmt.Errorf("payload must be a JSON object")
 	}
-	if len(data) > maxJournalPayload {
-		return "", fmt.Errorf("payload is longer than %d bytes", maxJournalPayload)
+	limit := maxJournalPayload
+	if items {
+		limit = maxItemPayload
+	}
+	if len(data) > limit {
+		return "", fmt.Errorf("payload is longer than %d bytes", limit)
 	}
 	return string(data), nil
 }

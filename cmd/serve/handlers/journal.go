@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	maxJournalBody = 4096
+	// maxJournalBody is the longest request body read: the largest row of an
+	// items key plus the envelope around it.
+	maxJournalBody = 128*1024 + 4096
 	// maxJournalRead matches the largest key the model can declare, so a
 	// first load gets the whole feed instead of its oldest page.
 	maxJournalRead    = 1000
@@ -195,7 +197,6 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 		writeStateError(w, http.StatusBadRequest, "bad event")
 		return
 	}
-	payload, payloadErr := webmaster.CleanJournalPayload(in.Payload)
 
 	// The schema is read in the transaction that writes, so a new version
 	// cannot land between the checks and the row. The mutex makes reading the
@@ -231,6 +232,7 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 				http.StatusConflict, journalRefusedRules, "the page is out of date",
 			}
 		}
+		payload, payloadErr := webmaster.CleanJournalPayload(in.Payload, def.Items)
 		var bad string
 		switch {
 		case payloadErr != nil:
@@ -281,6 +283,21 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if def.Items {
+			held, err := q.JournalItemBytes(r.Context(), sqlc.JournalItemBytesParams{
+				Key: key, Item: in.Item,
+			})
+			if err != nil {
+				return err
+			}
+			// A row that does not grow always fits, even in a key already
+			// past the total.
+			grown := int64(len(payload)) - held.ItemBytes
+			if grown > 0 && held.Total+grown > webmaster.MaxItemsBytes {
+				return &journalRefusal{
+					http.StatusUnprocessableEntity, journalRefusedFull,
+					"this key is full: no more data fits",
+				}
+			}
 			replaced, err := q.DeleteJournalItem(r.Context(), sqlc.DeleteJournalItemParams{
 				Key:  key,
 				Item: in.Item,

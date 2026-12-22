@@ -184,7 +184,7 @@ templ journalBrowse(b *JournalBrowse) {
 								class="text-sky-700 hover:underline dark:text-sky-400"
 							>{ row.Visitor }</a>
 						</p>
-						<pre class={ adminPre + " max-h-40" }>{ payloadText(row.Payload) }</pre>
+						<pre class={ adminPre + " max-h-40" }>{ payloadText(row) }</pre>
 					</li>
 				}
 			</ol>

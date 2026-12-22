@@ -298,6 +298,7 @@ func writePage(b *promptBuilder, site Site) {
 			if len(state.Last) > 0 {
 				b.WriteString(", newest rows of this match:")
 				for _, row := range state.Last {
+					row.Payload = promptPayload(row.Payload)
 					data, err := json.Marshal(row)
 					if err != nil {
 						continue
@@ -320,4 +321,27 @@ func writePage(b *promptBuilder, site Site) {
 	}
 	fmt.Fprintf(&b.Builder, "CHANGES SINCE THE LAST HEAL: %d\n", site.ChangesSinceHeal)
 	b.close()
+}
+
+// promptHead is how much of a long payload the prompt shows.
+const promptHead = 120
+
+// promptPayload keeps a row of an items key from filling the prompt: a payload
+// longer than an ordinary row can be becomes a string with its size and
+// start. A payload is always an object, so the string cannot be mistaken for
+// one.
+func promptPayload(raw json.RawMessage) json.RawMessage {
+	if len(raw) <= maxJournalPayload {
+		return raw
+	}
+	text := fmt.Sprintf(
+		"%d bytes, starts %s",
+		len(raw),
+		strings.ToValidUTF8(string(raw[:promptHead]), ""),
+	)
+	data, err := json.Marshal(text)
+	if err != nil {
+		return json.RawMessage(`"long payload"`)
+	}
+	return data
 }

@@ -290,3 +290,23 @@ func TestAdminOverviewShowsTheNotes(t *testing.T) {
 		t.Error("the overview does not show the notes")
 	}
 }
+
+// A long payload shows cut, with its size, and the page does not carry the
+// rest.
+func TestAdminJournalShowsALongPayloadCut(t *testing.T) {
+	h, queries := setup(t)
+	declareJournal(t, queries, `{"art":{"max":10,"rules":1,"items":true}}`)
+	long := `{"a":"` + strings.Repeat("a", 60_000) + `"}`
+	rec := appendJournalRules(t, h.JournalAppend, "art", long, 0, 1, visitorA, "pic")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("append status = %d", rec.Code)
+	}
+
+	body := getAdmin(t, h.AdminJournal, "/admin/journal?key=art").Body.String()
+	if len(body) > 40_000 {
+		t.Errorf("the page is %d bytes, so it carries the whole payload", len(body))
+	}
+	if !strings.Contains(body, "cut, 60k B in all") {
+		t.Errorf("the cut payload does not say how long it is")
+	}
+}

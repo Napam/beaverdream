@@ -41,23 +41,62 @@ THINGS PLAYERS MAKE
 - Drawings, buildings, levels, placed objects: anything players expect to find
   again goes in an items: true key. Never keep it in an ordinary key, because
   autosaves push older rows out and other players' work is gone.
-- One item per thing, or per piece of a large thing:
-  feed.append(payload, {item: 'canvas3/7'}). The item is 1 to 64 letters,
+- One thing is one item and one row, so a save is one write that lands whole:
+  feed.append(payload, {item: 'canvas3'}). The item is 1 to 64 letters,
   digits or _ . / : - and the append replaces that item's row, whoever wrote
   it. rows holds one row per item, oldest write first. To remove a thing,
   write its item with an empty marker in the payload.
-- Replacing several pieces is not atomic: others can see some before the rest.
+- Compress big data in the browser, then base64 it, and put a format marker
+  in the payload so a later format can still read this one. A drawing falls to
+  a fraction of its size. reduce is synchronous and unpack is not, so keep the
+  rows in reduce, and unpack in render or later, once per row.id.
+  Check fmt and skip a row you do not know.
+
+<script>
+async function pack(value) {
+  const stream = new Blob([JSON.stringify(value)]).stream()
+    .pipeThrough(new CompressionStream('deflate-raw'))
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return { fmt: 'dr1', data: btoa(text) }
+}
+async function unpack(payload) {
+  if (!payload || payload.fmt !== 'dr1' || typeof payload.data !== 'string') return null
+  try {
+    const bytes = Uint8Array.from(atob(payload.data), c => c.charCodeAt(0))
+    const stream = new Blob([bytes]).stream()
+      .pipeThrough(new DecompressionStream('deflate-raw'))
+    return JSON.parse(await new Response(stream).text())
+  } catch (e) {
+    return null
+  }
+}
+</script>
+
+- Split one thing into several items (name/0, name/1) only when it does not
+  fit one row even compressed. Such a save is not atomic: others can see
+  some pieces before the rest, so stamp every piece with one save id and
+  draw the thing only when all its pieces carry the same id.
 - A reducer cannot bring back an overwritten item by ignoring its
   replacement, because the old row is gone.
 - A removed item's marker still takes a slot, so reuse item names (fixed slots
   or grid cells) instead of a new name for every object.
-- Append only pieces that changed, and stay inside the write allowance.
-- The key is never trimmed. max is how many items fit; past it a new item is
-  refused with reason full, while replacing an item still works. Tell the
-  visitor.
+- Append only what changed, and stay inside the write allowance.
+- The key is never trimmed. max is how many items fit, and the system prompt
+  gives the row limit and the total an items key holds. Past max a new item is
+  refused, and past the total a new item or a replacement that grows is too,
+  both with reason full. A replacement that does not grow always works. Tell
+  the visitor.
 - There are no matches, and rules cannot be raised once it has rows. Put a
   format version in the payload and read old formats too, or declare a new key
   name and keep reading the old one.
+- If the page already keeps things players make in ordinary keys, move them
+  instead of copying that pattern. Declare an items key, keep reading the old
+  keys until every thing has been saved again into the new one, write only to
+  the new one, and never drop the old keys while they hold the only copy.
 
 FEED RUNTIME
 - feed.start(reduce, render) loads the rows once; after that the server pushes

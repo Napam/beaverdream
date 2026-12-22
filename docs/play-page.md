@@ -20,6 +20,10 @@ the error beacon. The document is built in `lib/webmaster/site.go`; see
   queued or running, so a model stylesheet cannot move or hide it.
 - `BaseCSS` styles only code-owned markup (posts, the account link) and the
   color variables; the seed's layout lives in the seed's own stylesheet.
+- The account link is fixed in the bottom right corner, so it adds no height to
+  a full-screen page and stays above a full-screen canvas. The top left corner
+  belongs to the progress button. The page's CSS can restyle or move
+  `.beaver-id`.
 - The server replaces `{{name}}` in the model's html with the escaped display
   name, and puts the same name on `<html data-name="...">` so model scripts can
   personalize in the browser.

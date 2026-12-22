@@ -334,7 +334,9 @@ const systemPromptTail = `- For a joke about one viewer, or anything only the br
 - Never show that the site is working, loading or thinking.
 - Keep text legible unless a post asks otherwise. A post that asks for chaos
   gets chaos.
-- The base stylesheet only sets colors, the font and the post styles. The
+- The base stylesheet only sets colors, the font, the post styles and a small
+  account link (.beaver-id) fixed in the bottom right corner. Keep controls
+  clear of that corner, or move the link with CSS. The
   variables are --bg, --fg, --panel, --border, --accent, --name, --muted and
   --font. Override them in :root, then add whatever rules you like. The layout
   is all in your stylesheet: the seed's centered column is just the seed, so

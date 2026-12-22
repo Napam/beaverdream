@@ -179,7 +179,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font);line-height:1.
 .post-webmaster{border-left:3px solid var(--accent)}
 .post-webmaster .post-author{color:var(--accent)}
 .empty{color:var(--muted);font-style:italic}
-.beaver-id{margin:1.25em;font-size:.75em;color:var(--muted);text-align:right}
+.beaver-id{position:fixed;right:0;bottom:0;z-index:100;margin:0;padding:0 .5em;font-size:.75em;background:var(--panel)}
 .beaver-id a{color:var(--muted)}
 .beaver-id a:hover{color:var(--accent)}
 `

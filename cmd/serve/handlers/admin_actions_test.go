@@ -124,7 +124,7 @@ func TestSendInstructionDoesNotCreatePost(t *testing.T) {
 	h, queries := setup(t)
 	ctx := context.Background()
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -161,6 +161,7 @@ func TestSendInstructionRecordsTheAdminWhoSentIt(t *testing.T) {
 	req = handlers.WithTestAdmin(req, "ada-id", "ada")
 	rec := httptest.NewRecorder()
 	h.SendInstruction(rec, req)
+	waitIdle(t, h)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -188,6 +189,7 @@ func TestSendInstructionAlsoPostNamesTheAdmin(t *testing.T) {
 	req.Header.Set("Datastar-Request", "true")
 	req = handlers.WithTestAdmin(req, "ada-id", "ada")
 	h.SendInstruction(httptest.NewRecorder(), req)
+	waitIdle(t, h)
 
 	runs, err := queries.ListChangesets(context.Background(), 10)
 	if err != nil || len(runs) != 1 {
@@ -207,7 +209,7 @@ func TestUndoLastRestoresThePreviousVersion(t *testing.T) {
 		t.Fatalf("current site: %v", err)
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -245,7 +247,7 @@ func TestHealSiteReturnsToTheSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current site: %v", err)
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -333,7 +335,7 @@ func TestHealRecordsATurn(t *testing.T) {
 	h, queries := setup(t)
 	ctx := context.Background()
 
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	rec := postAdmin(t, h.HealSite, "/admin/heal", url.Values{})

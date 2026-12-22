@@ -11,26 +11,55 @@ import (
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 )
 
-// waitingInstruction is an admin instruction queued behind a running turn,
-// with the sender the panel names on its row.
+// waitingInstruction is an admin instruction waiting for a turn, with the
+// sender the panel names on its row. Trigger is the post it was also stored
+// as. Held marks one the worker leaves alone, because the request that listed
+// it runs it itself: an admin retry.
 type waitingInstruction struct {
-	Text   string
-	Author string
+	Text    string
+	Author  string
+	Trigger *sqlc.Post
+	Held    bool
 }
 
-// addWaiting and removeWaiting show an admin instruction as queued while it
-// waits for the changeset lock behind a running turn.
-func (h *Handlers) addWaiting(instruction, author string) {
+// queueInstruction queues an instruction for the worker, which runs one per
+// turn in the order they were queued.
+func (h *Handlers) queueInstruction(item waitingInstruction) {
 	h.liveMu.Lock()
-	h.waiting = append(h.waiting, waitingInstruction{Text: instruction, Author: author})
+	h.waiting = append(h.waiting, item)
+	h.liveMu.Unlock()
+	h.hub.publish(topicBusy)
+	h.wakeWorker()
+}
+
+// takeInstruction removes the oldest instruction the worker runs. It counts as
+// draining until its run begins, so the world never reads idle in between.
+func (h *Handlers) takeInstruction() (waitingInstruction, bool) {
+	h.liveMu.Lock()
+	defer h.liveMu.Unlock()
+	i := slices.IndexFunc(h.waiting, func(w waitingInstruction) bool { return !w.Held })
+	if h.stopped > 0 || i < 0 {
+		return waitingInstruction{}, false
+	}
+	item := h.waiting[i]
+	h.waiting = slices.Delete(h.waiting, i, i+1)
+	h.draining = 1
+	return item, true
+}
+
+// addWaiting and removeWaiting show an admin retry as queued while it waits
+// for the changeset lock behind a running turn.
+func (h *Handlers) addWaiting(label, author string) {
+	h.liveMu.Lock()
+	h.waiting = append(h.waiting, waitingInstruction{Text: label, Author: author, Held: true})
 	h.liveMu.Unlock()
 	h.hub.publish(topicBusy)
 }
 
-func (h *Handlers) removeWaiting(instruction, author string) {
+func (h *Handlers) removeWaiting(label, author string) {
 	h.liveMu.Lock()
 	for i, item := range h.waiting {
-		if item.Text == instruction && item.Author == author {
+		if item.Held && item.Text == label && item.Author == author {
 			h.waiting = append(h.waiting[:i], h.waiting[i+1:]...)
 			break
 		}
@@ -114,8 +143,9 @@ func (h *Handlers) addPending(post sqlc.Post) {
 	})
 }
 
-// worker is the single background runner. It drains the queue, runs one
-// changeset for the batch, and goes back to waiting.
+// worker is the single background runner. It runs one changeset, for the
+// oldest queued instruction or else the batch of queued posts, and goes back
+// to waiting.
 func (h *Handlers) worker() {
 	for {
 		select {
@@ -154,6 +184,14 @@ func (h *Handlers) runPending() {
 	// the lock then clears pending, so its posts cannot run after the reset.
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	// Admin instructions go first, one per turn. The lock is released after
+	// each, and the next wake takes what is left.
+	if item, ok := h.takeInstruction(); ok {
+		h.runInstruction(item)
+		h.wakeWorker()
+		return
+	}
 
 	batch, ok := h.drainPending()
 	if !ok {
@@ -203,7 +241,7 @@ func (h *Handlers) runPending() {
 		return
 	}
 	h.beginRun("post", h.postAuthorNames(context.Background(), batch))
-	_, err := h.runChangesetHeld(ctx, "post", "", batch)
+	_, err := h.runChangesetHeld(ctx, "post", "", "", batch)
 	cancel(nil)
 	h.clearRun()
 	h.endRun(err)
@@ -216,6 +254,20 @@ func (h *Handlers) runPending() {
 			slog.Int("batch", len(batch)),
 			slog.Any("error", err),
 		)
+	}
+}
+
+// runInstruction runs one queued instruction. Needs h.mu.
+func (h *Handlers) runInstruction(item waitingInstruction) {
+	defer h.clearDraining()
+	ctx := context.Background()
+	var triggers []sqlc.Post
+	if item.Trigger != nil {
+		triggers = h.liveOnly(ctx, []sqlc.Post{*item.Trigger})
+	}
+	_, err := h.runChangesetLocked(ctx, "admin", item.Author, item.Text, triggers)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		h.logger.Error("Instruction failed", slog.Any("error", err))
 	}
 }
 
@@ -244,7 +296,7 @@ func (h *Handlers) liveOnly(ctx context.Context, batch []sqlc.Post) []sqlc.Post 
 	return kept
 }
 
-// stopWork cancels the model call in flight and drops the queue, so a reset
+// stopWork cancels the model call in flight and drops the queues, so a reset
 // does not wait minutes for a turn it is about to delete. Nothing new starts
 // until every reset that called this has resumed.
 func (h *Handlers) stopWork(cause error) {
@@ -252,6 +304,7 @@ func (h *Handlers) stopWork(cause error) {
 	h.stopped++
 	h.pending = nil
 	h.pendingRepair = nil
+	h.waiting = slices.DeleteFunc(h.waiting, func(w waitingInstruction) bool { return !w.Held })
 	h.draining = 0
 	cancel := h.cancelRun
 	h.cancelRun = nil
@@ -293,14 +346,15 @@ func (h *Handlers) stopTurn(turnID int64) bool {
 	return true
 }
 
-// resumeWork lets the worker run again. A post that arrived during the reset
+// resumeWork lets the worker run again. Work that arrived during the reset
 // is still queued, and its wake was used up, so it gets one now.
 func (h *Handlers) resumeWork() {
 	h.liveMu.Lock()
 	if h.stopped > 0 {
 		h.stopped--
 	}
-	queued := h.stopped == 0 && (len(h.pending) > 0 || h.pendingRepair != nil)
+	queued := h.stopped == 0 &&
+		(len(h.pending) > 0 || len(h.waiting) > 0 || h.pendingRepair != nil)
 	h.liveMu.Unlock()
 	if queued {
 		h.wakeWorker()
@@ -341,7 +395,7 @@ func (h *Handlers) interactiveWorkWaiting() bool {
 	return len(h.pending) > 0 || len(h.waiting) > 0 || h.pendingRepair != nil
 }
 
-// oldestPendingID is the lowest id among queued posts, or zero.
+// oldestPendingID is the lowest id among posts waiting for a turn, or zero.
 func (h *Handlers) oldestPendingID() int64 {
 	h.liveMu.Lock()
 	defer h.liveMu.Unlock()
@@ -349,6 +403,11 @@ func (h *Handlers) oldestPendingID() int64 {
 	for _, post := range h.pending {
 		if oldest == 0 || post.ID < oldest {
 			oldest = post.ID
+		}
+	}
+	for _, item := range h.waiting {
+		if item.Trigger != nil && (oldest == 0 || item.Trigger.ID < oldest) {
+			oldest = item.Trigger.ID
 		}
 	}
 	return oldest

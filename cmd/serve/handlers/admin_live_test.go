@@ -166,18 +166,8 @@ func TestAdminLivePatchesTheInspectorAndCharts(t *testing.T) {
 // posts back to itself. Only a changeset opens.
 func TestAdminTurnPageShowsOneTurn(t *testing.T) {
 	h, queries := setup(t)
-	postAdmin(
-		t,
-		h.SendInstruction,
-		"/admin/changeset",
-		url.Values{"instruction": {"mockedit first"}},
-	)
-	postAdmin(
-		t,
-		h.SendInstruction,
-		"/admin/changeset",
-		url.Values{"instruction": {"mocknoop second"}},
-	)
+	sendInstruction(t, h, url.Values{"instruction": {"mockedit first"}})
+	sendInstruction(t, h, url.Values{"instruction": {"mocknoop second"}})
 	turns, err := queries.ListChangesets(context.Background(), 10)
 	if err != nil || len(turns) != 2 {
 		t.Fatalf("turns = %d, err = %v", len(turns), err)

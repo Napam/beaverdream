@@ -81,9 +81,9 @@ func (h *Handlers) HealSite(w http.ResponseWriter, r *http.Request) {
 	h.adminDone(w, r, h.panel(pages.PageSite), "the site went back to the seed")
 }
 
-// SendInstruction sends a free-form instruction straight to the model. It can
-// also store the instruction as a real post, which is useful for setting up a
-// mood without pretending to be a visitor.
+// SendInstruction queues a free-form instruction for the model and answers at
+// once. It can also store the instruction as a real post, which is useful for
+// setting up a mood without pretending to be a visitor.
 func (h *Handlers) SendInstruction(w http.ResponseWriter, r *http.Request) {
 	if !h.requireAdmin(w, r) {
 		return
@@ -116,20 +116,17 @@ func (h *Handlers) SendInstruction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := h.runChangeset(r.Context(), "admin", instruction, trigger)
-	switch {
-	case err != nil:
-		h.adminDone(w, r, panel, "changeset failed: "+err.Error())
-	case res.Changed:
-		h.adminDone(w, r, panel, "changed: "+res.Reason)
-	default:
-		h.adminDone(w, r, panel, "no change: "+res.Reason)
-	}
+	h.queueInstruction(waitingInstruction{
+		Text:    instruction,
+		Author:  adminAuthor(r.Context()),
+		Trigger: trigger,
+	})
+	h.adminDone(w, r, panel, "queued")
 }
 
 // StopTurn cancels the turn that is running, when it is the one named. The
 // turn ends as an error labeled "stopped by admin", the page stays as it was,
-// and posts that queued meanwhile still get their turn. It does not take h.mu:
+// and what queued meanwhile still gets its turn. It does not take h.mu:
 // the running turn holds it, so waiting there would wait for the thing to stop.
 func (h *Handlers) StopTurn(w http.ResponseWriter, r *http.Request) {
 	if !h.requireAdmin(w, r) {

@@ -160,8 +160,8 @@ func (h *Handlers) HoldPost(post sqlc.Post) {
 	h.liveMu.Unlock()
 }
 
-// HoldInstruction shows an admin instruction as waiting for a turn, the way a
-// real one does while it waits for the changeset lock.
+// HoldInstruction shows an admin instruction as waiting for a turn without the
+// worker running it.
 func (h *Handlers) HoldInstruction(text, author string) { h.addWaiting(text, author) }
 
 // TableCountsForTest counts the rows of every table, so a test can check
@@ -347,6 +347,9 @@ func SetChangesetTimeoutForTest(d time.Duration) func() {
 	changesetTimeout = d
 	return func() { changesetTimeout = old }
 }
+
+// IdleForTest reports that nothing is queued or running.
+func (h *Handlers) IdleForTest() bool { return !h.hasWork() }
 
 // SetBeforeRoomLoadForTest pauses a reserved turn before it reads the room.
 func SetBeforeRoomLoadForTest(fn func(int64)) func() {

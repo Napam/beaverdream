@@ -186,21 +186,19 @@ func TestResetCancelsASummaryAfterTurnDeadline(t *testing.T) {
 			t.Fatalf("create post: %v", err)
 		}
 	}
-	restore := handlers.SetChangesetTimeoutForTest(time.Millisecond)
+	const deadline = 500 * time.Millisecond
+	restore := handlers.SetChangesetTimeoutForTest(deadline)
 	t.Cleanup(restore)
 
-	turnDone := make(chan struct{})
-	go func() {
-		defer close(turnDone)
-		postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
-			"instruction": {"make it pink"},
-		})
-	}()
+	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+		"instruction": {"make it pink"},
+	})
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the summary never started")
 	}
+	time.Sleep(deadline)
 	resetDone := make(chan struct{})
 	go func() {
 		defer close(resetDone)
@@ -211,11 +209,7 @@ func TestResetCancelsASummaryAfterTurnDeadline(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("reset waited for the summary after the turn deadline")
 	}
-	select {
-	case <-turnDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the admin turn did not finish after the summary was canceled")
-	}
+	waitIdle(t, h)
 	if site, err := queries.CurrentSite(ctx); err != nil || site.ID != 1 {
 		t.Errorf("site after reset = %+v, err %v; want the seed", site, err)
 	}
@@ -249,13 +243,9 @@ func TestResetCancelsASummaryInProgress(t *testing.T) {
 		}
 	}
 
-	turnDone := make(chan struct{})
-	go func() {
-		defer close(turnDone)
-		postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
-			"instruction": {"make it pink"},
-		})
-	}()
+	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+		"instruction": {"make it pink"},
+	})
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -271,11 +261,7 @@ func TestResetCancelsASummaryInProgress(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("reset waited for the summary in progress")
 	}
-	select {
-	case <-turnDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the admin turn did not finish after the summary was canceled")
-	}
+	waitIdle(t, h)
 	if site, err := queries.CurrentSite(ctx); err != nil || site.ID != 1 {
 		t.Errorf("site after reset = %+v, err %v; want the seed", site, err)
 	}
@@ -359,9 +345,7 @@ func TestCompactionStopsBetweenChunksWhenWorkIsWaiting(t *testing.T) {
 	}
 	h.HoldPost(createdPostRow(queued))
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
-		"instruction": {"make it pink"},
-	})
+	rec := sendInstructionAhead(t, h, url.Values{"instruction": {"make it pink"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin changeset status = %d", rec.Code)
 	}

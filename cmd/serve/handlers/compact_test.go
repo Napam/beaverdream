@@ -111,7 +111,7 @@ func TestCompactionReplacesTheHistoryWithOneMessage(t *testing.T) {
 		}
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -129,7 +129,7 @@ func TestCompactionReplacesTheHistoryWithOneMessage(t *testing.T) {
 		t.Error("summary is empty")
 	}
 
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 	turns, err := queries.ListChangesets(ctx, 10)
@@ -176,9 +176,7 @@ func TestCompactionLeavesQueuedPostsOut(t *testing.T) {
 	}
 	h.HoldPost(createdPostRow(queued))
 
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
-		"instruction": {"make it pink"},
-	})
+	sendInstructionAhead(t, h, url.Values{"instruction": {"make it pink"}})
 	summary, err := queries.GetLatestSummary(ctx)
 	if err != nil {
 		t.Fatalf("no summary was written: %v", err)
@@ -237,7 +235,7 @@ func TestFailedSummaryStillLandsTheTurn(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 
@@ -312,7 +310,7 @@ func TestCompactionTriggersOnTokenEstimate(t *testing.T) {
 		}
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -370,7 +368,7 @@ func TestCompactionUsesTheProvidersPromptTokens(t *testing.T) {
 			estimate, budget)
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 	if rec.Code != http.StatusOK {
@@ -416,7 +414,7 @@ func TestCompactionFallsBackToTheRuneEstimate(t *testing.T) {
 		last = row
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 	if rec.Code != http.StatusOK {
@@ -504,7 +502,7 @@ func TestCompactionChainsTheSummary(t *testing.T) {
 	}
 
 	first := create(5)
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 	firstSummary, err := queries.GetLatestSummary(ctx)
@@ -517,7 +515,7 @@ func TestCompactionChainsTheSummary(t *testing.T) {
 	}
 
 	second := create(5)
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 	secondSummary, err := queries.GetLatestSummary(ctx)
@@ -554,7 +552,7 @@ func TestCompactionFiresAtDefaultThresholds(t *testing.T) {
 		}
 	}
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -588,7 +586,7 @@ func TestRoomLogKeepsEveryTurnBelowTheBackstop(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"mocknoop"},
 	})
 
@@ -626,7 +624,7 @@ func TestCompactionSkipsWhenThePageAloneIsOverBudget(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {

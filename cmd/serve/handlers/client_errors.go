@@ -280,7 +280,9 @@ func (h *Handlers) runQueuedRepair() bool {
 		slog.Int64("version_id", current.ID),
 		slog.String("instruction", repair.Instruction),
 	)
-	if _, err := h.runChangesetLocked(ctx, autoRepairOrigin, repair.Instruction, nil); err != nil {
+	if _, err := h.runChangesetLocked(
+		ctx, autoRepairOrigin, autoRepairAuthor, repair.Instruction, nil,
+	); err != nil {
 		h.logger.Error("Alert repair failed", slog.Any("error", err))
 	}
 	return true

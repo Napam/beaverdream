@@ -379,9 +379,11 @@ Economy keeps `bd.state.price` parity with Go's `RecipeTotal` in
 
 ## Queue and worker
 
-- Changesets from posts run in the background through each world's worker,
-  which coalesces a burst into one rewrite; admin changesets stay synchronous
-  so the flash message works.
+- Posts and admin instructions run in the background through each world's
+  worker. A burst of posts is coalesced into one rewrite. Instructions run one
+  per turn, in send order, ahead of waiting posts and alert repairs, so the
+  request answers "queued" at once. The queue is in memory: reset drops it,
+  stopping a turn leaves it, and a failure shows on the stored turn.
 - The world's `h.mu` serializes both, the worker takes it before draining
   pending, and the timeout starts after the lock. Reset therefore cannot run a
   batch of posts it just deleted.

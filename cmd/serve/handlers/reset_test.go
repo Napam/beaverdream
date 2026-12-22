@@ -236,7 +236,7 @@ func TestResetClearsCompactedMemory(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if _, err := queries.GetLatestSummary(ctx); err != nil {

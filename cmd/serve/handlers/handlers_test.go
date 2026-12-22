@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,6 +158,55 @@ func postAdmin(
 	req = withAdmin(req)
 	rec := httptest.NewRecorder()
 	h(rec, req)
+	return rec
+}
+
+// sendInstruction sends an admin instruction and waits for the worker to run
+// it and anything queued behind it.
+func sendInstruction(
+	t *testing.T,
+	h *handlers.Handlers,
+	form url.Values,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", form)
+	waitIdle(t, h)
+	return rec
+}
+
+func waitIdle(t *testing.T, h *handlers.Handlers) {
+	t.Helper()
+	waitFor(t, "the queued turns", h.IdleForTest)
+}
+
+// sendInstructionAhead sends an instruction while a post is held in the queue,
+// and returns once its turn is over, with the post's turn paused before it
+// reads the room.
+func sendInstructionAhead(
+	t *testing.T,
+	h *handlers.Handlers,
+	form url.Values,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	var turns atomic.Int32
+	next, release := make(chan struct{}), make(chan struct{})
+	restore := handlers.SetBeforeRoomLoadForTest(func(int64) {
+		if turns.Add(1) == 2 {
+			close(next)
+			<-release
+		}
+	})
+	t.Cleanup(func() {
+		close(release)
+		h.Close()
+		restore()
+	})
+	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", form)
+	select {
+	case <-next:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the held post never got its turn")
+	}
 	return rec
 }
 

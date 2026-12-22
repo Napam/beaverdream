@@ -88,7 +88,7 @@ func TestCompactionSummarizesOldestChunksWithinBudget(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -164,7 +164,7 @@ func TestCompactionRetriesATruncatedSummaryWithASmallerChunk(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -239,7 +239,7 @@ func TestCompactionHalvesOnContextLimitError(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -298,9 +298,7 @@ func TestCompactionStopsRetryingWhenWorkIsWaiting(t *testing.T) {
 	}
 	h.HoldPost(createdPostRow(queued))
 
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
-		"instruction": {"make it pink"},
-	})
+	rec := sendInstructionAhead(t, h, url.Values{"instruction": {"make it pink"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin changeset status = %d", rec.Code)
 	}
@@ -330,7 +328,7 @@ func TestCompactionCapsTotalSummaryCalls(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"make it pink"},
 	})
 	if rec.Code != http.StatusOK {
@@ -519,7 +517,7 @@ func TestCompactionAccountsForPageGrowth(t *testing.T) {
 			t.Fatalf("create post %d: %v", i, err)
 		}
 	}
-	rec := postAdmin(t, h.SendInstruction, "/admin/changeset", url.Values{
+	rec := sendInstruction(t, h, url.Values{
 		"instruction": {"HUGE page"},
 	})
 	if rec.Code != http.StatusOK {

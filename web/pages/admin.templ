@@ -583,7 +583,7 @@ templ sitePage(view AdminView) {
 templ adminInstruct(panel Panel, csrf string) {
 	<section class={ adminCard }>
 		<p class={ adminLabel }>talk to Naps</p>
-		<form method="post" action={ templ.SafeURL(panel.Action("/changeset")) } class="mt-2 flex flex-col gap-2" data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form'}); setTimeout(() => evt.target.elements.instruction.value = '', 0)" } data-indicator:_sending>
+		<form method="post" action={ templ.SafeURL(panel.Action("/changeset")) } class="mt-2 flex flex-col gap-2" data-on:submit={ "@post('" + panel.Action("/changeset") + "', {contentType: 'form', requestCancellation: 'disabled'}); setTimeout(() => evt.target.elements.instruction.value = '', 0)" } data-indicator:_sending>
 			@csrfInput(csrf)
 			<textarea
 				name="instruction"

@@ -320,7 +320,7 @@ func TestRetryAnswersTheQueuedPostsAfterAnAdminTurnRanFirst(t *testing.T) {
 	req.Header.Set("Datastar-Request", "true")
 	req = handlers.WithTestAdmin(req, "ada-id", "ada")
 	h.SendInstruction(httptest.NewRecorder(), req)
-	h.RunPending()
+	waitIdle(t, h)
 
 	runs, err := queries.ListChangesets(ctx, 10)
 	if err != nil || len(runs) != 3 {

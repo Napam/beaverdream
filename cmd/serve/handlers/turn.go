@@ -27,48 +27,14 @@ var changesetTimeout = env.GetEnvPositiveDuration("TURN_TIMEOUT", time.Hour)
 // reads the room.
 var beforeRoomLoad func(turnID int64)
 
-// runChangeset runs one admin changeset and waits for it. It takes h.mu, then starts
-// the timeout, so time spent queued behind another changeset does not eat the
-// model's budget.
-func (h *Handlers) runChangeset(
-	ctx context.Context,
-	origin string,
-	instruction string,
-	triggerPost *sqlc.Post,
-) (webmaster.Result, error) {
-	var triggers []sqlc.Post
-	if triggerPost != nil {
-		triggers = []sqlc.Post{*triggerPost}
-	}
-	return h.runChangesetBatch(ctx, origin, instruction, triggers)
-}
-
-// runChangesetBatch is runChangeset for a set of triggers: a coalesced burst, or the posts
-// a retried turn answered.
-func (h *Handlers) runChangesetBatch(
-	ctx context.Context,
-	origin string,
-	instruction string,
-	triggers []sqlc.Post,
-) (webmaster.Result, error) {
-	sender := adminAuthor(ctx)
-	if origin == "admin" {
-		h.addWaiting(instruction, sender)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if origin == "admin" {
-		h.removeWaiting(instruction, sender)
-	}
-	return h.runChangesetLocked(ctx, origin, instruction, triggers)
-}
-
 // runChangesetLocked runs one changeset with h.mu held. A caller that has to read the
 // rows behind the triggers takes the lock itself, so a reset cannot slip
-// between the read and the run.
+// between the read and the run. sender names who an instruction is from; a
+// post turn is named after its posts instead.
 func (h *Handlers) runChangesetLocked(
 	ctx context.Context,
 	origin string,
+	sender string,
 	instruction string,
 	triggers []sqlc.Post,
 ) (webmaster.Result, error) {
@@ -80,25 +46,23 @@ func (h *Handlers) runChangesetLocked(
 	defer h.clearRun()
 
 	runAuthors := postAuthors(triggers)
-	switch origin {
-	case "admin":
-		runAuthors = []string{adminAuthor(ctx)}
-	case autoRepairOrigin:
-		runAuthors = []string{autoRepairAuthor}
+	if origin != "post" {
+		runAuthors = []string{sender}
 	}
 	h.beginRun(origin, runAuthors)
-	res, err := h.runChangesetHeld(ctx, origin, instruction, triggers)
+	res, err := h.runChangesetHeld(ctx, origin, sender, instruction, triggers)
 	h.endRun(err)
 	return res, err
 }
 
-// runChangesetHeld is runChangeset with h.mu already held. triggerPosts is empty for admin
-// instructions, which never become posts. A burst arrives as several triggers.
-// On a model error the site is left alone; a partial rewrite is worse than no
-// rewrite.
+// runChangesetHeld is runChangesetLocked for a run that has already begun.
+// triggerPosts is empty for admin instructions, which never become posts. A
+// burst arrives as several triggers. On a model error the site is left alone; a
+// partial rewrite is worse than no rewrite.
 func (h *Handlers) runChangesetHeld(
 	ctx context.Context,
 	origin string,
+	sender string,
 	instruction string,
 	triggerPosts []sqlc.Post,
 ) (webmaster.Result, error) {
@@ -130,10 +94,8 @@ func (h *Handlers) runChangesetHeld(
 	if origin == "admin" || origin == autoRepairOrigin {
 		turnBody = instruction
 	}
-	authors := []string{adminAuthor(ctx)}
-	if origin == autoRepairOrigin {
-		authors = []string{autoRepairAuthor}
-	} else if origin != "admin" && len(triggerPosts) > 0 {
+	authors := []string{sender}
+	if origin == "post" {
 		authors = h.postAuthorNames(ctx, triggerPosts)
 	}
 	var turn sqlc.Turn

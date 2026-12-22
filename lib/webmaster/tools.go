@@ -195,7 +195,7 @@ func (e *editor) apply(name, arguments string) string {
 		}
 		current := e.site
 		schema, notes, err := CleanJournalSchema(
-			*in.Keys, ParseJournalSchema(current.JournalSchema), current.JournalRulesUsed,
+			*in.Keys, ParseJournalSchema(current.JournalSchema), current.JournalStored,
 		)
 		if err != nil {
 			return "rejected: " + err.Error()

@@ -62,6 +62,8 @@ World set:
   migration time so nobody is paid for the past.
 - `000005_turn_alert_source.sql`: the reporter and page stamp on alerts, and
   the changeset origin used to identify repairs.
+- `000006_journal_item.sql`: `journal.item`, empty on every row that is not in
+  an items key, unique per key otherwise.
 
 Registry set:
 

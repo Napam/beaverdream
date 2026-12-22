@@ -29,7 +29,10 @@ RESTORE SAFELY
   validate each field before drawing with it.
 - A save is this browser's own copy. Other visitors never see it, and another
   browser starts fresh. Shared things go in state or the journal, and counts
-  that matter (coins, items) in visitor state.
+  that matter (coins, items) in visitor state. Things players make for others
+  to find (drawings, buildings, levels) go in an items: true journal key, one
+  item per piece, appending only pieces that changed; a new format must still
+  read old work. Load the journal skill.
 
     var view = bd.load('view', { tab: 'map', zoom: 1 })
     if (typeof view.zoom !== 'number' || view.zoom < 0.5 || view.zoom > 4) view.zoom = 1

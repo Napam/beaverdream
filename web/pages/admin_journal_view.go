@@ -11,6 +11,8 @@ import (
 type JournalKeyView struct {
 	Key      string
 	Declared bool
+	// Items marks a declared key that keeps one row per item and never trims.
+	Items bool
 	// Max and Rules are the declared trim and rules number. Zero when the key
 	// is not declared.
 	Max   int
@@ -43,6 +45,7 @@ type JournalRowView struct {
 	Visitor string
 	Match   int64
 	Rules   int64
+	Item    string
 	At      string
 	Payload string
 }

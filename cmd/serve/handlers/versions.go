@@ -49,6 +49,12 @@ func insertVersion(
 	q *sqlc.Queries,
 	params sqlc.CreateSiteVersionParams,
 ) (sqlc.SiteVersion, error) {
+	// Every version is written here, so none can trim or hide stored items.
+	stored, err := readJournalStored(ctx, q)
+	if err != nil {
+		return sqlc.SiteVersion{}, fmt.Errorf("read stored journal rows: %w", err)
+	}
+	params.JournalSchema = webmaster.FitJournalSchema(params.JournalSchema, stored)
 	version, err := q.CreateSiteVersion(ctx, params)
 	if err != nil {
 		return sqlc.SiteVersion{}, fmt.Errorf("store site version: %w", err)

@@ -53,8 +53,9 @@ Put me and hooks in the options: they are in place before the core starts the
 feeds. Call net.round before the first frame when the page uses rounds.
 
 Hooks, set in the options or assigned later. spawn(me, ownRow) runs once your own pose
-is restored, to place or clamp it. drawPeer(id, pose, self) draws every body,
-including yours. drop(id) removes a body. board() returns the defaults.
+is restored, to place or clamp it. drawPeer(id, pose, self, name) draws every
+body, including yours; label it with name, never id. name is missing until that
+visitor's first pose lands. drop(id) removes a body. board() returns the defaults.
 accept(key, value, visitor, state) returns false for an illegal turn.
 draw(board, actors, host) draws shared state once per frame. actors is always
 an array. act(payload,
@@ -72,6 +73,10 @@ tab. Presence comes from bd.here() with the existing pose-age fallback. Never
 elect a host or write a presence key; bd.host() is the server lease. A pose
 before the first read is ignored.
 In spawn, use ownRow?.payload to migrate the newest own row, even if it lacks x or y.
+
+The board is one small ordinary log. Drawings, buildings and other things
+players make go in their own items: true journal key (load the journal skill),
+not in the board.
 
 Board: net.set(key, value) appends a lasting change. Accepted rows fold in id
 order into the board draw sees; accept gets that same state. Only the host

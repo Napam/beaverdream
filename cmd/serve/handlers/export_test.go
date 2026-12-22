@@ -90,7 +90,7 @@ func AuthForTest(h *Handlers, next http.Handler, id, name string, admin bool) ht
 	})
 }
 
-// JournalState and JournalRulesUsed expose what the prompt and the schema tool
+// JournalState and JournalStored expose what the prompt and the schema tool
 // get about the journal, without running a model.
 func (h *Handlers) JournalState(
 	ctx context.Context,
@@ -99,8 +99,8 @@ func (h *Handlers) JournalState(
 	return h.journalState(ctx, schema)
 }
 
-func (h *Handlers) JournalRulesUsed(ctx context.Context) map[string]int {
-	return h.journalRulesUsed(ctx)
+func (h *Handlers) JournalStored(ctx context.Context) map[string]webmaster.JournalStored {
+	return h.journalStored(ctx)
 }
 
 // ExecForTest runs raw SQL on the handler's database, so a test can make a
@@ -382,3 +382,6 @@ func LockPostStatsForTest(worldID string) func() {
 	var once sync.Once
 	return func() { once.Do(mu.Unlock) }
 }
+
+// Registry is the registry a test world resolves names in.
+func (h *Handlers) Registry() *registry.Registry { return h.reg }

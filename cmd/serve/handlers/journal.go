@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Napam/beaverdream/db/world/generated/sqlc"
+	"github.com/Napam/beaverdream/lib/registry"
 	"github.com/Napam/beaverdream/lib/webmaster"
 	"github.com/go-chi/chi/v5"
 )
@@ -38,7 +40,25 @@ const (
 	journalRefusedGone    = "gone"
 	journalRefusedClosed  = "closed"
 	journalRefusedFailed  = "failed"
+	journalRefusedFull    = "full"
 )
+
+// errJournalFull is an append of a new item to an items key that holds max.
+var errJournalFull = errors.New("this key is full: no new items fit")
+
+const (
+	// journalNameTTL is how long a resolved display name is reused, so a
+	// stream pushing many rows does not read the registry for each. A renamed
+	// player shows the old name for at most this long.
+	journalNameTTL = time.Minute
+	// journalNameFallback is shown for a writer with no usable name.
+	journalNameFallback = "someone"
+)
+
+type journalNameEntry struct {
+	name  string
+	until time.Time
+}
 
 // journalBucket is one visitor's short-term write allowance for one key.
 type journalBucket struct {
@@ -52,6 +72,8 @@ type journalRow struct {
 	ID      int64           `json:"id"`
 	Key     string          `json:"key"`
 	Visitor string          `json:"visitor"`
+	Name    string          `json:"name"`
+	Item    string          `json:"item,omitempty"`
 	Payload json.RawMessage `json:"payload"`
 	Match   int64           `json:"match"`
 	Rules   int64           `json:"rules"`
@@ -76,11 +98,52 @@ func journalRowFrom(row sqlc.Journal) journalRow {
 		ID:      row.ID,
 		Key:     row.Key,
 		Visitor: row.Visitor,
+		Item:    row.Item,
 		Payload: payload,
 		Match:   row.Match,
 		Rules:   row.Rules,
 		At:      row.CreatedAt,
 	}
+}
+
+// namedJournalRows is rows as a page gets them, each with its writer's current
+// display name.
+func (h *Handlers) namedJournalRows(ctx context.Context, rows []sqlc.Journal) []journalRow {
+	out := make([]journalRow, len(rows))
+	for i, row := range rows {
+		out[i] = journalRowFrom(row)
+		out[i].Name = h.journalName(ctx, row.Visitor)
+	}
+	return out
+}
+
+// journalName is the display name a page shows for a writer. Unlike
+// authorName it never falls back to the id.
+func (h *Handlers) journalName(ctx context.Context, id string) string {
+	h.journalNamesMu.Lock()
+	defer h.journalNamesMu.Unlock()
+	now := h.now()
+	if entry, ok := h.journalNames[id]; ok && now.Before(entry.until) {
+		return entry.name
+	}
+	name := journalNameFallback
+	if h.reg != nil && id != "" {
+		identity, err := h.reg.GetIdentity(ctx, id)
+		switch {
+		case err == nil:
+			if !identity.Disabled() && identity.DisplayName != "" {
+				name = identity.DisplayName
+			}
+		case !errors.Is(err, registry.ErrNotFound):
+			// A failed read is not remembered.
+			return name
+		}
+	}
+	if h.journalNames == nil {
+		h.journalNames = make(map[string]journalNameEntry)
+	}
+	h.journalNames[id] = journalNameEntry{name: name, until: now.Add(journalNameTTL)}
+	return name
 }
 
 // publicVisitor is what a world row carries: the identity id itself. One
@@ -122,6 +185,7 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 		Payload json.RawMessage `json:"payload"`
 		Match   int64           `json:"match"`
 		Rules   int64           `json:"rules"`
+		Item    string          `json:"item"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
@@ -143,6 +207,18 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
 		writeStateError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var badItem string
+	switch {
+	case def.Items && !webmaster.ValidJournalItem(in.Item):
+		badItem = "an items key needs an item: 1 to 64 letters, digits or _ . / : -"
+	case !def.Items && in.Item != "":
+		badItem = "only an items key takes an item"
+	}
+	if badItem != "" {
+		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
+		writeStateError(w, http.StatusBadRequest, badItem)
 		return
 	}
 	if !h.allowJournalWrite(visitor, key) {
@@ -169,6 +245,13 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 	if match <= 0 {
 		match = current
 	}
+	// An items key has no matches, so nobody can hide everyone's work.
+	if def.Items && match > current {
+		h.stateMu.Unlock()
+		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
+		writeStateError(w, http.StatusBadRequest, "an items key has no matches")
+		return
+	}
 	if match < current || match > current+1 {
 		h.stateMu.Unlock()
 		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedClosed)
@@ -190,18 +273,31 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if def.Items {
+			replaced, err := q.DeleteJournalItem(r.Context(), sqlc.DeleteJournalItemParams{
+				Key:  key,
+				Item: in.Item,
+			})
+			if err != nil {
+				return err
+			}
+			if replaced == 0 && latest.RowCount >= int64(def.Max) {
+				return errJournalFull
+			}
+		}
 		stored, err := q.AppendJournal(r.Context(), sqlc.AppendJournalParams{
 			Key:     key,
 			Visitor: visitorID,
 			Payload: payload,
 			Match:   match,
 			Rules:   rules,
+			Item:    in.Item,
 		})
 		row = stored
 		return err
 	})
 	appended := err == nil
-	if appended {
+	if appended && !def.Items {
 		err = h.queries.TrimJournal(r.Context(), sqlc.TrimJournalParams{
 			Key:    key,
 			Offset: int64(def.Max),
@@ -214,6 +310,11 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 		h.hub.publish(topicJournal)
 		countVersion(r.Context(), h.logger, h.queries, site.ID, statJournal, key)
 	}
+	if errors.Is(err, errJournalFull) {
+		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedFull)
+		writeStateError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if err != nil {
 		if !appended {
 			h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedFailed)
@@ -225,7 +326,7 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(journalRowFrom(row))
+	_ = json.NewEncoder(w).Encode(h.namedJournalRows(r.Context(), []sqlc.Journal{row})[0])
 }
 
 // JournalRead returns the newest events when since is 0, or the events after a
@@ -299,10 +400,7 @@ func (h *Handlers) JournalRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]journalRow, len(rows))
-	for i, row := range rows {
-		out[i] = journalRowFrom(row)
-	}
+	out := h.namedJournalRows(r.Context(), rows)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -385,6 +483,7 @@ func (h *Handlers) journalState(
 					ID:      row.ID,
 					Visitor: row.Visitor,
 					Match:   int(row.Match),
+					Item:    row.Item,
 					Payload: row.Payload,
 				})
 			}
@@ -394,25 +493,31 @@ func (h *Handlers) journalState(
 	return state
 }
 
-// journalRulesUsed is the highest rules number stored under every key that
-// has rows, declared or not. The schema tool reads it so a rules bump never
-// lands on a number older rows already carry.
-func (h *Handlers) journalRulesUsed(ctx context.Context) map[string]int {
-	used, err := h.readJournalRulesUsed(ctx)
+// journalStored describes the stored rows of every key that has any, declared
+// or not. The schema tool reads it so a schema write never hides them.
+func (h *Handlers) journalStored(ctx context.Context) map[string]webmaster.JournalStored {
+	stored, err := readJournalStored(ctx, h.queries)
 	if err != nil {
-		h.logger.Error("Failed to read journal rules", slog.Any("error", err))
+		h.logger.Error("Failed to read stored journal rows", slog.Any("error", err))
 	}
-	return used
+	return stored
 }
 
-func (h *Handlers) readJournalRulesUsed(ctx context.Context) (map[string]int, error) {
-	rows, err := h.queries.JournalRulesUsed(ctx)
+func readJournalStored(
+	ctx context.Context,
+	q *sqlc.Queries,
+) (map[string]webmaster.JournalStored, error) {
+	rows, err := q.JournalStored(ctx)
 	if err != nil {
 		return nil, err
 	}
-	used := make(map[string]int, len(rows))
+	stored := make(map[string]webmaster.JournalStored, len(rows))
 	for _, row := range rows {
-		used[row.Key] = int(row.Rules)
+		stored[row.Key] = webmaster.JournalStored{
+			Rules: int(row.Rules),
+			Rows:  int(row.RowCount),
+			Items: row.HasItems != 0,
+		}
 	}
-	return used, nil
+	return stored, nil
 }

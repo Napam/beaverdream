@@ -155,7 +155,7 @@ func (h *Handlers) adminJournal(
 			continue
 		}
 		byKey[key] = pages.JournalKeyView{
-			Key: key, Declared: true, Max: def.Max, Rules: def.Rules, Match: 1,
+			Key: key, Declared: true, Items: def.Items, Max: def.Max, Rules: def.Rules, Match: 1,
 		}
 	}
 	for _, s := range stats {
@@ -241,6 +241,7 @@ func (h *Handlers) adminJournalBrowse(
 			Visitor: row.Visitor,
 			Match:   row.Match,
 			Rules:   row.Rules,
+			Item:    row.Item,
 			At:      row.CreatedAt,
 			Payload: row.Payload,
 		})

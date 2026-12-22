@@ -106,6 +106,7 @@ var JournalRuntime = `<script>
     if (status === 401) return 'unauthorized'
     if (status === 404) return 'gone'
     if (status === 409) return 'rules'
+    if (status === 422) return 'full'
     if (status === 429 || status === 0) return 'slow'
     return 'failed'
   }
@@ -210,6 +211,9 @@ var JournalRuntime = `<script>
     // latest is true for a feed that keeps one row per visitor, so an append
     // replaces that visitor's earlier row instead of growing the window.
     this.latest = !!def.latest
+    // items is true for a feed that keeps one row per item and is never
+    // trimmed.
+    this.items = !!def.items
     this.rows = []
     this.seen = {}
     this.reduce = null
@@ -237,15 +241,16 @@ var JournalRuntime = `<script>
     document.dispatchEvent(new CustomEvent('beaverdream:stale', { detail: { key: this.key } }))
   }
 
-  // replace applies a latest key's one-row-per-visitor rule to a row the
-  // client already holds, the same rule the server applies in the append's
-  // transaction. It reports false when a newer row for that visitor is already
-  // here, so an append answer that lands after a push from another tab cannot
-  // roll the visitor back.
+  // replace applies the one-row rule of a latest key (per visitor) or an items
+  // key (per item) to a row the client already holds, the same rule the server
+  // applies in the append's transaction. It reports false when a newer row is
+  // already here, so an append answer that lands after a push from another tab
+  // cannot roll it back.
   Journal.prototype.replace = function (row) {
+    var by = this.items ? 'item' : 'visitor'
     for (var i = this.rows.length - 1; i >= 0; i--) {
       var old = this.rows[i]
-      if (old.visitor !== row.visitor) continue
+      if (old[by] !== row[by]) continue
       if (old.id > row.id) return false
       this.rows.splice(i, 1)
       delete this.seen[old.id]
@@ -254,9 +259,9 @@ var JournalRuntime = `<script>
   }
 
   // add merges rows without ever repeating one, keeps them in id order, and
-  // trims to max, the same window the server keeps. A latest feed replaces the
-  // visitor's earlier row, so a long-open tab folds the same set a reloaded one
-  // gets from its read.
+  // trims to max, the same window the server keeps. A latest or items feed
+  // replaces the earlier row, so a long-open tab folds the same set a reloaded
+  // one gets from its read.
   Journal.prototype.add = function (rows) {
     var changed = false
     for (var i = 0; i < rows.length; i++) {
@@ -265,7 +270,7 @@ var JournalRuntime = `<script>
       if (this.seen[row.id]) continue
       this.seen[row.id] = 1
       if (row.match !== this.match || row.rules !== this.rules) continue
-      if (this.latest && !this.replace(row)) continue
+      if ((this.latest || this.items) && !this.replace(row)) continue
       this.rows.push(row)
       changed = true
     }
@@ -280,7 +285,7 @@ var JournalRuntime = `<script>
   // history a reloaded one gets. A late echo of a dropped row sorts to the
   // front and falls off again here.
   Journal.prototype.trim = function () {
-    if (this.max <= 0 || this.rows.length <= this.max) return
+    if (this.items || this.max <= 0 || this.rows.length <= this.max) return
     var drop = this.rows.splice(0, this.rows.length - this.max)
     for (var i = 0; i < drop.length; i++) delete this.seen[drop[i].id]
   }
@@ -392,7 +397,8 @@ var JournalRuntime = `<script>
   // append resolves with the stored row, or with null when the server
   // refused it for a reason that is not a bug in the page: a closed match
   // reloads the feed, other rules reload the page, too fast or no name drops
-  // the write. Every refusal also fires beaverdream:journal-refused once with
+  // the write, and a full items key takes no new item. Every refusal also fires
+  // beaverdream:journal-refused once with
   // its key, status and a short reason, so a page that writes every frame can
   // back off instead of dropping rows silently. A payload the server rejects
   // is the page's own mistake, so it is reported, and the promise still
@@ -402,7 +408,8 @@ var JournalRuntime = `<script>
     var self = this
     if (self.stale) return Promise.resolve(null)
     var match = (opts && opts.match) || self.match
-    var body = JSON.stringify({ payload: payload, match: match, rules: self.rules })
+    var item = opts && opts.item
+    var body = JSON.stringify({ payload: payload, match: match, rules: self.rules, item: item })
     return fetch(url('/journal/' + encodeURIComponent(self.key)), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

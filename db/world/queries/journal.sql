@@ -1,8 +1,8 @@
 -- name: AppendJournal :one
 INSERT INTO
-  journal (key, visitor, payload, match, rules)
+  journal (key, visitor, payload, match, rules, item)
 VALUES
-  (?, ?, ?, ?, ?)
+  (?, ?, ?, ?, ?, ?)
 RETURNING
   *;
 
@@ -51,10 +51,12 @@ WHERE
 
 -- name: TrimJournal :exec
 -- Keep the newest ? rows for a key. Older rows fall off, so one key cannot
--- grow without bound.
+-- grow without bound. A row with an item is never trimmed, whatever schema the
+-- page is on.
 DELETE FROM journal
 WHERE
   journal.key = ?1
+  AND journal.item = ''
   AND journal.id <= COALESCE(
     (
       SELECT
@@ -63,6 +65,7 @@ WHERE
         journal j
       WHERE
         j.key = ?1
+        AND j.item = ''
       ORDER BY
         j.id DESC
       LIMIT
@@ -87,13 +90,15 @@ ORDER BY
 LIMIT
   ?;
 
--- name: JournalRulesUsed :many
--- The highest rules number stored under each key, declared or not. A restore
--- or a dropped key can leave rows stamped above the current schema, and a
--- rules bump must clear them.
+-- name: JournalStored :many
+-- What the stored rows of each key say, declared or not: the highest rules
+-- number, how many rows there are and whether they are items. A schema write
+-- must not hide or trim them.
 SELECT
   key,
-  CAST(MAX(rules) AS INTEGER) AS rules
+  CAST(MAX(rules) AS INTEGER) AS rules,
+  CAST(COUNT(*) AS INTEGER) AS row_count,
+  CAST(MAX(item <> '') AS INTEGER) AS has_items
 FROM
   journal
 GROUP BY
@@ -121,6 +126,15 @@ WHERE
   key = ?
   AND visitor = ?
   AND match = ?;
+
+-- name: DeleteJournalItem :execrows
+-- An append to an items key replaces the earlier row of the same item,
+-- whoever wrote it.
+DELETE FROM journal
+WHERE
+  key = ?
+  AND item = ?
+  AND item <> '';
 
 -- name: JournalKeyStats :many
 -- One row per key that has rows, declared or not. Every aggregate is bounded
@@ -211,7 +225,8 @@ SELECT
   j.payload,
   j.match,
   j.rules,
-  j.created_at
+  j.created_at,
+  j.item
 FROM
   journal j
 WHERE

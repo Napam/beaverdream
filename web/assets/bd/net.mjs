@@ -311,14 +311,14 @@ export function createNet(feeds, options = {}) {
     publishPose(now)
     for (const id of here) {
       if (id === bd.visitor) {
-        if (restored) H.drawPeer(id, me, true)
+        if (restored) H.drawPeer(id, me, true, targets.get(id)?.name)
         continue
       }
       const r = targets.get(id)
       if (!r || now - r.ms > 8000) continue
       const p = ease(peers, id, r.payload, k)
       next.set(id, p)
-      H.drawPeer(id, p, false)
+      H.drawPeer(id, p, false, r.name)
     }
     for (const id of peers.keys()) if (!next.has(id)) H.drop(id)
     peers = next

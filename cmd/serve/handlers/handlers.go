@@ -138,6 +138,9 @@ type Handlers struct {
 	// stateCooldown is the gap between one browser's writes to one key.
 	stateCooldown time.Duration
 	journalBucket map[string]*journalBucket
+	// journalNames caches the display names journal rows carry.
+	journalNamesMu sync.Mutex
+	journalNames   map[string]journalNameEntry
 	// alertSeen collapses repeated browser errors from one visitor into one
 	// event each.
 	alertSeen map[alertKey]time.Time

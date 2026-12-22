@@ -309,6 +309,25 @@ the shared values; restores keep them and take the old schema.
   the append's transaction, so each visitor keeps one row there. An open feed
   replaces that visitor's row too, on load and on every live append, so an open
   tab and a reloaded one fold the same visitors.
+- An `items` key holds what players make (drawings, buildings, levels). Every
+  append names an `item` (`ValidJournalItem`: 1 to 64 safe characters) and
+  replaces that item's row, whoever wrote it, in the same transaction. The key
+  is never trimmed, on the server or in an open feed. At `max` items a new one
+  is refused with 422, `full` to the page, and replacing still works. It has
+  no matches, so no visitor can hide the others' work.
+- Stored rows limit what a schema write can do. `items` cannot change once a
+  key has rows, an items key with rows cannot raise its rules, and it cannot
+  be `latest`. Raising an ordinary key's rules reports how many rows the page
+  stops seeing. Every version write (turn, publish, restore, undo, heal) goes
+  through `insertVersion`, which makes the schema agree with the rows
+  (`FitJournalSchema`): a restored version cannot make an items key trim or
+  hide them, though a version that lacks the key does not show it. The trim
+  query also skips any row with an item.
+- Every row a page gets (read, push, append answer) carries `name`, the
+  writer's current display name, or `someone` for a missing, disabled or
+  unnamed identity. It is not stored. Names are cached per world for
+  `journalNameTTL`, so a rename shows within about a minute. `createNet` passes
+  it to `drawPeer(id, pose, self, name)`.
 - Only keys in the current version's `journal_schema` are writable; visitors
   cannot create keys. Every declared key must be opened by a
   `bd.journal("key")` call in the page (the bare word in prose does not
@@ -322,9 +341,10 @@ the shared values; restores keep them and take the old schema.
 - A feed reads its rows once, and retries a failed first read once. The
   runtime starts that read at load and `start()` uses it, then the stream
   pushes every new row after that, so nothing polls.
-- The feed keeps the same newest `max` rows the server trims to, so a reloaded
-  tab and a long-open tab fold the same history, and it folds a burst once per
-  frame. A hidden tab renders on a timer, because it parks animation frames.
+- Outside items keys, the feed keeps the same newest `max` rows the server
+  trims to, so a reloaded tab and a long-open tab fold the same history. It
+  folds a burst once per frame. A hidden tab renders on a timer, because it
+  parks animation frames.
 - Every row carries `ms`, its `at` parsed to server unix ms, whether it came
   from a read, a push or the append's answer. Compare it with `bd.now()` for
   clock skew; never parse `at` or use `Date.now()` with a row time.

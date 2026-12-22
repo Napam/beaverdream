@@ -488,10 +488,9 @@ func (h *Handlers) syncJournal(
 		view.cursor.Journal = newest
 		return sse.ExecuteScript("window.bd && bd._resync()")
 	}
-	out := make([]journalRow, len(rows))
-	for i, row := range rows {
-		out[i] = journalRowFrom(row)
-		view.cursor.Journal = row.ID
+	out := h.namedJournalRows(ctx, rows)
+	if len(rows) > 0 {
+		view.cursor.Journal = rows[len(rows)-1].ID
 	}
 	// json.Marshal escapes <, > and &, so a payload cannot close the script.
 	data, err := json.Marshal(out)

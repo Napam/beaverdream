@@ -28,7 +28,8 @@ const config = JSON.stringify({
     moves: { match: 1, rules: 1, latest: scenario.startsWith('example') },
     cut: { match: 1, rules: 1, max: 3 },
     ...(scenario.startsWith('example') ? { board: { match: 1, rules: 1, max: 1000 }, acts: { match: 1, rules: 1, max: 60 }, sim: { match: 1, rules: 1, max: 5 } } : {}),
-    ...(scenario.startsWith('latest') ? { spot: { match: 1, rules: 1, max: 3, latest: true } } : {})
+    ...(scenario.startsWith('latest') ? { spot: { match: 1, rules: 1, max: 3, latest: true } } : {}),
+    ...(scenario === 'items' ? { art: { match: 1, rules: 1, max: 2, items: true } } : {})
   }
 })
 
@@ -698,6 +699,20 @@ const steps = {
     results.push(window.bd.host())
     window.bd._host(false)
   },
+  // An items key keeps one row per item whoever wrote it, never trims, and an
+  // older row cannot replace a newer one.
+  items: async () => {
+    const art = window.bd.journal('art')
+    art.start((rows) => rows, () => {})
+    await settle()
+    const piece = (id, item, visitor) => ({ ...spotRow(id, visitor), key: 'art', item: item })
+    window.bd._rows([piece(11, 'a', 'me'), piece(12, 'b', 'me'), piece(13, 'c', 'me'), piece(14, 'a', 'bo')])
+    window.bd._rows([piece(10, 'b', 'bo')])
+    await settle()
+    results.push(art.rows.filter((r) => r.item).map((r) => r.id))
+    state.post = 422
+    results.push(await art.append({}, { item: 'd' }))
+  },
   // bd.host is the server's grant: false at load, true while the stream
   // says so, and false again the moment it says no.
   host: async () => {
@@ -1036,6 +1051,25 @@ func TestJournalRuntimeLatestWindowMatchesAFreshRead(t *testing.T) {
 	}
 	if fresh := decodeList[int64](t, got.Results[1]); !sameIDs(open, fresh) {
 		t.Fatalf("open tab rows = %v, fresh read rows = %v, want the same set", open, fresh)
+	}
+}
+
+func TestJournalRuntimeKeepsOneRowPerItem(t *testing.T) {
+	got := runRuntime(t, "items")
+
+	var ids []int64
+	if err := json.Unmarshal(got.Results[0], &ids); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{12, 13, 14}; !sameIDs(ids, want) {
+		t.Errorf("rows = %v, want %v", ids, want)
+	}
+	if len(got.Refusals) != 1 || got.Refusals[0].Reason != "full" || len(got.Reports) != 0 {
+		t.Errorf(
+			"refusals = %+v, reports = %+v, want one full and no report",
+			got.Refusals,
+			got.Reports,
+		)
 	}
 }
 

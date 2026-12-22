@@ -503,9 +503,12 @@ func TestDoneKeepsAProseEditWhenTheCallStays(t *testing.T) {
 // keeping the declared number keeps the old rows.
 func TestJournalSchemaSkipsStoredRules(t *testing.T) {
 	site := Site{
-		HTML:             journalPage,
-		JournalSchema:    `{"moves":{"max":300,"rules":1}}`,
-		JournalRulesUsed: map[string]int{"moves": 3, "chat": 2},
+		HTML:          journalPage,
+		JournalSchema: `{"moves":{"max":300,"rules":1}}`,
+		JournalStored: map[string]JournalStored{
+			"moves": {Rules: 3, Rows: 9},
+			"chat":  {Rules: 2, Rows: 1},
+		},
 	}
 
 	ed := newEditor(site)
@@ -528,8 +531,8 @@ func TestJournalSchemaSkipsStoredRules(t *testing.T) {
 
 	ed = newEditor(site)
 	result = ed.run("set_journal_schema", `{"keys":[{"name":"moves","rules":7}]}`)
-	if result != "ok" {
-		t.Fatalf("bump past the floor = %q, want ok", result)
+	if !strings.HasPrefix(result, "ok (") || !strings.Contains(result, "9 stored rows") {
+		t.Fatalf("bump past the floor = %q, want ok with the hidden rows counted", result)
 	}
 	if got := ParseJournalSchema(ed.site.JournalSchema)["moves"].Rules; got != 7 {
 		t.Fatalf("rules = %d, want 7 as asked", got)
@@ -546,8 +549,11 @@ func TestJournalSchemaSkipsStoredRules(t *testing.T) {
 	}
 
 	ed = newEditor(Site{
-		JournalSchema:    `{"moves":{"max":300,"rules":1}}`,
-		JournalRulesUsed: map[string]int{"moves": 3, "chat": 2},
+		JournalSchema: `{"moves":{"max":300,"rules":1}}`,
+		JournalStored: map[string]JournalStored{
+			"moves": {Rules: 3, Rows: 9},
+			"chat":  {Rules: 2, Rows: 1},
+		},
 	})
 	result = ed.run("set_journal_schema", `{"keys":[{"name":"fresh"}]}`)
 	if result != "ok" || ParseJournalSchema(ed.site.JournalSchema)["fresh"].Rules != 1 {
@@ -604,5 +610,38 @@ func TestPagePromptShowsJournalRows(t *testing.T) {
 func TestJournalRuntimeKnowsTheClosedMatchText(t *testing.T) {
 	if !strings.Contains(JournalRuntime, `'`+JournalMatchClosed+`'`) {
 		t.Fatal("the runtime does not match the server's closed-match text")
+	}
+}
+
+// Items rows are what players made: no schema write may trim or hide them.
+func TestJournalSchemaProtectsStoredItems(t *testing.T) {
+	site := Site{
+		HTML:          journalPage,
+		JournalSchema: `{"moves":{"max":300,"rules":1,"items":true}}`,
+		JournalStored: map[string]JournalStored{
+			"moves": {Rules: 1, Rows: 4, Items: true},
+			"chat":  {Rules: 2, Rows: 1},
+		},
+	}
+	for _, keys := range []string{
+		`{"name":"moves","rules":2}`,
+		`{"name":"moves","items":false}`,
+		`{"name":"moves","latest":true}`,
+		`{"name":"chat","items":true}`,
+		`{"name":"fresh","items":true,"latest":true}`,
+	} {
+		ed := newEditor(site)
+		result := ed.run("set_journal_schema", `{"keys":[`+keys+`]}`)
+		if !strings.HasPrefix(result, "rejected:") || ed.site.JournalSchema != site.JournalSchema {
+			t.Errorf("%s = %q, want rejected", keys, result)
+		}
+	}
+
+	// Dropped and declared again, the key keeps its kind and rules.
+	ed := newEditor(site)
+	ed.run("set_journal_schema", `{"keys":[]}`)
+	ed.run("set_journal_schema", `{"keys":[{"name":"moves"}]}`)
+	if got := ParseJournalSchema(ed.site.JournalSchema)["moves"]; !got.Items || got.Rules != 1 {
+		t.Errorf("redeclared = %+v, want items at rules 1", got)
 	}
 }

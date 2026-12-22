@@ -222,7 +222,7 @@ func (h *Handlers) runChangesetHeld(
 	}()
 
 	currentSite := h.siteWithShared(ctx, current)
-	currentSite.JournalRulesUsed = h.journalRulesUsed(ctx)
+	currentSite.JournalStored = h.journalStored(ctx)
 	currentSite.Holdings = h.holdingTotals(ctx)
 	if seed, err := h.queries.SeedSiteVersion(ctx); err == nil {
 		currentSite.Plain = sameSiteContent(current, seed)

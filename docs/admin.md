@@ -203,7 +203,9 @@ returns `{"reason":"Outside worker rewrite","dry_run":true,"warnings":[]}`.
 Omit `dry_run` or set it to false to ship. A successful publish also returns
 the `version` number and the stored `state_schema` object keyed by name.
 Both reply forms warn if a journal rules number was raised past stored rows
-or if the page still opens a dropped key.
+or if the page still opens a dropped key. A publish that would change `items`
+on a key with rows, or raise the rules of an items key with rows, is refused
+(see [play-page.md](play-page.md#journal)).
 
 Validation failures return `400` and `{"errors":[...]}`, with `warnings`
 when there are any. An oversized request body is `413`. A running or queued

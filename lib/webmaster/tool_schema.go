@@ -144,6 +144,7 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 			Name: "set_journal_schema",
 			Description: openai.String(
 				"Declare the append-only event logs the page writes and folds. " +
+					"Anything players make and expect to find again goes in an items key. " +
 					"One key is one feed: a game's moves, a chat, votes, a guestbook. " +
 					"Send every key you keep. Omitted keys become unavailable to the page; " +
 					"their rows remain stored. Omitted rules keep the key's current number.",
@@ -164,7 +165,9 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 									"type": "integer",
 									"description": fmt.Sprintf(
 										"Rows this key keeps across all matches; older rows "+
-											"are deleted for everyone. Omit to keep the current value; a "+
+											"are deleted for everyone. On an items key it is how many "+
+											"items fit: nothing is deleted and a new item past it is "+
+											"refused. Omit to keep the current value; a "+
 											"new key starts at %d, max %d. At 16 updates a second "+
 											"from 5 players, %d rows is a few seconds of history.",
 										defaultJournalMax,
@@ -177,7 +180,8 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 									"description": "Omit to keep the current number. Raise it only " +
 										"when old rows would mean something different to the new " +
 										"reduce(); a style or render change keeps it. Rows under " +
-										"older rules are ignored.",
+										"older rules are ignored. An items key with stored rows " +
+										"refuses a raise: version the payload and read old formats.",
 								},
 								"latest": map[string]any{
 									"type": "boolean",
@@ -186,6 +190,17 @@ func toolParams() []openai.ChatCompletionToolUnionParam {
 										"presence and positions, not history. Leaving it out " +
 										"keeps the value the key already has; send false to " +
 										"turn it off.",
+								},
+								"items": map[string]any{
+									"type": "boolean",
+									"description": "Keep one row per item, never trimmed, for " +
+										"drawings, buildings, levels and placed objects. Every " +
+										"append names its item: feed.append(payload, {item: " +
+										"'canvas3/7'}), 1 to 64 letters, digits or _ . / : -, " +
+										"and replaces the earlier row of that item, whoever " +
+										"wrote it. No matches, not with latest, and it cannot " +
+										"change once the key has rows. Leaving it out keeps " +
+										"the value the key already has.",
 								},
 							},
 							"required": []string{"name"},

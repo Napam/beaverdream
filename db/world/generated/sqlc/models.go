@@ -16,6 +16,7 @@ type Journal struct {
 	Match     int64
 	Rules     int64
 	CreatedAt string
+	Item      string
 }
 
 type Post struct {

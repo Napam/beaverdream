@@ -11,11 +11,11 @@ import (
 
 const appendJournal = `-- name: AppendJournal :one
 INSERT INTO
-  journal (key, visitor, payload, match, rules)
+  journal (key, visitor, payload, match, rules, item)
 VALUES
-  (?, ?, ?, ?, ?)
+  (?, ?, ?, ?, ?, ?)
 RETURNING
-  id, "key", visitor, payload, "match", rules, created_at
+  id, "key", visitor, payload, "match", rules, created_at, item
 `
 
 type AppendJournalParams struct {
@@ -24,6 +24,7 @@ type AppendJournalParams struct {
 	Payload string
 	Match   int64
 	Rules   int64
+	Item    string
 }
 
 func (q *Queries) AppendJournal(ctx context.Context, arg AppendJournalParams) (Journal, error) {
@@ -33,6 +34,7 @@ func (q *Queries) AppendJournal(ctx context.Context, arg AppendJournalParams) (J
 		arg.Payload,
 		arg.Match,
 		arg.Rules,
+		arg.Item,
 	)
 	var i Journal
 	err := row.Scan(
@@ -43,6 +45,7 @@ func (q *Queries) AppendJournal(ctx context.Context, arg AppendJournalParams) (J
 		&i.Match,
 		&i.Rules,
 		&i.CreatedAt,
+		&i.Item,
 	)
 	return i, err
 }
@@ -68,6 +71,29 @@ DELETE FROM journal
 func (q *Queries) DeleteJournal(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, deleteJournal)
 	return err
+}
+
+const deleteJournalItem = `-- name: DeleteJournalItem :execrows
+DELETE FROM journal
+WHERE
+  key = ?
+  AND item = ?
+  AND item <> ''
+`
+
+type DeleteJournalItemParams struct {
+	Key  string
+	Item string
+}
+
+// An append to an items key replaces the earlier row of the same item,
+// whoever wrote it.
+func (q *Queries) DeleteJournalItem(ctx context.Context, arg DeleteJournalItemParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteJournalItem, arg.Key, arg.Item)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteJournalKey = `-- name: DeleteJournalKey :exec
@@ -281,7 +307,8 @@ SELECT
   j.payload,
   j.match,
   j.rules,
-  j.created_at
+  j.created_at,
+  j.item
 FROM
   journal j
 WHERE
@@ -328,6 +355,7 @@ func (q *Queries) JournalNewestPerVisitor(ctx context.Context, arg JournalNewest
 			&i.Match,
 			&i.Rules,
 			&i.CreatedAt,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -344,7 +372,7 @@ func (q *Queries) JournalNewestPerVisitor(ctx context.Context, arg JournalNewest
 
 const journalPage = `-- name: JournalPage :many
 SELECT
-  id, "key", visitor, payload, "match", rules, created_at
+  id, "key", visitor, payload, "match", rules, created_at, item
 FROM
   journal
 WHERE
@@ -391,6 +419,7 @@ func (q *Queries) JournalPage(ctx context.Context, arg JournalPageParams) ([]Jou
 			&i.Match,
 			&i.Rules,
 			&i.CreatedAt,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -405,34 +434,43 @@ func (q *Queries) JournalPage(ctx context.Context, arg JournalPageParams) ([]Jou
 	return items, nil
 }
 
-const journalRulesUsed = `-- name: JournalRulesUsed :many
+const journalStored = `-- name: JournalStored :many
 SELECT
   key,
-  CAST(MAX(rules) AS INTEGER) AS rules
+  CAST(MAX(rules) AS INTEGER) AS rules,
+  CAST(COUNT(*) AS INTEGER) AS row_count,
+  CAST(MAX(item <> '') AS INTEGER) AS has_items
 FROM
   journal
 GROUP BY
   key
 `
 
-type JournalRulesUsedRow struct {
-	Key   string
-	Rules int64
+type JournalStoredRow struct {
+	Key      string
+	Rules    int64
+	RowCount int64
+	HasItems int64
 }
 
-// The highest rules number stored under each key, declared or not. A restore
-// or a dropped key can leave rows stamped above the current schema, and a
-// rules bump must clear them.
-func (q *Queries) JournalRulesUsed(ctx context.Context) ([]JournalRulesUsedRow, error) {
-	rows, err := q.db.QueryContext(ctx, journalRulesUsed)
+// What the stored rows of each key say, declared or not: the highest rules
+// number, how many rows there are and whether they are items. A schema write
+// must not hide or trim them.
+func (q *Queries) JournalStored(ctx context.Context) ([]JournalStoredRow, error) {
+	rows, err := q.db.QueryContext(ctx, journalStored)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []JournalRulesUsedRow
+	var items []JournalStoredRow
 	for rows.Next() {
-		var i JournalRulesUsedRow
-		if err := rows.Scan(&i.Key, &i.Rules); err != nil {
+		var i JournalStoredRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Rules,
+			&i.RowCount,
+			&i.HasItems,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -448,7 +486,7 @@ func (q *Queries) JournalRulesUsed(ctx context.Context) ([]JournalRulesUsedRow, 
 
 const journalTail = `-- name: JournalTail :many
 SELECT
-  id, "key", visitor, payload, "match", rules, created_at
+  id, "key", visitor, payload, "match", rules, created_at, item
 FROM
   journal
 WHERE
@@ -492,6 +530,7 @@ func (q *Queries) JournalTail(ctx context.Context, arg JournalTailParams) ([]Jou
 			&i.Match,
 			&i.Rules,
 			&i.CreatedAt,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -508,7 +547,7 @@ func (q *Queries) JournalTail(ctx context.Context, arg JournalTailParams) ([]Jou
 
 const listJournalAfter = `-- name: ListJournalAfter :many
 SELECT
-  id, "key", visitor, payload, "match", rules, created_at
+  id, "key", visitor, payload, "match", rules, created_at, item
 FROM
   journal
 WHERE
@@ -543,6 +582,7 @@ func (q *Queries) ListJournalAfter(ctx context.Context, arg ListJournalAfterPara
 			&i.Match,
 			&i.Rules,
 			&i.CreatedAt,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -559,7 +599,7 @@ func (q *Queries) ListJournalAfter(ctx context.Context, arg ListJournalAfterPara
 
 const listJournalSince = `-- name: ListJournalSince :many
 SELECT
-  id, "key", visitor, payload, "match", rules, created_at
+  id, "key", visitor, payload, "match", rules, created_at, item
 FROM
   journal
 WHERE
@@ -594,6 +634,7 @@ func (q *Queries) ListJournalSince(ctx context.Context, arg ListJournalSincePara
 			&i.Match,
 			&i.Rules,
 			&i.CreatedAt,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -626,6 +667,7 @@ const trimJournal = `-- name: TrimJournal :exec
 DELETE FROM journal
 WHERE
   journal.key = ?1
+  AND journal.item = ''
   AND journal.id <= COALESCE(
     (
       SELECT
@@ -634,6 +676,7 @@ WHERE
         journal j
       WHERE
         j.key = ?1
+        AND j.item = ''
       ORDER BY
         j.id DESC
       LIMIT
@@ -649,7 +692,8 @@ type TrimJournalParams struct {
 }
 
 // Keep the newest ? rows for a key. Older rows fall off, so one key cannot
-// grow without bound.
+// grow without bound. A row with an item is never trimmed, whatever schema the
+// page is on.
 func (q *Queries) TrimJournal(ctx context.Context, arg TrimJournalParams) error {
 	_, err := q.db.ExecContext(ctx, trimJournal, arg.Key, arg.Offset)
 	return err

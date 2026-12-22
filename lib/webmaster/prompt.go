@@ -300,7 +300,12 @@ var journalPrompt = fmt.Sprintf(`The journal:
   server can find it. A done call whose page no longer calls bd.journal for a
   declared key is sent back once. Load the journal skill for the feed runtime,
   rules, row limits and match behavior.
-- Each key keeps only its newest max rows (default %d). A payload is a JSON
+- Each key keeps only its newest max rows (default %d). Anything players make
+  and expect to find again (drawings, buildings, levels, placed objects) goes
+  in a key with items: true, which is never trimmed: one item per thing or
+  piece, feed.append(payload, {item: 'canvas3/7'}). A new format must still
+  read the old work. Show people row.name; row.visitor is only for comparing
+  identity and is never drawn. A payload is a JSON
   object of at most %d bytes. Writes are metered per visitor and key: about %d
   a second, after a burst of %d.
 - Here is a plain feed for messages; declare chat with set_journal_schema
@@ -310,7 +315,7 @@ var journalPrompt = fmt.Sprintf(`The journal:
 const chat = bd.journal("chat")
 chat.start(rows => rows.filter(r => typeof r.payload?.text === 'string' &&
   r.payload.text.length > 0 && r.payload.text.length <= 140)
-  .map(r => ({ who: r.visitor, text: r.payload.text, ms: r.ms })), drawChat)
+  .map(r => ({ who: r.name, text: r.payload.text, ms: r.ms })), drawChat)
 async function sayInChat(text) {
   if (typeof text !== 'string' || !text.trim()) return
   const row = await chat.append({ text: text.trim().slice(0, 140) })

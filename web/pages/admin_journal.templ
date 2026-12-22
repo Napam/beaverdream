@@ -122,6 +122,9 @@ func rulesPart(k JournalKeyView) string {
 	if !k.Declared {
 		return ""
 	}
+	if k.Items {
+		return " · items · rules " + itoa(k.Rules)
+	}
 	return " · rules " + itoa(k.Rules)
 }
 
@@ -171,6 +174,9 @@ templ journalBrowse(b *JournalBrowse) {
 							<span>@localStamp(row.At, "datetime", clock(row.At)+" UTC")</span>
 							<span>match { i64(row.Match) }</span>
 							<span>rules { i64(row.Rules) }</span>
+							if row.Item != "" {
+								<span>item { row.Item }</span>
+							}
 							<a
 								href={ templ.SafeURL(journalPath(b.Base, b.Key, b.Match, row.Visitor, 0)) }
 								data-on:click={ navTo(journalPath(b.Base, b.Key, b.Match, row.Visitor, 0)) }

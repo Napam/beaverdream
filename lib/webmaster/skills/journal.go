@@ -37,6 +37,23 @@ DECLARING AND OPENING
   of the same match, and render folds by row.visitor. Use it for where
   everyone is now, never for history a reducer replays, such as chat.
 
+THINGS PLAYERS MAKE
+- Drawings, buildings, levels, placed objects: anything players expect to find
+  again goes in an items: true key. Never keep it in an ordinary key, because
+  autosaves push older rows out and other players' work is gone.
+- One item per thing, or per piece of a large thing:
+  feed.append(payload, {item: 'canvas3/7'}). The item is 1 to 64 letters,
+  digits or _ . / : - and the append replaces that item's row, whoever wrote
+  it. rows holds one row per item, oldest write first. To remove a thing,
+  write its item with an empty marker in the payload.
+- Append only pieces that changed, and stay inside the write allowance.
+- The key is never trimmed. max is how many items fit; past it a new item is
+  refused with reason full, while replacing an item still works. Tell the
+  visitor.
+- There are no matches, and rules cannot be raised once it has rows. Put a
+  format version in the payload and read old formats too, or declare a new key
+  name and keep reading the old one.
+
 FEED RUNTIME
 - feed.start(reduce, render) loads the rows once; after that the server pushes
   every new row as it is written, so each open page redraws within a moment.
@@ -53,8 +70,9 @@ FEED RUNTIME
   never throw for that, so no catch is needed. A refusal dispatches
   beaverdream:journal-refused with {key, status, reason} on document, so the
   page can tell the visitor instead of losing the write.
-- A row is {id, key, visitor, payload, match, rules, at, ms}. at is an ISO
-  string; ms is the same instant in server milliseconds. Compare row.ms with
+- A row is {id, key, visitor, name, item, payload, match, rules, at, ms}. name
+  is the writer's current display name; item is set on an items key. at is an
+  ISO string; ms is the same instant in server milliseconds. Compare row.ms with
   bd.now(), which is estimated server time and falls back to the device clock
   before the first sample. Never parse at, never Number(row.at), and never
   compare Date.now() with a row.
@@ -65,6 +83,7 @@ FEED RUNTIME
 - bd.visitor is the viewer's opaque id: use it for seats and for "your turn".
   row.visitor is set by the server and cannot be faked; on your own rows it
   equals bd.visitor. Trust it for seats, never a player id in the payload.
+  Never draw it: show people row.name, as text.
 - When your script throws, a reduce fails or the server rejects a payload, the
   server writes you a log line from the page's browser with the message. Only
   the current page reports; errors from replaced pages are dropped. Fix what

@@ -30,9 +30,9 @@ type Site struct {
 	Shared        map[string]json.RawMessage
 	JournalSchema string
 	Journal       map[string]JournalState
-	// JournalRulesUsed is the highest rules number stored under each key
-	// with rows, declared or not. Only the schema tool reads it.
-	JournalRulesUsed map[string]int
+	// JournalStored describes the stored rows of each key that has any,
+	// declared or not. Only the schema tool reads it.
+	JournalStored map[string]JournalStored
 	// Holdings totals every key visitors hold, declared now or not. Only the
 	// prompt reads it, to show the visitor counters and the hidden ones.
 	Holdings []HoldingTotal
@@ -408,12 +408,14 @@ func liveMount(site Site, newestPost int64) string {
 // number this page's code was written for; the runtime holds it for the life
 // of the tab. Max is the same row window the server keeps. Latest marks a key
 // that keeps one row per visitor, so the runtime replaces a visitor's earlier
-// row on a live append as the server does on the write.
+// row on a live append as the server does on the write. Items marks a key that
+// keeps one row per item and no window.
 type journalKeyConfig struct {
 	Match  int  `json:"match"`
 	Rules  int  `json:"rules"`
 	Max    int  `json:"max,omitempty"`
 	Latest bool `json:"latest,omitempty"`
+	Items  bool `json:"items,omitempty"`
 }
 
 // recipeConfig is one recipe as the client runtime gets it, so bd.state.price
@@ -426,7 +428,7 @@ type recipeConfig struct {
 
 // journalConfig is the data the client runtime needs: who is looking, and the
 // declared journal keys with their current match, rules number, row limit and
-// latest flag. The row count and recent rows the prompt uses stay out of the
+// latest and items flags. The row count and recent rows the prompt uses stay out of the
 // page.
 func journalConfig(site Site) []byte {
 	schema := ParseJournalSchema(site.JournalSchema)
@@ -437,6 +439,7 @@ func journalConfig(site Site) []byte {
 			Rules:  state.Rules,
 			Max:    state.Max,
 			Latest: schema[key].Latest,
+			Items:  schema[key].Items,
 		}
 	}
 	mine, rates, tops := visitorSignals(site)

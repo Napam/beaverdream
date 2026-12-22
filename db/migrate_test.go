@@ -485,3 +485,51 @@ func TestTurnAlertSourceMigrationKeepsOldReportsDiagnostic(t *testing.T) {
 		t.Errorf("old alert after the downgrade = %q, %v", body, err)
 	}
 }
+
+// A world that ran before items keys keeps its journal: old rows have no item
+// and do not collide with each other, and the downgrade keeps the rows.
+func TestJournalItemMigrationKeepsOldRows(t *testing.T) {
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "world.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, beaverdream.WorldMigrationsFS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 5); err != nil {
+		t.Fatalf("migrate to version 5: %v", err)
+	}
+	for range 2 {
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO journal (key, visitor, payload) VALUES ('art', 'v', '{"x":1}')`,
+		); err != nil {
+			t.Fatalf("insert journal row: %v", err)
+		}
+	}
+	count := func(where string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal `+where).
+			Scan(&n); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		return n
+	}
+
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	if got := count(`WHERE item = ''`); got != 2 {
+		t.Errorf("old rows without an item = %d, want 2", got)
+	}
+	if _, err := provider.DownTo(ctx, 5); err != nil {
+		t.Fatalf("migrate down: %v", err)
+	}
+	if got := count(""); got != 2 {
+		t.Errorf("rows after the downgrade = %d, want 2", got)
+	}
+}

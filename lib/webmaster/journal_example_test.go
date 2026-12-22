@@ -15,7 +15,7 @@ const rows = [
   { visitor: 'them', payload: { text: 5 } },
   { visitor: 'them', payload: { text: '' } },
   { visitor: 'them', payload: { text: 'a'.repeat(141) } },
-  { visitor: 'them', payload: { text: 'hello' }, ms: 12345 },
+  { visitor: 'them', name: 'Them', payload: { text: 'hello' }, ms: 12345 },
 ]
 let paint, drawn, errors = 0, refuse = false, attempts = 0
 const feed = {
@@ -23,7 +23,7 @@ const feed = {
   async append(payload) {
     attempts++
     if (refuse) return null
-    const row = { visitor: 'me', payload, ms: 12346 }
+    const row = { visitor: 'me', name: 'Me', payload, ms: 12346 }
     rows.push(row)
     paint()
     return row
@@ -36,11 +36,11 @@ const ctx = vm.createContext({
 })
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx)
 async function main() {
-  assert.deepEqual(drawn, [{ who: 'them', text: 'hello', ms: 12345 }])
+  assert.deepEqual(drawn, [{ who: 'Them', text: 'hello', ms: 12345 }])
   await ctx.sayInChat('  ')
   assert.equal(attempts, 0)
   await ctx.sayInChat('  ' + 'b'.repeat(150) + '  ')
-  assert.deepEqual(drawn.at(-1), { who: 'me', text: 'b'.repeat(140), ms: 12346 })
+  assert.deepEqual(drawn.at(-1), { who: 'Me', text: 'b'.repeat(140), ms: 12346 })
   refuse = true
   await ctx.sayInChat('did not land')
   assert.equal(errors, 1)

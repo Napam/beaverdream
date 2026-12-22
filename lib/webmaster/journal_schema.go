@@ -37,10 +37,21 @@ const (
 // are kept; Rules is the model's own counter, bumped when it changes the
 // reducer so old rows do not replay through new code. Latest keeps only each
 // visitor's newest row, for a presence feed that says where everyone is now.
+// Items keeps one row per item and never trims, for things players make; Max
+// is then how many items fit.
 type JournalKey struct {
 	Max    int  `json:"max,omitempty"`
 	Rules  int  `json:"rules,omitempty"`
 	Latest bool `json:"latest,omitempty"`
+	Items  bool `json:"items,omitempty"`
+}
+
+// JournalStored is what the stored rows of one key say: the highest rules
+// number on them, how many there are and whether they are items.
+type JournalStored struct {
+	Rules int
+	Rows  int
+	Items bool
 }
 
 // JournalState is one key as the prompt sees it right now: the newest match,
@@ -60,6 +71,7 @@ type JournalTailRow struct {
 	ID      int64           `json:"id"`
 	Visitor string          `json:"visitor"`
 	Match   int             `json:"match"`
+	Item    string          `json:"item,omitempty"`
 	Payload json.RawMessage `json:"payload"`
 }
 
@@ -69,6 +81,15 @@ type JournalKeyInput struct {
 	Max    int    `json:"max"`
 	Rules  int    `json:"rules"`
 	Latest *bool  `json:"latest"`
+	Items  *bool  `json:"items"`
+}
+
+// journalItem is what an item name can be.
+var journalItem = regexp.MustCompile(`^[A-Za-z0-9_./:-]{1,64}$`)
+
+// ValidJournalItem reports whether an append to an items key names a good item.
+func ValidJournalItem(item string) bool {
+	return journalItem.MatchString(item)
 }
 
 // ParseJournalSchema reads the stored schema. A broken schema declares no
@@ -127,6 +148,15 @@ func cleanJournalSchema(keys []JournalKeyInput) (string, error) {
 		if input.Latest != nil {
 			key.Latest = *input.Latest
 		}
+		if input.Items != nil {
+			key.Items = *input.Items
+		}
+		if key.Items && key.Latest {
+			return "", fmt.Errorf(
+				"journal key %q cannot be both items and latest; send one of them as false",
+				name,
+			)
+		}
 		schema[name] = normalizeJournalKey(key)
 	}
 
@@ -168,30 +198,66 @@ func journalRules(
 }
 
 // CleanJournalSchema validates declared journal keys against the schema they
-// replace and the rules numbers stored rows carry, so a key declared again
-// never reuses a number older rows hold. current is the declared schema today
-// and used is the highest rules number stored per key. It returns the stored
-// schema and one note per key whose number moved.
+// replace and what stored rows carry, so a key declared again never reuses a
+// rules number older rows hold, and items rows are never hidden or trimmed. It
+// returns the stored schema and notes for the caller about moved rules.
 func CleanJournalSchema(
 	keys []JournalKeyInput,
 	current map[string]JournalKey,
-	used map[string]int,
+	stored map[string]JournalStored,
 ) (string, []string, error) {
-	var raised []string
+	var notes []string
 	for i := range keys {
 		name := strings.TrimSpace(keys[i].Name)
 		old, ok := current[name]
-		rules, bumped, err := journalRules(keys[i].Rules, old, ok, used[name])
-		if err != nil {
-			return "", nil, fmt.Errorf("rules for %q %s", name, err.Error())
+		have := stored[name]
+		if keys[i].Items == nil {
+			kept := old.Items
+			if have.Rows > 0 {
+				kept = have.Items
+			}
+			keys[i].Items = &kept
 		}
-		if bumped {
-			raised = append(raised, fmt.Sprintf(
-				"rules for %q raised to %d, because stored rows already carry %d",
-				name, rules, used[name],
-			))
+		if have.Rows > 0 && *keys[i].Items != have.Items {
+			return "", nil, fmt.Errorf(
+				"items for %q cannot change, because it has %d stored rows. Keep it as it is, "+
+					"or declare a new key name and keep reading the old one",
+				name, have.Rows,
+			)
 		}
-		keys[i].Rules = rules
+		if have.Rows > 0 && have.Items {
+			if keys[i].Rules > have.Rules {
+				return "", nil, fmt.Errorf(
+					"rules for %q cannot be raised, because it holds %d stored items players made. "+
+						"Keep the rules, put a format version in the payload and read both formats, "+
+						"or declare a new key name and keep reading the old one",
+					name,
+					have.Rows,
+				)
+			}
+			if ok && keys[i].Rules > 0 && keys[i].Rules < have.Rules {
+				return "", nil, fmt.Errorf("rules for %q cannot go down from %d", name, have.Rules)
+			}
+			keys[i].Rules = have.Rules
+		} else {
+			rules, bumped, err := journalRules(keys[i].Rules, old, ok, have.Rules)
+			if err != nil {
+				return "", nil, fmt.Errorf("rules for %q %s", name, err.Error())
+			}
+			if bumped {
+				notes = append(notes, fmt.Sprintf(
+					"rules for %q raised to %d, because stored rows already carry %d",
+					name, rules, have.Rules,
+				))
+			}
+			if have.Rows > 0 && rules > have.Rules {
+				notes = append(notes, fmt.Sprintf(
+					"the page will no longer see %d stored rows of %q",
+					have.Rows, name,
+				))
+			}
+			keys[i].Rules = rules
+		}
 		if ok && keys[i].Max <= 0 {
 			keys[i].Max = old.Max
 		}
@@ -206,7 +272,40 @@ func CleanJournalSchema(
 	if err != nil {
 		return "", nil, err
 	}
-	return schema, raised, nil
+	return schema, notes, nil
+}
+
+// FitJournalSchema makes a schema about to become current agree with the
+// stored rows about which keys hold items. A restored version, or a turn that
+// ran while rows arrived, can disagree, and its page would then trim or hide
+// what players made. A key the schema leaves out stays out.
+func FitJournalSchema(raw string, stored map[string]JournalStored) string {
+	schema := ParseJournalSchema(raw)
+	changed := false
+	for name, key := range schema {
+		have := stored[name]
+		if have.Rows == 0 {
+			continue
+		}
+		fit := key
+		fit.Items = have.Items
+		if have.Items {
+			fit.Latest = false
+			fit.Rules = have.Rules
+		}
+		if fit != key {
+			schema[name] = fit
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	data, err := json.Marshal(schema)
+	if err != nil {
+		return raw
+	}
+	return string(data)
 }
 
 // journalCall matches the runtime call that opens one feed. The guard asks for

@@ -497,9 +497,9 @@ func TestJournalRulesUsedCountsUndeclaredKeys(t *testing.T) {
 	appendJournal(t, h.JournalAppend, "chat", `{"x":1}`, 0, visitorA)
 	declareJournal(t, queries, `{"chat":{"max":10,"rules":1}}`)
 
-	used := h.JournalRulesUsed(ctx)
-	if used["moves"] != 3 || used["chat"] != 1 {
-		t.Fatalf("used = %v, want moves 3 and chat 1", used)
+	stored := h.JournalStored(ctx)
+	if stored["moves"].Rules != 3 || stored["chat"].Rules != 1 {
+		t.Fatalf("stored = %v, want moves 3 and chat 1", stored)
 	}
 }
 

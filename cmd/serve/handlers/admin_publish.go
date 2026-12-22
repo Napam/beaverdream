@@ -116,15 +116,15 @@ func (h *Handlers) PublishPage(w http.ResponseWriter, r *http.Request) {
 	// merge and the version write.
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
-	used, err := h.readJournalRulesUsed(ctx)
+	stored, err := readJournalStored(ctx, h.queries)
 	if err != nil {
-		h.logger.Error("Failed to read journal rules for a publish", slog.Any("error", err))
+		h.logger.Error("Failed to read stored journal rows for a publish", slog.Any("error", err))
 		http.Error(w, "Could not publish", http.StatusInternalServerError)
 		return
 	}
 
 	current := siteFromRow(row)
-	next, failed, warnings := checkPublish(in, current, limits, used)
+	next, failed, warnings := checkPublish(in, current, limits, stored)
 	problems, findings := webmaster.ShipProblems(ctx, current, next)
 	for _, problem := range problems {
 		if in.Force {
@@ -216,7 +216,7 @@ func checkPublish(
 	in publishRequest,
 	current webmaster.Site,
 	limits webmaster.Limits,
-	used map[string]int,
+	stored map[string]webmaster.JournalStored,
 ) (next webmaster.Site, failed, warnings []string) {
 	next = webmaster.Site{
 		HTML:          strings.TrimSpace(in.HTML),
@@ -244,7 +244,7 @@ func checkPublish(
 	journalSchema, raised, err := publishJournalSchema(
 		in.JournalSchema,
 		current.JournalSchema,
-		used,
+		stored,
 	)
 	if err != nil {
 		failed = append(failed, err.Error())
@@ -270,11 +270,11 @@ func publishStateSchema(raw json.RawMessage) (string, error) {
 }
 
 // publishJournalSchema decodes the declared journal keys and cleans them
-// against the schema they replace and the rules numbers stored rows carry.
+// against the schema they replace and what stored rows carry.
 func publishJournalSchema(
 	raw json.RawMessage,
 	current string,
-	used map[string]int,
+	stored map[string]webmaster.JournalStored,
 ) (string, []string, error) {
 	var keys []webmaster.JournalKeyInput
 	if len(raw) > 0 {
@@ -285,7 +285,7 @@ func publishJournalSchema(
 	return webmaster.CleanJournalSchema(
 		keys,
 		webmaster.ParseJournalSchema(current),
-		used,
+		stored,
 	)
 }
 

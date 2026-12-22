@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -211,12 +212,29 @@ func (h *Handlers) heal(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	stored, err := readJournalStored(ctx, h.queries)
+	if err != nil {
+		return false, fmt.Errorf("read stored journal rows: %w", err)
+	}
+	var kept []string
+	for key, have := range stored {
+		if have.Items {
+			kept = append(kept, key)
+		}
+	}
+	body := "the site went quiet; the plain page is back. you remember."
+	if len(kept) > 0 {
+		slices.Sort(kept)
+		body += " what players saved is still in these journal keys: " +
+			strings.Join(kept, ", ") + ". declare them again with items to read it."
+	}
+
 	healed, err := h.carryVersionAfter(
 		ctx,
 		seed,
 		webmaster.TurnHeal,
 		"server",
-		"the site went quiet; the plain page is back. you remember.",
+		body,
 		func(q *sqlc.Queries) error {
 			if err := q.DeleteSharedState(ctx); err != nil {
 				return fmt.Errorf("clear shared state: %w", err)
@@ -231,6 +249,9 @@ func (h *Handlers) heal(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	h.setVersion(healed.ID)
+	// Items rows can leave the newest row id where it was, so open pages are
+	// told to read again.
+	h.journalClears.Add(1)
 	h.hub.publish(topicState | topicJournal)
 	h.logger.Info("Site returned to the seed", slog.Int64("version_id", healed.ID))
 	return true, nil

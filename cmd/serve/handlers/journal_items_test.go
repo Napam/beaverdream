@@ -3,6 +3,7 @@ package handlers_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Napam/beaverdream/cmd/serve/handlers"
+	"github.com/Napam/beaverdream/db/world/generated/sqlc"
 	"github.com/Napam/beaverdream/lib/webmaster"
 )
 
@@ -146,18 +148,42 @@ func TestJournalNameIsNeverTheID(t *testing.T) {
 
 func TestHealKeepsItems(t *testing.T) {
 	h, queries := setup(t)
-	declareJournal(t, queries, `{"art":{"max":5,"items":true},"chat":{"max":5}}`)
-	appendItem(t, h.JournalAppend, "art", "a", `{}`, 0, visitorA)
+	declareJournal(t, queries, `{"artwork":{"max":5,"items":true},"chat":{"max":5}}`)
+	appendItem(t, h.JournalAppend, "artwork", "a", `{}`, 0, visitorA)
 	appendJournal(t, h.JournalAppend, "chat", `{}`, 0, visitorA)
 
 	h.HealSite(httptest.NewRecorder(), withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)))
 
 	if art, chat := len(
-		journalRows(t, queries, "art"),
+		journalRows(t, queries, "artwork"),
 	), len(
 		journalRows(t, queries, "chat"),
 	); art != 1 ||
 		chat != 0 {
 		t.Fatalf("after heal: %d items rows and %d ordinary rows, want 1 and 0", art, chat)
 	}
+	turns, err := queries.ListRoomLog(context.Background(), sqlc.ListRoomLogParams{
+		ID_2: math.MaxInt64, Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := turns[len(turns)-1]; last.Kind != webmaster.TurnHeal ||
+		!strings.Contains(last.Body, "artwork") {
+		t.Errorf("heal turn = %q %q, want the kept key named", last.Kind, last.Body)
+	}
+}
+
+// The newest row is an item, so heal leaves the newest id where it was.
+func TestLiveStreamResyncsAfterAHeal(t *testing.T) {
+	h, queries := setup(t)
+	declareJournal(t, queries, `{"artwork":{"max":5,"items":true},"chat":{"max":5}}`)
+	appendJournal(t, h.JournalAppend, "chat", `{}`, 0, visitorA)
+	appendItem(t, h.JournalAppend, "artwork", "a", `{}`, 0, visitorA)
+
+	live := openLive(t, h, cursor{Version: currentVersion(t, queries), Journal: 2})
+	live.next(t, []string{`"shared":`})
+
+	h.HealSite(httptest.NewRecorder(), withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)))
+	live.next(t, []string{"bd._resync()"})
 }

@@ -333,7 +333,9 @@ the shared values; restores keep them and take the old schema.
   room log.
 - An append reads the schema inside its write transaction, so it follows the
   version that is current when the row lands.
-- Heal keeps items rows and clears the other rows. Clearing a key and a world
+- Heal keeps items rows and clears the other rows. Its room log line names
+  the kept keys, so the webmaster can declare them again, and open tabs read
+  their feeds again. Clearing a key and a world
   reset delete items too.
 - Every row a page gets (read, push, append answer) carries `name`, the
   writer's current display name, or `someone` for a missing, disabled or

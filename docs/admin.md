@@ -2,7 +2,9 @@
 
 The admin panel is code-owned. The model never writes it. It lists a world's
 current version, its CSS and HTML, and the version history. It can restore an
-old version, undo the last change, heal the site, or reset it. It shows the
+old version, undo the last change, heal the site, or reset it. Heal clears
+shared state and the journal but keeps what players saved in items keys;
+clearing a key on the data page and reset delete that too. It shows the
 recent changesets with their prompts, tool calls and results. It also
 has a **talk to Naps** box that sends an instruction straight to the model, and
 a data page for shared state, visitor counters and journal feeds.

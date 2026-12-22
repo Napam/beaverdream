@@ -645,3 +645,32 @@ func TestJournalSchemaProtectsStoredItems(t *testing.T) {
 		t.Errorf("redeclared = %+v, want items at rules 1", got)
 	}
 }
+
+func TestItemsMaxStaysAtTheStoredCount(t *testing.T) {
+	stored := map[string]JournalStored{"art": {Rules: 1, Rows: 500, Items: true}}
+	for _, keys := range []string{`{"name":"art"}`, `{"name":"art","max":10}`} {
+		ed := newEditor(Site{JournalStored: stored})
+		result := ed.run("set_journal_schema", `{"keys":[`+keys+`]}`)
+		if got := ParseJournalSchema(ed.site.JournalSchema)["art"].Max; got != 500 {
+			t.Errorf("%s: max = %d, want the 500 stored items", keys, got)
+		}
+		if !strings.HasPrefix(result, "ok (") {
+			t.Errorf("%s = %q, want a note", keys, result)
+		}
+	}
+}
+
+func TestRefitJournalNoteNamesChangedKeys(t *testing.T) {
+	asked := `{"art":{"max":300,"rules":1,"items":true},"chat":{"max":300,"rules":1}}`
+	fitted := FitJournalSchema(asked, map[string]JournalStored{
+		"art":  {Rules: 1, Rows: 1},
+		"chat": {Rules: 1, Rows: 1},
+	})
+	if note := RefitJournalNote(asked, fitted); !strings.Contains(note, `"art"`) ||
+		strings.Contains(note, `"chat"`) {
+		t.Errorf("note = %q, want art only", note)
+	}
+	if note := RefitJournalNote(asked, asked); note != "" {
+		t.Errorf("unchanged note = %q", note)
+	}
+}

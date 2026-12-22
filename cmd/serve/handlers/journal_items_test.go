@@ -143,3 +143,21 @@ func TestJournalNameIsNeverTheID(t *testing.T) {
 		}
 	}
 }
+
+func TestHealKeepsItems(t *testing.T) {
+	h, queries := setup(t)
+	declareJournal(t, queries, `{"art":{"max":5,"items":true},"chat":{"max":5}}`)
+	appendItem(t, h.JournalAppend, "art", "a", `{}`, 0, visitorA)
+	appendJournal(t, h.JournalAppend, "chat", `{}`, 0, visitorA)
+
+	h.HealSite(httptest.NewRecorder(), withAdmin(httptest.NewRequest(http.MethodPost, "/", nil)))
+
+	if art, chat := len(
+		journalRows(t, queries, "art"),
+	), len(
+		journalRows(t, queries, "chat"),
+	); art != 1 ||
+		chat != 0 {
+		t.Fatalf("after heal: %d items rows and %d ordinary rows, want 1 and 0", art, chat)
+	}
+}

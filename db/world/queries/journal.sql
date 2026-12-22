@@ -104,8 +104,11 @@ FROM
 GROUP BY
   key;
 
--- name: DeleteJournal :exec
-DELETE FROM journal;
+-- name: DeleteJournalExceptItems :exec
+-- Heal keeps items rows: they are what players made.
+DELETE FROM journal
+WHERE
+  item = '';
 
 -- name: CountJournal :one
 SELECT

@@ -46,6 +46,8 @@ THINGS PLAYERS MAKE
   digits or _ . / : - and the append replaces that item's row, whoever wrote
   it. rows holds one row per item, oldest write first. To remove a thing,
   write its item with an empty marker in the payload.
+- A removed item's marker still takes a slot, so reuse item names (fixed slots
+  or grid cells) instead of a new name for every object.
 - Append only pieces that changed, and stay inside the write allowance.
 - The key is never trimmed. max is how many items fit; past it a new item is
   refused with reason full, while replacing an item still works. Tell the

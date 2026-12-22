@@ -150,7 +150,8 @@ func jsString(s string) string {
 // clearConfirm asks before one key is emptied.
 func clearConfirm(key string) string {
 	return "confirm(" + jsString(
-		"Delete every row of "+key+"? Open pages start it over. This cannot be undone.",
+		"Delete every row of "+key+", including anything players saved there? "+
+			"Open pages start it over. This cannot be undone.",
 	) + ")"
 }
 

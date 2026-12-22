@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -43,8 +44,15 @@ const (
 	journalRefusedFull    = "full"
 )
 
-// errJournalFull is an append of a new item to an items key that holds max.
-var errJournalFull = errors.New("this key is full: no new items fit")
+// journalRefusal is why an append was turned down: the answer the page gets
+// and the reason the play report counts.
+type journalRefusal struct {
+	status  int
+	reason  string
+	message string
+}
+
+func (r *journalRefusal) Error() string { return r.message }
 
 const (
 	// journalNameTTL is how long a resolved display name is reused, so a
@@ -120,10 +128,11 @@ func (h *Handlers) namedJournalRows(ctx context.Context, rows []sqlc.Journal) []
 // journalName is the display name a page shows for a writer. Unlike
 // authorName it never falls back to the id.
 func (h *Handlers) journalName(ctx context.Context, id string) string {
-	h.journalNamesMu.Lock()
-	defer h.journalNamesMu.Unlock()
 	now := h.now()
-	if entry, ok := h.journalNames[id]; ok && now.Before(entry.until) {
+	h.journalNamesMu.Lock()
+	entry, ok := h.journalNames[id]
+	h.journalNamesMu.Unlock()
+	if ok && now.Before(entry.until) {
 		return entry.name
 	}
 	name := journalNameFallback
@@ -139,6 +148,8 @@ func (h *Handlers) journalName(ctx context.Context, id string) string {
 			return name
 		}
 	}
+	h.journalNamesMu.Lock()
+	defer h.journalNamesMu.Unlock()
 	if h.journalNames == nil {
 		h.journalNames = make(map[string]journalNameEntry)
 	}
@@ -167,19 +178,6 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 	}
 	visitor := p.IdentityID
 
-	site, err := h.queries.CurrentSite(r.Context())
-	if err != nil {
-		writeStateError(w, http.StatusInternalServerError, "could not load the world")
-		return
-	}
-	schema := webmaster.ParseJournalSchema(site.JournalSchema)
-	def, ok := schema[key]
-	if !ok {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedUnknown)
-		writeStateError(w, http.StatusNotFound, "unknown journal key")
-		return
-	}
-
 	r.Body = http.MaxBytesReader(w, r.Body, maxJournalBody)
 	var in struct {
 		Payload json.RawMessage `json:"payload"`
@@ -188,79 +186,88 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 		Item    string          `json:"item"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
+		h.countJournalRefusal(
+			r.Context(),
+			h.currentVersionID(r.Context()),
+			key,
+			journalRefusedPayload,
+		)
 		writeStateError(w, http.StatusBadRequest, "bad event")
 		return
 	}
+	payload, payloadErr := webmaster.CleanJournalPayload(in.Payload)
 
-	// The page says which rules its code was written for. A different number
-	// is a tab still running a replaced reducer: its payload would land under
-	// rules it does not follow, so it is refused and the page reloads.
-	rules := int64(def.Rules)
-	if in.Rules != rules {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedRules)
-		writeStateError(w, http.StatusConflict, "the page is out of date")
-		return
-	}
-
-	payload, err := webmaster.CleanJournalPayload(in.Payload)
-	if err != nil {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
-		writeStateError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var badItem string
-	switch {
-	case def.Items && !webmaster.ValidJournalItem(in.Item):
-		badItem = "an items key needs an item: 1 to 64 letters, digits or _ . / : -"
-	case !def.Items && in.Item != "":
-		badItem = "only an items key takes an item"
-	}
-	if badItem != "" {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
-		writeStateError(w, http.StatusBadRequest, badItem)
-		return
-	}
-	if !h.allowJournalWrite(visitor, key) {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedSlow)
-		writeStateError(w, http.StatusTooManyRequests, "slow down")
-		return
-	}
-
-	// The mutex makes reading the newest match and appending the event one
-	// step, so two visitors cannot open the same next match at once.
-	h.stateMu.Lock()
-	latest, err := h.queries.JournalLatest(r.Context(), key)
-	if err != nil {
-		h.stateMu.Unlock()
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedFailed)
-		writeStateError(w, http.StatusInternalServerError, "could not store that")
-		return
-	}
-	current := latest.CurrentMatch
-	if current <= 0 {
-		current = 1
-	}
-	match := in.Match
-	if match <= 0 {
-		match = current
-	}
-	// An items key has no matches, so nobody can hide everyone's work.
-	if def.Items && match > current {
-		h.stateMu.Unlock()
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedPayload)
-		writeStateError(w, http.StatusBadRequest, "an items key has no matches")
-		return
-	}
-	if match < current || match > current+1 {
-		h.stateMu.Unlock()
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedClosed)
-		writeStateError(w, http.StatusBadRequest, webmaster.JournalMatchClosed)
-		return
-	}
-	var row sqlc.Journal
+	// The schema is read in the transaction that writes, so a new version
+	// cannot land between the checks and the row. The mutex makes reading the
+	// newest match and appending one step, so two visitors cannot open the
+	// same next match at once.
+	var (
+		row       sqlc.Journal
+		def       webmaster.JournalKey
+		versionID int64
+	)
 	visitorID := publicVisitor(visitor)
-	err = h.inTx(r.Context(), func(q *sqlc.Queries) error {
+	h.stateMu.Lock()
+	err := h.inTx(r.Context(), func(q *sqlc.Queries) error {
+		site, err := q.CurrentSite(r.Context())
+		if err != nil {
+			return fmt.Errorf("load the world: %w", err)
+		}
+		versionID = site.ID
+		var ok bool
+		def, ok = webmaster.ParseJournalSchema(site.JournalSchema)[key]
+		if !ok {
+			return &journalRefusal{
+				http.StatusNotFound, journalRefusedUnknown, "unknown journal key",
+			}
+		}
+		// The page says which rules its code was written for. A different
+		// number is a tab still running a replaced reducer: its payload would
+		// land under rules it does not follow, so it is refused and the page
+		// reloads.
+		rules := int64(def.Rules)
+		if in.Rules != rules {
+			return &journalRefusal{
+				http.StatusConflict, journalRefusedRules, "the page is out of date",
+			}
+		}
+		var bad string
+		switch {
+		case payloadErr != nil:
+			bad = payloadErr.Error()
+		case def.Items && !webmaster.ValidJournalItem(in.Item):
+			bad = "an items key needs an item: 1 to 64 letters, digits or _ . / : -"
+		case !def.Items && in.Item != "":
+			bad = "only an items key takes an item"
+		}
+		if bad != "" {
+			return &journalRefusal{http.StatusBadRequest, journalRefusedPayload, bad}
+		}
+		if !h.allowJournalWrite(visitor, key) {
+			return &journalRefusal{http.StatusTooManyRequests, journalRefusedSlow, "slow down"}
+		}
+
+		latest, err := q.JournalLatest(r.Context(), key)
+		if err != nil {
+			return err
+		}
+		current := max(latest.CurrentMatch, 1)
+		match := in.Match
+		if match <= 0 {
+			match = current
+		}
+		// An items key has no matches, so nobody can hide everyone's work.
+		if def.Items && match > current {
+			return &journalRefusal{
+				http.StatusBadRequest, journalRefusedPayload, "an items key has no matches",
+			}
+		}
+		if match < current || match > current+1 {
+			return &journalRefusal{
+				http.StatusBadRequest, journalRefusedClosed, webmaster.JournalMatchClosed,
+			}
+		}
+
 		// A latest key keeps one row per visitor per match, so this append
 		// replaces the earlier one in the same transaction. A failed insert
 		// rolls the delete back, so a refusal never drops a row.
@@ -282,10 +289,13 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if replaced == 0 && latest.RowCount >= int64(def.Max) {
-				return errJournalFull
+				return &journalRefusal{
+					http.StatusUnprocessableEntity, journalRefusedFull,
+					"this key is full: no new items fit",
+				}
 			}
 		}
-		stored, err := q.AppendJournal(r.Context(), sqlc.AppendJournalParams{
+		row, err = q.AppendJournal(r.Context(), sqlc.AppendJournalParams{
 			Key:     key,
 			Visitor: visitorID,
 			Payload: payload,
@@ -293,7 +303,6 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 			Rules:   rules,
 			Item:    in.Item,
 		})
-		row = stored
 		return err
 	})
 	appended := err == nil
@@ -308,16 +317,17 @@ func (h *Handlers) JournalAppend(w http.ResponseWriter, r *http.Request) {
 		// The row is committed even if the trim failed, so the page still has
 		// to hear about it.
 		h.hub.publish(topicJournal)
-		countVersion(r.Context(), h.logger, h.queries, site.ID, statJournal, key)
+		countVersion(r.Context(), h.logger, h.queries, versionID, statJournal, key)
 	}
-	if errors.Is(err, errJournalFull) {
-		h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedFull)
-		writeStateError(w, http.StatusUnprocessableEntity, err.Error())
+	var refused *journalRefusal
+	if errors.As(err, &refused) {
+		h.countJournalRefusal(r.Context(), versionID, key, refused.reason)
+		writeStateError(w, refused.status, refused.message)
 		return
 	}
 	if err != nil {
 		if !appended {
-			h.countJournalRefusal(r.Context(), site.ID, key, journalRefusedFailed)
+			h.countJournalRefusal(r.Context(), versionID, key, journalRefusedFailed)
 		}
 		h.logger.Error("Failed to write the journal", slog.Any("error", err))
 		writeStateError(w, http.StatusInternalServerError, "could not store that")

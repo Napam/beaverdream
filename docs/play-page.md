@@ -323,6 +323,14 @@ the shared values; restores keep them and take the old schema.
   (`FitJournalSchema`): a restored version cannot make an items key trim or
   hide them, though a version that lacks the key does not show it. The trim
   query also skips any row with an item.
+- An items key's `max` never goes below its stored item count. When a turn's
+  schema is changed to fit rows written while it ran, the same transaction
+  records a `journal` turn naming the key, which the webmaster reads in the
+  room log.
+- An append reads the schema inside its write transaction, so it follows the
+  version that is current when the row lands.
+- Heal keeps items rows and clears the other rows. Clearing a key and a world
+  reset delete items too.
 - Every row a page gets (read, push, append answer) carries `name`, the
   writer's current display name, or `someone` for a missing, disabled or
   unnamed identity. It is not stored. Names are cached per world for

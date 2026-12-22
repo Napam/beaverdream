@@ -64,12 +64,15 @@ func (q *Queries) CountJournal(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
-const deleteJournal = `-- name: DeleteJournal :exec
+const deleteJournalExceptItems = `-- name: DeleteJournalExceptItems :exec
 DELETE FROM journal
+WHERE
+  item = ''
 `
 
-func (q *Queries) DeleteJournal(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteJournal)
+// Heal keeps items rows: they are what players made.
+func (q *Queries) DeleteJournalExceptItems(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteJournalExceptItems)
 	return err
 }
 

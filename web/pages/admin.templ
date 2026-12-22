@@ -1565,7 +1565,7 @@ templ AdminVersion(site sqlc.SiteVersion, csrf string, panel Panel) {
 				<button type="submit" data-attr:disabled="$_healing" class={ adminButton }>heal now</button>
 			</form>
 		</div>
-		<p class={ adminMuted }>Heal clears the journal and shared state (see the data tab) with the page, so a game in progress ends.</p>
+		<p class={ adminMuted }>Heal clears shared state and the journal with the page, so a game in progress ends. What players saved in items keys is kept (see the data tab).</p>
 	</section>
 }
 

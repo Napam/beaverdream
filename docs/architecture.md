@@ -116,8 +116,8 @@ wholesale: no full reset drops the auth tables.
 
 - Heal puts the seed page back by copying it forward as a new row and
   recording a heal turn. In that world it keeps posts and the webmaster's
-  notes, clears shared state and the journal in the same transaction as that
-  version, takes `h.mu`, and never calls the model. Only the admin panel heals:
+  notes and the items rows of the journal, clears shared state and the other
+  journal rows in the same transaction as that version, takes `h.mu`, and never calls the model. Only the admin panel heals:
   a quiet world keeps its page however long it sits.
 - Reset is the one destructive action, and it touches one world file only. It
   keeps the oldest `site_versions` row, deletes every turn (posts, changesets,

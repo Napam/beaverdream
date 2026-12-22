@@ -200,7 +200,7 @@ func journalRules(
 // CleanJournalSchema validates declared journal keys against the schema they
 // replace and what stored rows carry, so a key declared again never reuses a
 // rules number older rows hold, and items rows are never hidden or trimmed. It
-// returns the stored schema and notes for the caller about moved rules.
+// returns the stored schema and notes for the caller about what it changed.
 func CleanJournalSchema(
 	keys []JournalKeyInput,
 	current map[string]JournalKey,
@@ -261,6 +261,13 @@ func CleanJournalSchema(
 		if ok && keys[i].Max <= 0 {
 			keys[i].Max = old.Max
 		}
+		if have.Items &&
+			normalizeJournalKey(JournalKey{Max: keys[i].Max}).Max < have.Rows {
+			keys[i].Max = have.Rows
+			notes = append(notes, fmt.Sprintf(
+				"max for %q is %d, because it holds that many stored items", name, have.Rows,
+			))
+		}
 		// latest is opt-in per key and a plain bool cannot tell an omitted
 		// flag from false, so an omitted one keeps what the key declared.
 		if ok && keys[i].Latest == nil {
@@ -292,6 +299,7 @@ func FitJournalSchema(raw string, stored map[string]JournalStored) string {
 		if have.Items {
 			fit.Latest = false
 			fit.Rules = have.Rules
+			fit.Max = max(fit.Max, min(have.Rows, maxJournalRows))
 		}
 		if fit != key {
 			schema[name] = fit
@@ -306,6 +314,46 @@ func FitJournalSchema(raw string, stored map[string]JournalStored) string {
 		return raw
 	}
 	return string(data)
+}
+
+// RefitJournalNote tells the webmaster how the schema its turn stored differs
+// from the one it asked for, after FitJournalSchema. It is empty when they
+// agree.
+func RefitJournalNote(asked, stored string) string {
+	want, got := ParseJournalSchema(asked), ParseJournalSchema(stored)
+	var notes []string
+	for name, key := range want {
+		kept := got[name]
+		switch {
+		case key == kept:
+		case key.Items && !kept.Items:
+			notes = append(notes, fmt.Sprintf(
+				"journal %q stayed an ordinary key, so the page's item appends are refused: "+
+					"declare a new key name with items and keep reading this one", name,
+			))
+		case !key.Items && kept.Items:
+			notes = append(notes, fmt.Sprintf(
+				"journal %q stayed an items key, so appends without an item are refused: "+
+					"keep items on and pass an item", name,
+			))
+		case key.Rules != kept.Rules:
+			notes = append(notes, fmt.Sprintf(
+				"journal %q kept rules %d, so a page built for rules %d is refused: "+
+					"declare rules %d and version the payload instead",
+				name, kept.Rules, key.Rules, kept.Rules,
+			))
+		default:
+			notes = append(notes, fmt.Sprintf(
+				"journal %q has max %d to hold its stored items", name, kept.Max,
+			))
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	sort.Strings(notes)
+	return "rows written during your turn changed the schema you shipped. " +
+		strings.Join(notes, "; ")
 }
 
 // journalCall matches the runtime call that opens one feed. The guard asks for

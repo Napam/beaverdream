@@ -61,8 +61,8 @@ func (h *Handlers) UndoLast(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// HealSite puts the plain seed back. Posts stay; shared state and the journal
-// are cleared with it.
+// HealSite puts the plain seed back. Posts and items rows stay; shared state
+// and the rest of the journal are cleared with it.
 func (h *Handlers) HealSite(w http.ResponseWriter, r *http.Request) {
 	if !h.requireAdmin(w, r) {
 		return
@@ -221,7 +221,7 @@ func (h *Handlers) heal(ctx context.Context) (bool, error) {
 			if err := q.DeleteSharedState(ctx); err != nil {
 				return fmt.Errorf("clear shared state: %w", err)
 			}
-			if err := q.DeleteJournal(ctx); err != nil {
+			if err := q.DeleteJournalExceptItems(ctx); err != nil {
 				return fmt.Errorf("clear journal: %w", err)
 			}
 			return nil
